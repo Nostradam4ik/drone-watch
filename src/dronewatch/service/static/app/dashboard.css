@@ -188,8 +188,10 @@ td.l, th.l { text-align: left; } .sd { display: inline-block; width: 8px; height
 tr:hover { background: #0f1822; }
 td.NONE, dd.NONE { color: var(--ok); } td.WARNING, dd.WARNING { color: var(--warn); } td.CRITICAL, dd.CRITICAL { color: var(--crit); font-weight: 600; }
 
-#ai-box { border-top: 1px solid var(--line); display: grid; grid-template-rows: auto minmax(0, 1fr) auto; max-height: 34vh; min-height: 150px; }
-#ai-log { overflow-y: auto; padding: 10px 13px; display: grid; gap: 8px; min-height: 0; }
+/* стовпчиком, а не сіткою з фіксованими рядками: тягнеться лише чат, хоч би скільки елементів було довкола нього */
+#ai-box { border-top: 1px solid var(--line); display: flex; flex-direction: column; max-height: 34vh; min-height: 150px; }
+#ai-box > * { flex: none; }
+#ai-box > #ai-log { flex: 1 1 0; overflow-y: auto; padding: 10px 13px; display: grid; align-content: start; gap: 8px; min-height: 60px; }
 .ai-msg { font-size: 12px; line-height: 1.5; }
 .ai-q { color: var(--muted); justify-self: end; text-align: right; max-width: 92%; }
 .ai-q::before { content: "› "; color: var(--ok); }
@@ -287,3 +289,4 @@ body.panel #tabs { display: none; }
 .lost-row { padding: 6px 13px; border-bottom: 1px solid var(--line); cursor: pointer; display: grid; gap: 2px; }
 .lost-row:hover { background: #ffffff0a; }
 .lost-row .why { color: var(--muted); font-size: 11.5px; }
+#ai-caveat { padding: 4px 12px; color: var(--muted); font: 10.5px var(--face-data); }

@@ -1,12 +1,55 @@
 // ---------- старт сторінки, вихід, AI-асистент, WebSocket. Підключається останнім: start() кличе все інше ----------
 import { LANG, t } from "./i18n.js";
 import { initAudit } from "./audit.js";
-import { LoginRequired, PANEL, ROLE_TEXT, S, api, apiPost, can, esc } from "./core.js";
+import { LoginRequired, PANEL, ROLE_TEXT, S, api, apiPost, can, esc, mdLite } from "./core.js";
 import { revealAnswer, select } from "./dossier.js";
 import { initLayout, initTabs, listenPanels } from "./layout.js";
 import { initMap, toLL } from "./map.js";
 import { render, renderCatalog } from "./panels.js";
 import { startReplay } from "./replay.js";
+
+// ---------- історія AI-чату: переживає перезавантаження (зміну мови, F5) до закриття вкладки ----------
+// Лежить у sessionStorage з імʼям користувача: чужу не показуємо, а вихід і сторінка входу (туди веде й прострочена сесія)
+// її стирають. Відновлюється тільки текстом: запитання через textContent, відповідь через mdLite (спершу все екранує).
+const CHAT_KEY = "dw-ai-chat", CHAT_LIMIT = 30;
+function storedChat() {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(CHAT_KEY));
+    if (saved && saved.user === S.me.user && Array.isArray(saved.items)) {
+      return saved.items.filter(i => i && typeof i.q === "string" && typeof i.a === "string" && Array.isArray(i.tools));
+    }
+  } catch (err) { /* немає сховища чи зіпсований запис: історія просто порожня */ }
+  return [];
+}
+function rememberChat(item) {
+  try { sessionStorage.setItem(CHAT_KEY, JSON.stringify({ user: S.me.user, items: [...storedChat(), item].slice(-CHAT_LIMIT) })); }
+  catch (err) { /* сховище повне чи недоступне: чат лишиться тільки на екрані */ }
+}
+function forgetChat() {
+  try { sessionStorage.removeItem(CHAT_KEY); } catch (err) { /* нема що стирати */ }
+}
+function chatBubbles(question) {
+  const log = document.getElementById("ai-log");
+  const empty = log.querySelector(".empty"); if (empty) empty.remove();
+  const qEl = document.createElement("div"); qEl.className = "ai-msg ai-q"; qEl.textContent = question;
+  const aEl = document.createElement("div"); aEl.className = "ai-msg ai-a";
+  log.append(qEl, aEl);
+  return aEl;
+}
+function addToolTrace(aEl, tools) {
+  if (!tools.length) return;
+  const trace = document.createElement("div"); trace.className = "tool-trace";
+  trace.innerHTML = tools.map(name => `<span class="tool-chip">${esc(name)}</span>`).join("");
+  aEl.appendChild(trace);
+}
+function restoreChat() {
+  if (!can("operator")) return;
+  for (const item of storedChat()) {
+    const aEl = chatBubbles(item.q);
+    aEl.innerHTML = mdLite(item.a);
+    addToolTrace(aEl, item.tools.map(String));
+  }
+}
 
 async function start() {
   S.cfg = await api("/api/config");
@@ -23,6 +66,7 @@ async function start() {
   renderCatalog();
   document.getElementById("edit-sensors").hidden = !S.cfg.editable;
   document.getElementById("ai-box").hidden = !can("operator");
+  restoreChat();
   initAudit();
   initTabs();
   initMap();
@@ -41,6 +85,7 @@ listenPanels(d => {
 });
 
 document.getElementById("logout").addEventListener("click", async () => {
+  forgetChat();
   await fetch("/api/logout", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: "{}" });
   location.replace("/login");
 });
@@ -52,21 +97,17 @@ document.getElementById("ai-form").addEventListener("submit", async e => {
   if (!question) return;
   input.value = ""; btn.disabled = true;
   const log = document.getElementById("ai-log");
-  const empty = log.querySelector(".empty"); if (empty) empty.remove();
-  const qEl = document.createElement("div"); qEl.className = "ai-msg ai-q"; qEl.textContent = question;
-  const aEl = document.createElement("div"); aEl.className = "ai-msg ai-a"; aEl.textContent = "…";
-  log.append(qEl, aEl);
+  const aEl = chatBubbles(question);
+  aEl.textContent = "…";
   log.scrollTop = log.scrollHeight;
   try {
     const r = await apiPost("/api/ai/ask", { question, lang: LANG });
     if (!r.ok) { aEl.textContent = t("ai.unavailable"); return; }
     const body = await r.json();
-    await revealAnswer(aEl, body.answer || t("ai.no_answer"));
-    if (body.tool_calls && body.tool_calls.length) {
-      const trace = document.createElement("div"); trace.className = "tool-trace";
-      trace.innerHTML = body.tool_calls.map(c => `<span class="tool-chip">${esc(c.name)}</span>`).join("");
-      aEl.appendChild(trace);
-    }
+    const answer = body.answer || t("ai.no_answer"), tools = (body.tool_calls || []).map(c => String(c.name));
+    rememberChat({ q: question, a: answer, tools });   // одразу: перезавантаження під час анімації відповіді її не загубить
+    await revealAnswer(aEl, answer);
+    addToolTrace(aEl, tools);
   } catch (err) {
     if (err instanceof LoginRequired) return;
     aEl.textContent = t("ai.unavailable");

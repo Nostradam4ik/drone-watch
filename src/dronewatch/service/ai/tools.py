@@ -3,6 +3,7 @@ Mistral/OpenAI-формат схем (tool-calling), один словник н�
 from typing import TYPE_CHECKING, Any
 
 from dronewatch.service.ai.errors import AiUnavailable
+from dronewatch.service.ai.localize import localize, localize_hits
 from dronewatch.service.engine import SensorStatus
 
 if TYPE_CHECKING:
@@ -10,7 +11,7 @@ if TYPE_CHECKING:
     from dronewatch.service.app import Runtime
 
 TOOL_SCHEMAS: list[dict[str, Any]] = [
-    {"type": "function", "function": {"name": "get_state", "description": "Поточні треки й стан трекінгу.",
+    {"type": "function", "function": {"name": "get_state", "description": "Обстановка зараз: готові підрахунки в summary і перелік треків.",
                                       "parameters": {"type": "object", "properties": {}}}},
     {"type": "function", "function": {"name": "get_sensors", "description": "Здоров'я кожного датчика: OK/WAITING/LOST.",
                                       "parameters": {"type": "object", "properties": {}}}},
@@ -30,8 +31,34 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
 ]
 
 
+LEVEL_ORDER = {"CRITICAL": 0, "WARNING": 1, "NONE": 2}
+
+
 def get_state(rt: "Runtime") -> dict[str, Any]:
-    return rt.engine.state()
+    """Обстановка для моделі: підрахунки вже зроблені тут (мовні моделі помиляються, рахуючи довгі списки), а з треку
+    лишено тільки те, що правда: невиміряну висоту не віддаємо, прогнози й службові поля не потрібні. Рахуємо як екран:
+    треки, яких зараз не чують датчики (coasting), у кількості не входять."""
+    state = rt.engine.state()
+    seen = sorted((t for t in state["tracks"] if not t["coasting"]), key=lambda t: (LEVEL_ORDER[t["level"]], t["id"]))
+    ids = {level: [t["id"] for t in seen if t["level"] == level] for level in LEVEL_ORDER}
+    tracks = []
+    for t in seen:
+        zone = rt.engine.zone_name_at(t["x"], t["y"]) if t["level"] != "NONE" else None
+        tracks.append({"id": t["id"], "level": t["level"], "zone": zone, "model": t["model_name"], "side": t["side"],
+                       "country": t["country"], "drone_kind": t["drone_kind"], "speed_ms": t["speed"],
+                       "altitude_m": t["z"] if t["alt_known"] else None, "diving": t["diving"], "seconds_to_ground": t["ttg"],
+                       "confirmed_by": t["kinds"]})
+    return {
+        "summary": {"tracks": len(seen), "in_critical_zone": len(ids["CRITICAL"]), "in_buffer_zone_only": len(ids["WARNING"]),
+                    "outside_zones": len(ids["NONE"]), "hostile": sum(t["side"] == "enemy" for t in seen),
+                    "critical_zone_track_ids": ids["CRITICAL"], "buffer_zone_only_track_ids": ids["WARNING"]},
+        "tracks": tracks,
+        "not_currently_detected_track_ids": [t["id"] for t in state["tracks"] if t["coasting"]],
+        "lost": [{"id": r["id"], "reason": r["reason"], "seconds_ago": r["age"], "model": r["model_name"], "side": r["side"]}
+                 for r in state.get("lost", [])],
+        "sensors": state["sensors"],
+        "terrain_error": state.get("terrain_error"),
+    }
 
 
 def get_sensors(rt: "Runtime") -> list[SensorStatus]:
@@ -56,7 +83,17 @@ def search_similar_incidents(index: "IncidentIndex", query: str, k: int = 3) -> 
         return "пошук схожих інцидентів тимчасово недоступний"
 
 
-def call_tool(name: str, args: dict[str, Any], *, rt: "Runtime", index: "IncidentIndex") -> dict[str, Any] | list[Any] | str:
+def call_tool(name: str, args: dict[str, Any], *, rt: "Runtime", index: "IncidentIndex",
+              lang: str = "uk") -> dict[str, Any] | list[Any] | str:
+    """Дані інструмента з назвами мовою відповіді (інакше модель переписує в неї українські назви як є)."""
+    if name == "search_similar_incidents":
+        hits = search_similar_incidents(index, args["query"], **({"k": args["k"]} if "k" in args else {}))
+        return hits if isinstance(hits, str) else localize_hits(hits, lang)
+    result: dict[str, Any] | list[Any] = localize(_raw_tool(name, args, rt=rt), lang)
+    return result
+
+
+def _raw_tool(name: str, args: dict[str, Any], *, rt: "Runtime") -> Any:
     if name == "get_state":
         return get_state(rt)
     if name == "get_sensors":
@@ -65,6 +102,4 @@ def call_tool(name: str, args: dict[str, Any], *, rt: "Runtime", index: "Inciden
         return get_incidents(rt, **({"limit": args["limit"]} if "limit" in args else {}))
     if name == "get_incident_stats":
         return get_incident_stats(rt, **({"days": args["days"]} if "days" in args else {}))
-    if name == "search_similar_incidents":
-        return search_similar_incidents(index, args["query"], **({"k": args["k"]} if "k" in args else {}))
     raise KeyError(name)

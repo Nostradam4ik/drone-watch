@@ -10,6 +10,7 @@
 не зможе непомітно зламати, скажімо, функцію, яка опинилася не в тому файлі.
 
 Без Playwright тести пропускаються. DW_REQUIRE_BROWSER=1 (CI) перетворює пропуск на збій."""
+import itertools
 import json
 import os
 import socket
@@ -1004,3 +1005,93 @@ def test_zone_names_and_layout_errors_made_by_the_server_are_translated(server, 
     keep = d.page.evaluate("""async () => (await import("/static/app/i18n.js")).serverText("Склад номер 3")""")
     assert keep == "Склад номер 3"   # власну назву зони з конфігу не чіпаємо
     ctx.close()
+
+
+# ---------- історія AI-чату, підказки ----------
+def ask_ai_in(page: Any, question: str) -> None:
+    tab(page, "ai")
+    page.locator("#ai-q-input").fill(question)
+    page.locator("#ai-form button").click()
+
+
+def test_ai_chat_survives_a_language_switch_and_is_forgotten_on_sign_out(server, browser):
+    ctx, d = open_in(server, browser, "fr-FR")
+    page = d.page
+    page.route("**/api/ai/ask", lambda route: route.fulfill(json={"answer": "<img src=x onerror=alert(1)> **neuf**",
+                                                                   "tool_calls": [{"name": "get_state", "args": {}}]}))
+    ask_ai_in(page, "<b>question</b>")
+    expect(page.locator("#ai-log .ai-a")).to_contain_text("neuf")
+    expect(page.locator("#ai-log .tool-chip")).to_have_text("get_state")
+    page.locator("#lang").select_option("en")
+    expect(page.locator("#conn")).to_have_text("connected")
+    tab(page, "ai")
+    expect(page.locator("#ai-log .ai-q")).to_have_text("<b>question</b>")   # лише текст, не розмітка, і після відновлення теж
+    expect(page.locator("#ai-log .ai-a strong")).to_have_text("neuf")
+    assert page.locator("#ai-log img").count() == 0
+    expect(page.locator("#ai-log .tool-chip")).to_have_text("get_state")
+    page.reload()
+    tab(page, "ai")
+    expect(page.locator("#ai-log .ai-q")).to_have_count(1)
+    page.locator("#logout").click()
+    page.wait_for_url("**/login")
+    assert page.evaluate("sessionStorage.getItem('dw-ai-chat')") is None
+    ctx.close()
+
+
+def test_ai_chat_of_another_user_is_never_shown_and_the_login_page_clears_it(server, browser):
+    ctx, d = open_in(server, browser, "en-US")
+    page = d.page
+    stored = json.dumps({"user": "somebody-else", "items": [{"q": "secret question", "a": "secret answer", "tools": []}]})
+    page.evaluate("v => sessionStorage.setItem('dw-ai-chat', v)", stored)
+    page.reload()
+    tab(page, "ai")
+    expect(page.locator("#ai-log")).not_to_contain_text("secret")
+    page.evaluate("v => sessionStorage.setItem('dw-ai-chat', v)", stored)
+    ctx.clear_cookies()   # сесія скінчилась (увійденому сервер форму входу не показує, а веде на дашборд)
+    page.goto(server["base"] + "/login")
+    page.wait_for_function("sessionStorage.getItem('dw-ai-chat') === null")
+    ctx.close()
+
+
+def test_the_ai_panel_warns_that_answers_need_checking(dash):
+    tab(dash.page, "ai")
+    expect(dash.page.locator("#ai-caveat")).to_contain_text("звіряйте з картою")
+
+
+@pytest.mark.parametrize(("role", "expected", "absent"), [("viewer", "роль admin", "бойовому режимі"), ("operator", "роль admin", "бойовому режимі")])
+def test_the_catalog_says_why_placement_is_locked_in_the_demo(dash_as, role, expected, absent):
+    d = dash_as(role)
+    tab(d.page, "sensors")
+    d.page.locator("#catalog summary").first.click()
+    expect(d.page.locator("#catalog-body")).to_contain_text(expected)
+    expect(d.page.locator("#catalog-body")).not_to_contain_text(absent)
+
+
+@pytest.mark.parametrize(("locale", "text"), [("uk-UA", "Ціль #9: зникла без видимої причини"),
+                                              ("en-US", "Target #9: vanished for no apparent reason")])
+def test_the_lost_target_message_does_not_repeat_itself(server, browser, locale, text):
+    ctx, d = open_in(server, browser, locale)
+    d.push(d.state())
+    lost = {"id": 9, "age": 1.0, "reason": "unknown", "x": 0, "y": 0, "z": 10, "vx": 1, "vy": 1, "model_name": None,
+            "side": "unknown", "level": "WARNING", "err": 5, "search": {"fx": 1, "fy": 1, "r": 20}}
+    d.push(d.state(lost=[lost]))
+    expect(d.page.locator("#toast .toast").first).to_have_text(text)
+    ctx.close()
+
+
+@pytest.mark.parametrize("height", [900, 640])   # другий: низький екран, де панелі тісно
+def test_the_ai_panel_parts_do_not_overlap(dash, height):
+    """Напис «перевіряйте відповіді» зайняв рядок сітки, призначений для чату, і наклався на запитання."""
+    page = dash.page
+    page.set_viewport_size({"width": 1400, "height": height})
+    page.route("**/api/ai/ask", lambda route: route.fulfill(json={"answer": "\n".join(f"рядок {i}" for i in range(40)), "tool_calls": []}))
+    ask_ai_in(page, "що в зоні?")
+    expect(page.locator("#ai-log .ai-a")).to_contain_text("рядок 39")
+    page.evaluate("document.getElementById('ai-log').scrollTop = 0")
+    box = {name: page.locator(sel).bounding_box() for name, sel in
+           [("title", "#ai-box h2"), ("caveat", "#ai-caveat"), ("log", "#ai-log"), ("form", "#ai-form"), ("panel", "#ai-box")]}
+    order = ["title", "caveat", "log", "form"]
+    for upper, lower in itertools.pairwise(order):
+        assert box[upper]["y"] + box[upper]["height"] <= box[lower]["y"] + 1, (upper, "накладається на", lower, box)
+    assert box["log"]["height"] >= 60, box   # чату лишається місце, щоб читати
+    assert box["form"]["y"] + box["form"]["height"] <= box["panel"]["y"] + box["panel"]["height"] + 1, box
