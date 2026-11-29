@@ -10,6 +10,7 @@
 не зможе непомітно зламати, скажімо, функцію, яка опинилася не в тому файлі.
 
 Без Playwright тести пропускаються. DW_REQUIRE_BROWSER=1 (CI) перетворює пропуск на збій."""
+import itertools
 import json
 import os
 import socket
@@ -1076,3 +1077,21 @@ def test_the_lost_target_message_does_not_repeat_itself(server, browser, locale,
     d.push(d.state(lost=[lost]))
     expect(d.page.locator("#toast .toast").first).to_have_text(text)
     ctx.close()
+
+
+@pytest.mark.parametrize("height", [900, 640])   # другий: низький екран, де панелі тісно
+def test_the_ai_panel_parts_do_not_overlap(dash, height):
+    """Напис «перевіряйте відповіді» зайняв рядок сітки, призначений для чату, і наклався на запитання."""
+    page = dash.page
+    page.set_viewport_size({"width": 1400, "height": height})
+    page.route("**/api/ai/ask", lambda route: route.fulfill(json={"answer": "\n".join(f"рядок {i}" for i in range(40)), "tool_calls": []}))
+    ask_ai_in(page, "що в зоні?")
+    expect(page.locator("#ai-log .ai-a")).to_contain_text("рядок 39")
+    page.evaluate("document.getElementById('ai-log').scrollTop = 0")
+    box = {name: page.locator(sel).bounding_box() for name, sel in
+           [("title", "#ai-box h2"), ("caveat", "#ai-caveat"), ("log", "#ai-log"), ("form", "#ai-form"), ("panel", "#ai-box")]}
+    order = ["title", "caveat", "log", "form"]
+    for upper, lower in itertools.pairwise(order):
+        assert box[upper]["y"] + box[upper]["height"] <= box[lower]["y"] + 1, (upper, "накладається на", lower, box)
+    assert box["log"]["height"] >= 60, box   # чату лишається місце, щоб читати
+    assert box["form"]["y"] + box["form"]["height"] <= box["panel"]["y"] + box["panel"]["height"] + 1, box
