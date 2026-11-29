@@ -172,7 +172,7 @@ h2.hd-sensors .linkbtn.on { background: var(--sensor); color: #04100d; border-co
 .sensor .del { margin-left: 8px; width: 20px; height: 20px; padding: 0; line-height: 1; background: none; color: var(--muted);
                border: 1px solid var(--line); border-radius: 3px; cursor: pointer; flex: none; }
 .sensor .del:hover { color: var(--crit); border-color: var(--crit); }
-#degraded { flex: 1 0 100%; background: #ff386318; border: 1px solid var(--crit); border-radius: 3px; color: var(--crit);
+#degraded, #terrain-warn { flex: 1 0 100%; background: #ff386318; border: 1px solid var(--crit); border-radius: 3px; color: var(--crit);
             padding: 7px 12px; font: 12px var(--face-data); }
 
 #tracks { max-height: 36vh; overflow-y: auto; border-top: 1px solid var(--line); }

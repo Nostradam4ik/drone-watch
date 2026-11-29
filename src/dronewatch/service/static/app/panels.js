@@ -33,6 +33,11 @@ export function render(msg) {
     reloadConfig().finally(() => { S.reloading = false; });
   }
   renderSensors(msg.sensors || []);
+  if (msg.terrain_error !== undefined) {   // кадри відтворення цього поля не мають: банер лишається за живим станом
+    const tw = document.getElementById("terrain-warn");
+    tw.hidden = !msg.terrain_error;
+    tw.textContent = msg.terrain_error ? "Рельєф не враховано: " + msg.terrain_error + ". Висоти, час до землі й точка падіння рахуються так, ніби земля пласка: не покладайтесь на них." : "";
+  }
   const st = msg.stats, ov = document.getElementById("overload"), shed = st.events_dropped + st.tracks_capped + st.bearings_truncated;
   const dn = document.getElementById("denied");
   dn.hidden = !st.events_unauthorized;   // події без ключа: або хибно налаштований датчик, або чужий намагається підкинути дані
