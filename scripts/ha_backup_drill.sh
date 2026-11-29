@@ -80,11 +80,13 @@ docker compose stop service-a service-b >/dev/null
 old="dronewatch_old_$(date +%H%M%S)"
 lpsql -d postgres -v old="$old" < ../backup/restore-prepare.sql >/dev/null || fail "restore-prepare.sql"
 docker compose cp backup-drill/copy.dump "$L:/tmp/copy.dump" >/dev/null
-docker compose exec -T "$L" pg_restore -U postgres -h /var/run/postgresql --exit-on-error --no-owner --no-privileges --role=dw_owner \
-    -d dronewatch /tmp/copy.dump || fail "pg_restore"
+# дамп і права завантажує dw_owner своїм входом, а не суперкористувач (у дампі зі зламаного кластера може бути чужий код)
+OWNER_CONN="host=$NODE_IP_L dbname=dronewatch user=dw_owner sslmode=verify-full sslrootcert=/tmp/tls/ca.crt"
+as_owner() { docker compose exec -T -e PGPASSWORD="$DW_OWNER_PASSWORD" "$L" "$@"; }
+as_owner pg_restore --exit-on-error --no-owner --no-privileges -d "$OWNER_CONN" /tmp/copy.dump || fail "pg_restore"
 docker compose exec -T -u 0 "$L" rm -f /tmp/copy.dump
 rm -f backup-drill/copy.dump
-lpsql -d dronewatch < ../postgres-roles.sql >/dev/null || fail "postgres-roles.sql"
+as_owner psql "$OWNER_CONN" -v ON_ERROR_STOP=1 < ../postgres-roles.sql >/dev/null || fail "postgres-roles.sql"
 owner="$(lpsql -d dronewatch -tAc "SELECT string_agg(DISTINCT tableowner, ',') FROM pg_tables WHERE schemaname = 'public'" | tr -d '\r')"
 [ "$owner" = dw_owner ] || fail "власник таблиць після відновлення: $owner"
 rows="$(lpsql -d dronewatch -tAc "SELECT count(*) FROM audit_log" | tr -d '\r')"

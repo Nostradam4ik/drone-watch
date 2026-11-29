@@ -184,3 +184,14 @@ def test_backup_machine_holds_no_private_key_no_ports_and_keeps_plaintext_in_mem
     assert not any(k in env for k in ("DW_OWNER_PASSWORD", "DW_APP_PASSWORD", "PG_SUPERUSER_PASSWORD"))
     assert not any(".key" in str(v) for v in svc["volumes"])   # жодних приватних ключів
     assert "check" in svc["healthcheck"]["test"]
+
+
+def test_restore_never_loads_the_dump_as_superuser():
+    """Дамп зі зламаного кластера містить чужий код. `--role=dw_owner` під postgres не захищає: код робить RESET ROLE.
+    Тому pg_restore і postgres-roles.sql входять під dw_owner, і в інструкції, і в репетиції."""
+    for text_ in (text("README.md"), (ROOT / "scripts" / "ha_backup_drill.sh").read_text(encoding="utf-8")):
+        assert "--role=" not in text_
+        joined = re.sub(r"\\\n\s*", " ", text_)   # склеюємо перенесені рядки команд
+        restores = [line for line in joined.splitlines() if re.search(r"\bpg_restore\b.*--exit-on-error", line)]
+        assert restores and all("pg_restore -U postgres" not in line and "$OWNER_CONN" in line for line in restores)
+        assert "user=dw_owner" in text_ and "sslmode=verify-full" in text_

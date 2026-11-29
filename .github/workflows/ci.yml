@@ -78,8 +78,12 @@ jobs:
           cache-dependency-path: pyproject.toml
       - name: Встановлення пакета з драйвером PostgreSQL і Redis
         run: pip install -e ".[dev,postgres,redis]"
-      - name: age для тестів резервних копій (pg_dump і pg_restore на раннері вже є)
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends age
+      - name: age і клієнт PostgreSQL 16 для тестів резервних копій
+        # pg_dump мусить бути тієї ж версії, що сервер (і образ копій): новіший пише в дамп те, чого сервер 16 не знає
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends age postgresql-client-16
+          echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
       - name: Тести (PostgreSQL-тести тут не пропускаються)
         env:
           DRONEWATCH_TEST_PG_DSN: postgresql://postgres:ci@127.0.0.1:5432/postgres

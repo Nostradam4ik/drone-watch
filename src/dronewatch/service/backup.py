@@ -15,16 +15,19 @@
 Відкритий дамп і відновлені дані живуть лише в тимчасовому каталозі (у контейнері це tmpfs, див. deploy/ha-cluster/backup).
 Коди виходу: 0 успіх, 1 копія не вдалась чи перевірка не пройшла, 2 помилка налаштування."""
 import argparse
+import contextlib
 import hashlib
 import json
 import os
 import re
+import secrets
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import uuid
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -80,8 +83,34 @@ def _tool(args: list[str], password: str | None = None) -> None:
         raise BackupError(f"{args[0]} завершився з кодом {done.returncode}: {done.stderr.strip()[-500:]}")
 
 
-def _verify_restored(conninfo: str) -> tuple[Manifest, "AuditLog", Any]:
-    db = PostgresStore(conninfo, None, 10, STATEMENT_TIMEOUT_S).connect(readonly=True)
+@contextlib.contextmanager
+def _scratch_database(scratch_dsn: str) -> Iterator[tuple[str, str]]:
+    """Порожня БД на одноразовому сервері й одноразовий вхід БЕЗ ЖОДНИХ привілеїв, що нею володіє: (conninfo без пароля, пароль).
+
+    Дамп це недовірений код: хто зламав кластер, той кладе в базу функції, а вони виконуються під час pg_restore й перевірочних
+    запитів. Під суперкористувачем це команди на машині копій. Тому і відновлення, і перевірка ВХОДЯТЬ під цією роллю; SET ROLE
+    чи pg_restore --role не годяться: такий код сам робить RESET ROLE. Під суперкористувачем лише створення й прибирання."""
+    import psycopg
+    from psycopg.conninfo import conninfo_to_dict, make_conninfo
+
+    name, password = "dw_verify_" + uuid.uuid4().hex[:12], secrets.token_hex(24)
+    with psycopg.connect(scratch_dsn, autocommit=True) as admin:
+        admin.execute(f"CREATE ROLE {name} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD '{password}'")
+    try:
+        with psycopg.connect(scratch_dsn, autocommit=True) as admin:
+            admin.execute(f"ALTER ROLE {name} SET statement_timeout = '{STATEMENT_TIMEOUT_S}s'")
+            admin.execute(f"CREATE DATABASE {name} OWNER {name}")
+        params: dict[str, Any] = {k: v for k, v in conninfo_to_dict(scratch_dsn).items() if k not in ("password", "passfile")}
+        yield make_conninfo(**{**params, "user": name, "dbname": name}), password
+    finally:
+        with psycopg.connect(scratch_dsn, autocommit=True) as admin:
+            admin.execute(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
+            with contextlib.suppress(psycopg.Error):   # сервер одноразовий: роль, яку щось тримає, зникне разом із ним
+                admin.execute(f"DROP ROLE {name}")
+
+
+def _verify_restored(conninfo: str, password: str) -> tuple[Manifest, "AuditLog", Any]:
+    db = PostgresStore(conninfo, password, 10, STATEMENT_TIMEOUT_S).connect(readonly=True)
     missing = [t for t in REQUIRED_TABLES if not db.columns(t)]
     if missing:
         db.close()
@@ -124,7 +153,6 @@ def run_backup(dsn: str, password: str | None, out: Path, recipient: str, scratc
                accept_history_change: bool = False) -> Manifest:
     """Робить, перевіряє й зберігає одну копію. BackupError, якщо доброї копії не вийшло."""
     import psycopg
-    from psycopg.conninfo import make_conninfo
 
     check_recipient(recipient)
     if keep < 2:
@@ -133,18 +161,15 @@ def run_backup(dsn: str, password: str | None, out: Path, recipient: str, scratc
     previous = next((m for m in reversed(read_manifests(out)) if not m["suspect"]), None)
     created = time.time()
     stamp = datetime.fromtimestamp(created, UTC).strftime("%Y%m%dT%H%M%S%fZ")
-    scratch_db = "dw_verify_" + uuid.uuid4().hex[:12]
     with tempfile.TemporaryDirectory(prefix="dw-backup-") as tmp:
         plain = Path(tmp) / "db.dump"
         _tool(["pg_dump", "--format=custom", "--no-password", f"--file={plain}", f"--dbname={dsn}"], password)
         problem: str | None = None
         try:
-            with psycopg.connect(scratch_dsn, autocommit=True) as admin:
-                admin.execute(f"CREATE DATABASE {scratch_db}")
-            try:
-                conninfo = make_conninfo(scratch_dsn, dbname=scratch_db)
-                _tool(["pg_restore", "--exit-on-error", "--no-owner", "--no-privileges", f"--dbname={conninfo}", str(plain)])
-                info, _, db = _verify_restored(conninfo)
+            with _scratch_database(scratch_dsn) as (conninfo, scratch_password):
+                _tool(["pg_restore", "--exit-on-error", "--no-owner", "--no-privileges", f"--dbname={conninfo}", str(plain)],
+                      scratch_password)
+                info, _, db = _verify_restored(conninfo, scratch_password)
                 try:
                     if not info["chain_ok"]:
                         problem = f"ланцюжок журналу дій зламаний на записі {info['chain_broken_at']}"
@@ -152,9 +177,6 @@ def run_backup(dsn: str, password: str | None, out: Path, recipient: str, scratc
                         problem = _history_problem(db, info, previous)
                 finally:
                     db.close()
-            finally:
-                with psycopg.connect(scratch_dsn, autocommit=True) as admin:
-                    admin.execute(f"DROP DATABASE IF EXISTS {scratch_db} WITH (FORCE)")
         except (psycopg.Error, StoreError) as e:   # тексту драйвера не виводимо: у ньому адреси й імена
             raise BackupError(f"пробне відновлення не вдалося ({type(e).__name__})") from None
 

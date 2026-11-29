@@ -12,7 +12,7 @@ done
 
 work="$(mktemp -d /tmp/dw-scratch.XXXXXX)"
 initdb -D "$work/data" -U postgres --auth=trust -E UTF8 >/dev/null
-pg_ctl -D "$work/data" -l "$work/log" -w -o "-k $work -c listen_addresses=''" start >/dev/null
+env -u DRONEWATCH_PG_PASSWORD pg_ctl -D "$work/data" -l "$work/log" -w -o "-k $work -c listen_addresses=''" start >/dev/null
 trap 'pg_ctl -D "$work/data" -m immediate stop >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
 trap 'exit 0' INT TERM
 

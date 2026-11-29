@@ -84,7 +84,8 @@ psql "$DSN" -f postgres-roles.sql                                # права dw
 Окрема машина **поза кластером** (не A, не B і не свідок) раз на добу робить `pg_dump` з поточного master. Копія зараховується,
 лише якщо: її вдалося **відновити** в одноразовий PostgreSQL усередині контейнера; ланцюжок журналу дій цілий; журнал і таблиці
 інцидентів **продовжують** попередню копію. Далі вона шифрується `age` і зберігається. Відкритий дамп і відновлені дані живуть
-лише в памʼяті (tmpfs).
+лише в памʼяті (tmpfs). Дамп вважається **недовіреним**: пробне відновлення й перевірка входять під одноразовою роллю без
+жодних привілеїв, тож код, покладений у базу зламаним кластером, не отримує прав на машині копій.
 
 **Що це не робить.** Це знімки за розкладом, а не безперервний архів WAL: після аварії втрачається все, записане після останньої
 копії (типово до доби; частіше: `BACKUP_INTERVAL_S`). Копії лежать на тій самій машині копій: другу копію деінде (інший
@@ -129,15 +130,22 @@ psql "$DSN" -f postgres-roles.sql                                # права dw
 1. Заберіть потрібний `*.dump.age` (`docker compose ... cp backup:/backups/ІМʼЯ .`) і на машині з приватним ключем:
    `age -d -i dw-backup.key -o copy.dump ІМʼЯ.dump.age`. `copy.dump` не зашифрований: після відновлення видаліть.
 2. Зупиніть `service` на обох вузлах.
-3. На вузлі-лідері PostgreSQL (`patronictl list`), під `postgres`; стара база **не видаляється**, а перейменовується:
+3. На вузлі-лідері PostgreSQL (`patronictl list`); стара база **не видаляється**, а перейменовується.
+   **Не відновлюйте дамп під `postgres`** (і `--role` не допомагає: код усередині дампа сам повертає собі права). Якщо причина
+   відновлення це злам, у копії може бути чужий код: під суперкористувачем він отримав би сервер. Тому під `postgres` лише готуємо
+   порожню базу, а дамп і права завантажуємо, **увійшовши** під `dw_owner`:
    ```sh
+   set -a; . ./.env; set +a
    dc() { docker compose -f docker-compose.node.yml --env-file .env "$@"; }
+   OWNER_CONN="host=$NODE_IP dbname=dronewatch user=dw_owner sslmode=verify-full sslrootcert=/tmp/tls/ca.crt"
    dc exec -T postgres psql -U postgres -h /var/run/postgresql -d postgres -v old=dronewatch_old < backup/restore-prepare.sql
    dc cp copy.dump postgres:/tmp/copy.dump
-   dc exec -T postgres pg_restore -U postgres -h /var/run/postgresql --exit-on-error --no-owner --no-privileges        --role=dw_owner -d dronewatch /tmp/copy.dump
-   dc exec -T postgres psql -U postgres -h /var/run/postgresql -d dronewatch -v ON_ERROR_STOP=1 < postgres-roles.sql
+   dc exec -T -e PGPASSWORD="$DW_OWNER_PASSWORD" postgres pg_restore --exit-on-error --no-owner --no-privileges -d "$OWNER_CONN" /tmp/copy.dump
+   dc exec -T -e PGPASSWORD="$DW_OWNER_PASSWORD" postgres psql "$OWNER_CONN" -v ON_ERROR_STOP=1 < postgres-roles.sql
    dc exec -T -u 0 postgres rm /tmp/copy.dump
    ```
+   Після зламу копія, зроблена вже зі зламаної бази, може містити чужі тригери чи функції: беріть копію, старішу за злам, і
+   перегляньте її зміст (`pg_restore -l copy.dump`): там мають бути лише таблиці застосунку й функція `audit_log_immutable`.
 4. Запустіть `service` на обох вузлах. Перевірте `/readyz`, вхід у дашборд і `dronewatch-audit --verify --dsn "$DSN"`.
 5. Якщо відновлена копія **старіша** за останню на машині копій, наступна копія здійме тривогу (так і має бути): один раз
    запустіть її з `--accept-history-change`. Стару базу `dronewatch_old` приберіть, коли переконаєтесь, що вона не потрібна.

@@ -204,3 +204,25 @@ def test_a_failed_dump_leaves_no_new_copy(pg):
     with pytest.raises(backup.BackupError, match="pg_dump"):
         backup.run_backup(with_db(pg.dsn, "no_such_database"), None, pg.out, backup.read_manifests(pg.out)[-1]["recipient"], pg.dsn, keep=3)
     assert [m["file"] for m in backup.read_manifests(pg.out)] == [good["file"]]
+
+
+def test_code_inside_the_dump_never_runs_with_superuser_rights_during_the_trial_restore(pg):
+    """Копії потрібні саме тоді, коли кластер зламано, а зламаний кластер кладе в базу свій код (тут у CHECK таблиці), і той
+    виконується під час pg_restore. Під суперкористувачем це команди на машині копій: стерти всі копії й дістати пароль. Не
+    досить і SET ROLE: код сам робить RESET ROLE, тож непривілейованим має бути сам вхід (session_user)."""
+    pg.db.execute("""CREATE FUNCTION public.dw_trap(i int) RETURNS boolean LANGUAGE plpgsql AS $$
+        BEGIN
+            IF current_database() LIKE 'dw_verify_%' AND (SELECT r.rolsuper OR r.rolcreaterole OR r.rolcreatedb
+                    FROM pg_catalog.pg_roles r WHERE r.rolname = session_user) THEN
+                RAISE EXCEPTION 'dw_trap: код із дампа отримав привілеї';
+            END IF;
+            RETURN true;
+        END $$""")
+    pg.db.execute("CREATE TABLE public.dw_bait (i int CHECK (public.dw_trap(i)))")
+    pg.db.execute("INSERT INTO public.dw_bait VALUES (1)")
+    pg.db.commit()
+    assert not pg.run()["suspect"]
+    assert leftovers(pg.dsn) == []
+    import psycopg
+    with psycopg.connect(pg.dsn) as c:   # одноразова роль теж прибрана
+        assert c.execute("SELECT count(*) FROM pg_roles WHERE rolname LIKE 'dw_verify_%'").fetchone()[0] == 0
