@@ -11,7 +11,12 @@ HERE="$(pwd)"
 dc() { docker compose "$@"; }
 
 gen_env() {
-    [ -s .env ] && return 0
+    if [ -s .env ]; then   # .env зі старішої репетиції не знає ролі копій
+        grep -q '^DW_BACKUP_PASSWORD=' .env || printf 'DW_BACKUP_PASSWORD=%s
+' "$(head -c 18 /dev/urandom | od -An -tx1 | tr -d ' 
+')" >> .env
+        return 0
+    fi
     pw() { head -c 18 /dev/urandom | od -An -tx1 | tr -d ' \n'; }   # лише шістнадцяткові символи: підходять під обмеження паролів
     cat > .env <<EOF
 CLUSTER_SCOPE=dronewatch
@@ -22,6 +27,7 @@ PG_SUPERUSER_PASSWORD=$(pw)
 PG_REPLICATION_PASSWORD=$(pw)
 DW_OWNER_PASSWORD=$(pw)
 DW_APP_PASSWORD=$(pw)
+DW_BACKUP_PASSWORD=$(pw)
 REDIS_PASSWORD=$(pw)
 SIM_MQTT_PW_A=$(pw)
 SIM_MQTT_PW_B=$(pw)

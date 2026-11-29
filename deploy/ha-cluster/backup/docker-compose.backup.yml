@@ -1,0 +1,37 @@
+# Резервні копії кластера на ОКРЕМІЙ машині поза кластером (не A, не B і не свідок: свідок за задумом даних не тримає).
+# Машина входить у WireGuard (бачить лише PostgreSQL вузлів), назовні не слухає нічого. Тут лише ВІДКРИТИЙ ключ age: копії цією
+# машиною не читаються. Запуск з цього каталогу:
+#   docker compose -f docker-compose.backup.yml --env-file .env up -d --build
+# Порядок налаштування й відновлення: ../README.md, розділ «Резервні копії».
+name: dw-backup
+
+services:
+  backup:
+    build: {context: ../../.., dockerfile: deploy/ha-cluster/backup/Dockerfile}
+    image: dw-backup:16
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # Відкритий дамп і одноразовий PostgreSQL для пробного відновлення живуть лише тут, у памʼяті. Розмір має вмістити приблизно
+    # подвійний розбір бази плюс ~50 МБ порожнього PostgreSQL; замало місця = копія падає (і це видно в healthcheck).
+    tmpfs: ["/tmp:size=${BACKUP_TMPFS_SIZE:-1g},mode=1777"]
+    environment:
+      BACKUP_DSN: postgresql://dw_backup@${A_IP:?задайте A_IP у .env}:5432,${B_IP:?задайте B_IP у .env}:5432/dronewatch?sslmode=verify-full&target_session_attrs=read-write
+      DRONEWATCH_PG_PASSWORD: ${DW_BACKUP_PASSWORD:?задайте DW_BACKUP_PASSWORD у .env}
+      PGSSLROOTCERT: /certs/ca.crt
+      BACKUP_RECIPIENT: ${BACKUP_RECIPIENT:?задайте BACKUP_RECIPIENT (відкритий ключ age1...) у .env}
+      BACKUP_INTERVAL_S: ${BACKUP_INTERVAL_S:-86400}
+      BACKUP_KEEP: ${BACKUP_KEEP:-14}
+    volumes:
+      - dw-backups:/backups
+      - ${CA_CERT:-./ca.crt}:/certs/ca.crt:ro
+    healthcheck:
+      # Нездоровий контейнер = немає свіжої доброї копії (застаріла, підозріла чи пошкоджена). Повісьте на це моніторинг.
+      test: ["CMD", "dronewatch-backup", "check", "--out", "/backups", "--max-age-hours", "${BACKUP_MAX_AGE_H:-26}"]
+      interval: 5m
+      timeout: 2m
+      start_period: 10m
+
+volumes:
+  dw-backups:

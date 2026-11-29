@@ -69,8 +69,7 @@ psql "$DSN" -f postgres-roles.sql                                # права dw
 вхідних подій, а резерв бачить потік напряму. Дублі безпечні (рушій їх переживає без зайвих треків і тривог).
 
 ## Що варто знати
-- **Реплікація не резервна копія.** Видалений запис зникає й на репліці. Налаштуйте окремі резервні копії PostgreSQL
-  (pgBackRest чи `pg_dump` за розкладом) і зберігайте їх поза кластером. Тут цього немає.
+- **Реплікація не резервна копія.** Видалений запис зникає й на репліці. Налаштуйте окремі копії: розділ «Резервні копії».
 - **Синхронна реплікація без `strict`** (`synchronous_mode: true`, `synchronous_mode_strict: false`): при смерті репліки master пише
   далі, але якщо потім помре й він, кілька останніх записів можуть зникнути. `strict: true` відмовляв би у записі без репліки
   (тривоги лишалися б на екрані, у журнал не йшли). Змінюється в `patroni/patroni.yml.tmpl`.
@@ -79,6 +78,72 @@ psql "$DSN" -f postgres-roles.sql                                # права dw
 - **Втрата свідка**: кворум 2 з 3 лишається, усе працює; втрата ще одного вузла залишає систему без перемикання (як і мало бути).
 - **`ca.key` офлайн**: він потрібен лише для сертифіката новому вузлу. Перевипуск сертифікатів = нові файли в `./certs` і перезапуск.
 - Паролі лише з `A-Za-z0-9_.-` (вони йдуть у конфіги без лапок; entrypoint відмовляє на інших символах).
+
+## Резервні копії
+
+Окрема машина **поза кластером** (не A, не B і не свідок) раз на добу робить `pg_dump` з поточного master. Копія зараховується,
+лише якщо: її вдалося **відновити** в одноразовий PostgreSQL усередині контейнера; ланцюжок журналу дій цілий; журнал і таблиці
+інцидентів **продовжують** попередню копію. Далі вона шифрується `age` і зберігається. Відкритий дамп і відновлені дані живуть
+лише в памʼяті (tmpfs).
+
+**Що це не робить.** Це знімки за розкладом, а не безперервний архів WAL: після аварії втрачається все, записане після останньої
+копії (типово до доби; частіше: `BACKUP_INTERVAL_S`). Копії лежать на тій самій машині копій: другу копію деінде (інший
+провайдер, офлайн-диск) налаштуйте самі, файли вже зашифровані. Повідомлень нікуди не надсилається: стан видно лише в healthcheck
+і логу, тож повісьте на них свій моніторинг.
+
+### Налаштування
+1. **Ключ** на довіреній машині (НЕ на машині копій): `age-keygen -o dw-backup.key`. Файл ключа тримайте **офлайн**, у двох
+   місцях: без нього копії не відновити. Відкритий ключ (`age1...`, `age-keygen -y dw-backup.key`) піде на машину копій.
+2. **Пароль ролі** `DW_BACKUP_PASSWORD` у `.env` вузлів A і B **до першого запуску кластера**: тоді Patroni створить роль
+   `dw_backup` (лише читання). Для вже розгорнутого кластера, на лідері під `postgres`:
+   ```sql
+   CREATE ROLE dw_backup LOGIN PASSWORD '...';
+   GRANT pg_read_all_data TO dw_backup;
+   \c dronewatch
+   GRANT CONNECT ON DATABASE dronewatch TO dw_backup;
+   ```
+   і додайте правило `hostssl dronewatch dw_backup 0.0.0.0/0 scram-sha-256` в `pg_hba` обох вузлів (`patronictl edit-config`,
+   ключ `postgresql.pg_hba`, повний список правил із `patroni/patroni.yml.tmpl`). Не задавайте цій ролі
+   `default_transaction_read_only`: підключення з `target_session_attrs=read-write` її тоді відкидає.
+3. **Машина копій**: додайте її піром у WireGuard (A і B мають її в `AllowedIPs`; їй потрібен лише порт 5432 вузлів). Скопіюйте
+   репозиторій і `certs/ca/ca.crt` (лише сертифікат, **не** `ca.key`) як `backup/ca.crt`. У `backup/.env` (`chmod 600`):
+   `A_IP`, `B_IP`, `DW_BACKUP_PASSWORD`, `BACKUP_RECIPIENT`; за потреби `BACKUP_INTERVAL_S` (86400), `BACKUP_KEEP` (14),
+   `BACKUP_MAX_AGE_H` (26; тримайте трохи більшим за інтервал), `BACKUP_TMPFS_SIZE` (1g; має вмістити ≈ 2 розміри бази + 50 МБ).
+4. Запуск з `deploy/ha-cluster/backup`: `docker compose -f docker-compose.backup.yml --env-file .env up -d --build`.
+   Перша копія робиться одразу. Перевірте: `docker compose -f docker-compose.backup.yml logs backup` має рядок `OK: ...`.
+
+### Нагляд
+Контейнер **unhealthy** = немає свіжої доброї копії (застаріла, підозріла чи файл пошкоджений). Те саме вручну:
+`docker compose -f docker-compose.backup.yml exec backup dronewatch-backup check --out /backups`.
+
+### Тривога «підозріла копія»
+Якщо в логу `ЗБІЙ КОПІЇ: ... журнал ...`, то записи зникли, переписані чи ланцюжок зламаний. **Вважайте це можливим втручанням**,
+доки не доведено інше. Такий стан збережено як `*-suspect.dump.age`, старі добрі копії не видаляються, і наступні копії теж
+порівнюються з останньою доброю, тож тривога не зникає сама. Лише коли причина зʼясована й законна (наприклад, базу відновили зі
+старішої копії):
+`docker compose -f docker-compose.backup.yml run --rm backup once --accept-history-change`. Зламаний ланцюжок цим не приймається.
+Підозрілі копії не прибираються автоматично: якщо тривога триває довго, стежте за місцем на диску.
+
+### Відновлення
+Перевірено репетицією на `sim` (`sh scripts/ha_backup_drill.sh`), на справжніх серверах не перевірялось.
+1. Заберіть потрібний `*.dump.age` (`docker compose ... cp backup:/backups/ІМʼЯ .`) і на машині з приватним ключем:
+   `age -d -i dw-backup.key -o copy.dump ІМʼЯ.dump.age`. `copy.dump` не зашифрований: після відновлення видаліть.
+2. Зупиніть `service` на обох вузлах.
+3. На вузлі-лідері PostgreSQL (`patronictl list`), під `postgres`; стара база **не видаляється**, а перейменовується:
+   ```sh
+   dc() { docker compose -f docker-compose.node.yml --env-file .env "$@"; }
+   dc exec -T postgres psql -U postgres -h /var/run/postgresql -d postgres -v old=dronewatch_old < backup/restore-prepare.sql
+   dc cp copy.dump postgres:/tmp/copy.dump
+   dc exec -T postgres pg_restore -U postgres -h /var/run/postgresql --exit-on-error --no-owner --no-privileges        --role=dw_owner -d dronewatch /tmp/copy.dump
+   dc exec -T postgres psql -U postgres -h /var/run/postgresql -d dronewatch -v ON_ERROR_STOP=1 < postgres-roles.sql
+   dc exec -T -u 0 postgres rm /tmp/copy.dump
+   ```
+4. Запустіть `service` на обох вузлах. Перевірте `/readyz`, вхід у дашборд і `dronewatch-audit --verify --dsn "$DSN"`.
+5. Якщо відновлена копія **старіша** за останню на машині копій, наступна копія здійме тривогу (так і має бути): один раз
+   запустіть її з `--accept-history-change`. Стару базу `dronewatch_old` приберіть, коли переконаєтесь, що вона не потрібна.
+
+**Раз на кілька місяців** відновіть свіжу копію зі своїм офлайн-ключем на окремому стенді. Щоденне пробне відновлення доводить,
+що дамп цілий, але не те, що ваш приватний ключ на місці й відкриває файли.
 
 ## Репетиція на одній машині (sim)
 `sim/` піднімає всі три «машини» на одному хості в мережі `10.77.0.0/24` (кожна це контейнер-тримач мережевого простору, а її процеси
@@ -90,6 +155,7 @@ psql "$DSN" -f postgres-roles.sql                                # права dw
 sh deploy/ha-cluster/sim/sim.sh up       # сертифікати, секрети, кластер, схема, сервіси (перший запуск збирає образи)
 sh deploy/ha-cluster/sim/sim.sh status   # лідер PostgreSQL, master Redis, ролі копій (https://127.0.0.1:8101 і :8102)
 sh scripts/ha_failover_drill.sh kill-leader | kill-pg-master | kill-redis-master | isolate-node-a | kill-witness
+sh scripts/ha_backup_drill.sh            # копія + відновлення кластера з неї
 sh deploy/ha-cluster/sim/sim.sh down
 ```
 Сценарій міряє секунди до відновлення ПОВНОГО шляху запису (успішний вхід адміна пише рядок журналу дій у PostgreSQL), стежить, щоб
