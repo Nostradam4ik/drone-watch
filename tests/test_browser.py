@@ -370,6 +370,42 @@ def test_slow_coverage_answer_is_not_buried_by_newer_identical_requests(dash):
     expect(dash.page.locator("#cov-stats")).to_contain_text("до 10 м")
 
 
+def test_trees_checkbox_asks_for_a_worst_case_and_never_pretends_trees_were_counted(dash):
+    asked: list[str] = []
+    have_file = {"yes": True}
+
+    def answer(route):
+        url = route.request.url
+        asked.append(url)
+        used = "trees=true" in url and have_file["yes"]
+        body = {"cell": 60.0, "cells": [[0, 0, 2]], "los": True, "buildings": True, "terrain": True, "target_alt_m": 30.0,
+                "trees": used, "tree_height_m": 12.0 if used else None,
+                "stats": {"blind": 0.0, "weak": 0.0, "good": 100.0, "strong": 0.0, "total": 1, "ident": 0.0}}
+        if "floor=true" in url:
+            body |= {"floor": [8], "floor_stats": [100.0, 0.0, 0.0, 0.0, 0.0, 0.0]}
+        route.fulfill(json=body)
+
+    dash.page.route("**/api/coverage*", answer)
+    dash.page.locator("#legend-toggle").click()
+    stats, trees = dash.page.locator("#cov-stats"), dash.page.locator("#cov-trees")
+    expect(trees).not_to_be_checked()   # за замовчуванням вимкнено: це припущення, а не дані
+    trees.check()
+    expect(stats).to_contain_text("Гірший випадок")
+    expect(stats).to_contain_text("12 м: це припущення")
+    assert "trees=true" in asked[-1] and "floor" not in asked[-1]
+    dash.page.locator("#cov-floor").check()   # обидві галочки разом
+    expect(stats).to_contain_text("до 10 м")
+    expect(stats).to_contain_text("12 м: це припущення")
+    expect(stats).not_to_contain_text("Дерева, дроти")
+    assert "floor=true" in asked[-1] and "trees=true" in asked[-1]
+    trees.uncheck()
+    expect(stats).to_contain_text("Дерева, дроти й мости не враховані")
+    expect(stats).not_to_contain_text("припущення")
+    have_file["yes"] = False
+    trees.check()
+    expect(stats).to_contain_text("Дерева НЕ враховано")
+
+
 def test_legend_toggles(dash):
     btn = dash.page.locator("#legend-toggle")
     expect(btn).to_have_attribute("aria-expanded", "false")
