@@ -79,6 +79,10 @@ class Track:
         self.mu = self.mu * like + 1e-12
         self.mu /= self.mu.sum()
         self._combine()
+        self.mark_hit(sensor, t)
+
+    def mark_hit(self, sensor: Sensor, t: float) -> None:
+        """Облік детекції для життєвого циклу треку; стан фільтра не змінює."""
         self.updated = True
         self.hit_w += 2 if sensor.kind == "radar" else 1
         self.radar_hit |= sensor.kind == "radar"
@@ -123,9 +127,17 @@ class Tracker:
         return tr
 
     def _init_from_radar(self, s: Sensor, z: Floats, t: float) -> Track:
+        """Позиція рівно з заміру, її похибка з похибки самого радара: R (дальність, азимут, елевація), перенесена в x, y, z
+        якобіаном J. Далеко кутова похибка дає десятки й сотні метрів, зблизька точним радаром лише метри. Замір уже
+        використано тут, тому вдруге фільтр ним не оновлюється: це подвоїло б довіру до одного відліку."""
         r, az, el = z
-        pos = s.pos + r * np.array([np.cos(el) * np.cos(az), np.cos(el) * np.sin(az), np.sin(el)])
-        P = np.diag([15 ** 2] * 3 + [15 ** 2] * 3)
+        ca, sa, ce, se = np.cos(az), np.sin(az), np.cos(el), np.sin(el)
+        pos = s.pos + r * np.array([ce * ca, ce * sa, se])
+        J = np.array([[ce * ca, -r * ce * sa, -r * se * ca],
+                      [ce * sa, r * ce * ca, -r * se * sa],
+                      [se, 0.0, r * ce]])
+        P = np.diag([0.0] * 3 + [15 ** 2] * 3)
+        P[:3, :3] = J @ s.R @ J.T
         return self._new_track(np.concatenate([pos, np.zeros(3)]), P, t)
 
     def _init_from_bearings(self, s1: Sensor, z1: Floats, s2: Sensor, z2: Floats, t: float) -> Track | None:
@@ -197,7 +209,7 @@ class Tracker:
                             continue
                         tr = self._init_from_radar(s, z, t)
                         if not self._near_existing(tr.x[:3]):
-                            tr.update(s, z, t)
+                            tr.mark_hit(s, t)
                             self.tracks.append(tr)
 
         self._triangulate(leftovers_bearing, t)
