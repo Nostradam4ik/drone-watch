@@ -28,6 +28,7 @@ BLOCK = 128            # сторона шматка растра, піксел�
 MAX_BLOCKS = 300       # скільки шматків тримати в кеші (~200 КБ кожен)
 MAX_RAY_STEPS = 600
 CHUNK = 800            # скільки клітинок обробляти за раз: стеля памʼяті на матрицю «клітинки x кроки променя»
+TREE_CLEAR_M = 10      # дерева ближче цього до датчика не рахуються: інакше одна точка поруч «засліплює» його повністю
 
 F32 = NDArray[np.float32]
 Bbox = tuple[float, float, float, float]
@@ -47,6 +48,7 @@ class Buildings:
         self.y0 = np.minimum.reduceat(self.xy[:, 1], lo)
         self.y1 = np.maximum.reduceat(self.xy[:, 1], lo)
         self.count = len(height)
+        self.stamp_small = False   # контури завширшки з піксель ставити пачкою в піксель під центром (дерева, load_trees)
         self._blocks: OrderedDict[tuple[int, int], tuple[F32, F32, NDArray[np.int32]]] = OrderedDict()
         self._lock = threading.Lock()
 
@@ -71,6 +73,10 @@ class Buildings:
         m = np.zeros((BLOCK, BLOCK), np.float32)
         ids = np.zeros((BLOCK, BLOCK), np.int32)
         near = np.flatnonzero((self.x1 >= gx0) & (self.x0 < gx1) & (self.y1 >= gy0) & (self.y0 < gy1))
+        small = near[:0]
+        if self.stamp_small:
+            tiny = (self.x1[near] - self.x0[near] <= 1.1 * RES) & (self.y1[near] - self.y0[near] <= 1.1 * RES)
+            small, near = near[tiny], near[~tiny]
         for i in near[np.argsort(self.height[near], kind="stable")]:   # від нижчих до вищих: найвищий лишається зверху
             i0, i1 = max(0, int((self.x0[i] - gx0) // RES)), min(BLOCK, int((self.x1[i] - gx0) // RES) + 1)
             j0, j1 = max(0, int((self.y0[i] - gy0) // RES)), min(BLOCK, int((self.y1[i] - gy0) // RES) + 1)
@@ -90,6 +96,15 @@ class Buildings:
             h[i0:i1, j0:j1][inside] = self.height[i]
             m[i0:i1, j0:j1][inside] = self.min_height[i]
             ids[i0:i1, j0:j1][inside] = i + 1
+        if len(small):
+            # Квадрат дерева накриває на цій сітці рівно центр пікселя під своїм центром, тож перевірка контуру не потрібна.
+            # Окремо на кожне з тисяч дерев вона тримала сервер десятки секунд (кожна дрібна операція numpy віддає GIL).
+            col = ((self.x0[small] + self.x1[small]) / 2 - gx0) // RES
+            row = ((self.y0[small] + self.y1[small]) / 2 - gy0) // RES
+            here = (col >= 0) & (col < BLOCK) & (row >= 0) & (row < BLOCK)
+            at = (col[here].astype(int), row[here].astype(int))
+            np.maximum.at(h, at, self.height[small[here]])
+            ids[at] = small[here] + 1
         return h, m, ids
 
     def _block(self, bx: int, by: int) -> tuple[F32, F32, NDArray[np.int32]]:
@@ -130,6 +145,18 @@ class Buildings:
                 if _inside(self.xy[self.starts[i]:self.starts[i + 1]], np.array([[x]]), np.array([[y]]))[0, 0]]
 
 
+def load_trees(path: Path, origin: tuple[float, float], height_m: float) -> Buildings:
+    """Файл від dronewatch-trees як суцільні перешкоди висотою height_m (карта висоти не знає: це припущення з конфігу)."""
+    with np.load(path) as z:
+        if "trees" not in z.files:
+            raise ValueError(f"{path}: це не файл дерев (його робить dronewatch-trees)")
+    trees = Buildings.load(path, origin)
+    trees.height = np.full(trees.count, height_m, np.float32)
+    trees.assumed_height = height_m
+    trees.stamp_small = True
+    return trees
+
+
 def _inside(ring: F32, px: NDArray[np.floating[Any]], py: NDArray[np.floating[Any]]) -> NDArray[np.bool_]:
     """Парне-непарне правило: чи лежать точки сітки (px по рядках, py по стовпцях) усередині кільця."""
     inside = np.zeros((px.shape[0], py.shape[1]), bool)
@@ -152,16 +179,20 @@ class _Chunk(NamedTuple):
     roof: NDArray[np.floating[Any]]     # висота будинку над землею (0: нема)
     base: NDArray[np.floating[Any]]     # нижня межа будинку над землею
     foreign: NDArray[np.bool_]          # тут чужий будинок (не той, на якому стоїть датчик)
+    tree: NDArray[np.floating[Any]]     # висота дерев над землею (0: нема чи впритул до датчика)
 
 
 class LineOfSight:
-    """Чи бачить датчик ціль: промінь не має зайти під землю (рельєф) і в будинок (будинки). Потрібне хоч одне з двох."""
+    """Чи бачить датчик ціль: промінь не має зайти під землю (рельєф), у будинок і, якщо задано, в дерева. Потрібне хоч щось.
+    Дерева (load_trees) це припущення для гіршого випадку; «власних» дерев у датчика, на відміну від даху, немає."""
 
-    def __init__(self, buildings: Buildings | None = None, terrain: Terrain | None = None) -> None:
-        if buildings is None and terrain is None:
-            raise ValueError("потрібні будинки чи рельєф")
+    def __init__(self, buildings: Buildings | None = None, terrain: Terrain | None = None,
+                 trees: Buildings | None = None) -> None:
+        if buildings is None and terrain is None and trees is None:
+            raise ValueError("потрібні будинки, рельєф чи дерева")
         self.buildings = buildings
         self.terrain = terrain
+        self.trees = trees
 
     def _march(self, sensor: NDArray[np.float64], cx: NDArray[np.float64],
                cy: NDArray[np.float64]) -> "tuple[float, NDArray[np.float64], Iterator[_Chunk]] | None":
@@ -176,17 +207,20 @@ class LineOfSight:
             gt = terrain.elevation(cx, cy)
             if math.isnan(gs):
                 return None   # датчик поза файлом рельєфу: висоту землі не знаємо, покриття не обіцяємо
-        h = m = ids = None
-        gx0 = gy0 = 0.0
+        h = m = ids = th = None
+        gx0 = gy0 = tx0 = ty0 = 0.0
         own = np.array([-1], np.int32)
-        if bld is not None:
-            pad = 2 * RES
-            try:
-                h, m, ids, gx0, gy0 = bld.window((min(sx, float(cx.min())) - pad, min(sy, float(cy.min())) - pad,
-                                                  max(sx, float(cx.max())) + pad, max(sy, float(cy.max())) + pad))
-            except ValueError:
-                return None   # ділянка завелика для растра: краще не обіцяти покриття, ніж пообіцяти зайве
-            own = np.array(bld.containing(sx, sy) or [-1], np.int32)
+        pad = 2 * RES
+        box = (min(sx, float(cx.min())) - pad, min(sy, float(cy.min())) - pad,
+               max(sx, float(cx.max())) + pad, max(sy, float(cy.max())) + pad)
+        try:
+            if bld is not None:
+                h, m, ids, gx0, gy0 = bld.window(box)
+                own = np.array(bld.containing(sx, sy) or [-1], np.int32)
+            if self.trees is not None:
+                th, _, _, tx0, ty0 = self.trees.window(box)
+        except ValueError:
+            return None   # ділянка завелика для растра: краще не обіцяти покриття, ніж пообіцяти зайве
         steps = int(min(MAX_RAY_STEPS, math.ceil(float(np.hypot(cx - sx, cy - sy).max()) / RES) + 1))
         t = (np.arange(1, steps) / steps)[None, :]
 
@@ -202,7 +236,11 @@ class LineOfSight:
                     gj = np.floor((py - gy0) / RES).astype(int)
                     roof, base = h[gi, gj], m[gi, gj]
                     foreign = (roof > 0) & ~np.isin(ids[gi, gj], own)
-                yield _Chunk(sl, t, ground, roof, base, foreign)
+                tree = np.zeros(px.shape, np.float32)
+                if th is not None:
+                    tree = th[np.floor((px - tx0) / RES).astype(int), np.floor((py - ty0) / RES).astype(int)]
+                    tree = np.where(np.hypot(px - sx, py - sy) < TREE_CLEAR_M, 0.0, tree)
+                yield _Chunk(sl, t, ground, roof, base, foreign, tree)
 
         return gs + sz, gt, chunks()
 
@@ -221,6 +259,7 @@ class LineOfSight:
             alt = eye + (gt[c.sl, None] + target_alt - eye) * c.t   # висота променя над рівнем моря
             hit = np.isnan(c.ground) | (c.ground > alt)
             hit |= c.foreign & (c.ground + c.roof > alt) & (c.ground + c.base <= alt)
+            hit |= (c.tree > 0) & (c.ground + c.tree > alt)
             out[c.sl] &= ~hit.any(axis=1)
         return out
 
@@ -239,7 +278,7 @@ class LineOfSight:
             return out
         eye, gt, chunks = march
         for c in chunks:
-            top = c.ground + np.where(c.foreign, c.roof, 0.0)
+            top = c.ground + np.maximum(np.where(c.foreign, c.roof, 0.0), c.tree)
             need = (top - eye) / c.t + eye - gt[c.sl, None]
             unknown = np.isnan(c.ground).any(axis=1) | np.isnan(gt[c.sl])
             worst = np.max(np.where(np.isnan(need), -np.inf, need), axis=1, initial=0.0)

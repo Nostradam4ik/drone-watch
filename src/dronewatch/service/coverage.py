@@ -32,9 +32,11 @@ def _grid_size(zones: list[Any]) -> float:
     return size
 
 
-def _los_info(los: LineOfSight | None) -> dict[str, bool]:
+def _los_info(los: LineOfSight | None) -> dict[str, Any]:
+    trees = None if los is None else los.trees
     return {"los": los is not None, "buildings": los is not None and los.buildings is not None,
-            "terrain": los is not None and los.terrain is not None}
+            "terrain": los is not None and los.terrain is not None, "trees": trees is not None,
+            "tree_height_m": None if trees is None else trees.assumed_height}
 
 
 def _floor_info(lowest: Any) -> dict[str, Any]:

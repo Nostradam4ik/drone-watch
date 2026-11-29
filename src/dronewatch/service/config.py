@@ -146,6 +146,9 @@ class MapCfg(BaseModel):
     buildings: str = "data/map/buildings.npz"
     dem: str = "data/map/dem.npz"
     target_alt_m: float = Field(default=30.0, ge=0, le=500)   # висота цілі над землею, для якої рахується видимість
+    # «А якщо дерева затуляють» (dronewatch-trees): рахується лише на прохання. Висоти дерев карта не знає, це припущення
+    trees: str = "data/map/trees.npz"
+    tree_height_m: float = Field(default=12.0, gt=0, le=60)
 
 
 class ReplayCfg(BaseModel):

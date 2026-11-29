@@ -47,8 +47,13 @@ const FLOOR = [
 ];
 const floorColor = m => (m === null ? FLOOR[FLOOR.length - 1] : FLOOR.find(f => m <= f.max)).color;
 const floorOn = () => document.getElementById("cov-floor").checked;
+const treesOn = () => document.getElementById("cov-trees").checked;
+const coverageUrl = () => {
+  const q = [floorOn() && "floor=true", treesOn() && "trees=true"].filter(Boolean).join("&");
+  return "/api/coverage" + (q ? "?" + q : "");
+};
 let covSig = "", covPending = "", covTimer = null, covSeq = 0;   // covSig: намальоване, covPending: те, що зараз летить
-const covSignature = () => JSON.stringify([floorOn(), S.cfg.sensors.map(s => [s.id, s.type, s.pos, s.heading_deg, s.height])]);
+const covSignature = () => JSON.stringify([floorOn(), treesOn(), S.cfg.sensors.map(s => [s.id, s.type, s.pos, s.heading_deg, s.height])]);
 
 function clearCoverage() {
   if (S.map && S.map.getSource("coverage")) S.map.getSource("coverage").setData(fc([]));
@@ -67,7 +72,7 @@ export function scheduleCoverage() {
 
 async function runCoverage() {
   covTimer = null;
-  const my = ++covSeq, sig = covSignature(), url = "/api/coverage" + (floorOn() ? "?floor=true" : "");
+  const my = ++covSeq, sig = covSignature(), url = coverageUrl(), withTrees = treesOn();
   const body = layoutBody();
   covPending = sig;
   try {
@@ -77,29 +82,35 @@ async function runCoverage() {
     if (r.status === 401) { location.replace("/login"); return; }
     if (my !== covSeq) return;   // застаріла відповідь: з'явилась новіша розстановка
     if (!r.ok) { clearCoverage(); covSig = sig; document.getElementById("cov-stats").textContent = "покриття не порахувати: потрібен радар або два пеленгові датчики"; return; }
-    if (drawCoverage(await r.json())) covSig = sig;
+    if (drawCoverage(await r.json(), withTrees)) covSig = sig;
   } catch (err) { /* сервіс тимчасово недоступний: підсвітка просто лишається попередньою */ }
   finally { if (my === covSeq) covPending = ""; }
 }
 
-function drawCoverage(c) {
+function drawCoverage(c, askedTrees) {
   if (!S.map || !S.map.getSource("coverage")) return false;   // карта ще не готова: спробуємо з наступним оновленням
   const s = c.cell;
   S.map.getSource("coverage").setData(fc(c.cells.map(([ix, iy, k], i) => feat({ type: "Polygon", coordinates: [[
     toLL(ix * s, iy * s), toLL((ix + 1) * s, iy * s), toLL((ix + 1) * s, (iy + 1) * s), toLL(ix * s, (iy + 1) * s), toLL(ix * s, iy * s)]] },
     { color: c.floor ? floorColor(c.floor[i]) : COVERAGE[k].color }))));
   const counted = [c.terrain && "рельєфу", c.buildings && "будинків"].filter(Boolean).join(" і ");
+  const grounded = c.terrain || c.buildings;   // справжні дані; самі лише дерева їх не замінюють
+  // Дерева: або чесно «гірший випадок з припущеною висотою», або чесно «не враховано», хоч галочка стоїть
+  const treeNote = !askedTrees ? "" : `<div class="sub" style="color:var(--warn)">${c.trees
+    ? "Гірший випадок із деревами: дерева й ліс суцільні, висота " + esc(String(c.tree_height_m)) + " м: це припущення, карта висоти не знає. Чагарник і дерева ближче 10 м до датчика не враховані."
+    : "Дерева НЕ враховано: файлу дерев немає або він не читається (dronewatch-trees)."}</div>`;
+  const missed = c.trees ? "Дроти й мости не враховані." : "Дерева, дроти й мости не враховані.";
   if (c.floor) {
     document.getElementById("cov-stats").innerHTML = FLOOR.map((f, i) =>
       `<div><i style="background:${f.color}"></i>${esc(f.label)}<b>${c.floor_stats[i]} %</b></div>`).join("") +
-      `<div class="sub">${c.los ? "Висота над землею, з урахуванням " + counted + ". Дерева, дроти й мости не враховані." : "Рельєф і будинки не враховано (немає файлів dronewatch-dem, dronewatch-buildings): карта показує лише дальність і сектор, пороги недостовірні."}</div>` +
+      `<div class="sub">${grounded ? "Висота над землею, з урахуванням " + counted + ". " + missed : "Рельєф і будинки не враховано (немає файлів dronewatch-dem, dronewatch-buildings): пороги недостовірні."}</div>` + treeNote +
       `<div class="sub">Акустика не врахована. Вертикальний кут огляду радара не моделюється. RF дає лише напрямок.</div>`;
     return true;
   }
   document.getElementById("cov-stats").innerHTML = COVERAGE.slice().reverse().map(k =>
     `<div><i style="background:${k.color}"></i>${esc(k.label)}<b>${c.stats[k.name]} %</b></div>`).join("") +
     `<div class="sub">RF може визначити модель дрона на <b style="margin-left:6px">${c.stats.ident} %</b> зони</div>` +
-    `<div class="sub">${c.los ? "Радар і RF рахуються з урахуванням: " + counted + " (висота цілі " + esc(String(c.target_alt_m)) + " м)" : "Рельєф і будинки не враховано: немає файлів (dronewatch-dem, dronewatch-buildings)"}</div>`;
+    `<div class="sub">${grounded ? "Радар і RF рахуються з урахуванням: " + counted + " (висота цілі " + esc(String(c.target_alt_m)) + " м)" : "Рельєф і будинки не враховано: немає файлів (dronewatch-dem, dronewatch-buildings)"}</div>` + treeNote;
   return true;
 }
 
@@ -280,8 +291,8 @@ document.getElementById("catalog-body").addEventListener("dragstart", e => {
   });
 })();
 document.getElementById("cov-on").addEventListener("change", () => { clearCoverage(); scheduleCoverage(); });
-document.getElementById("cov-floor").addEventListener("change", e => {
-  if (e.target.checked) document.getElementById("cov-on").checked = true;   // пороги малюються тим самим шаром підсвітки
+for (const id of ["cov-floor", "cov-trees"]) document.getElementById(id).addEventListener("change", e => {
+  if (e.target.checked) document.getElementById("cov-on").checked = true;   // обидві галочки міняють той самий шар підсвітки
   clearCoverage(); scheduleCoverage();
 });
 document.getElementById("palette").addEventListener("click", e => {
