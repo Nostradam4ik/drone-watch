@@ -257,7 +257,8 @@ appears.
 **What the model receives.** Zone counts are computed by the server and handed to the model ready-made, with drone and zone
 names in the language of the answer; the model is told not to count lists itself. This reduces mistakes but cannot rule them
 out: the panel says that answers need checking against the map. The chat history stays in the browser tab (it survives a
-language switch and a reload) and is cleared on sign-out.
+language switch and a reload) and is cleared on sign-out. Each answer shows the time its data is from (the moment the
+question was sent), so an old answer is not mistaken for the current situation.
 
 **A fully optional layer.** `ai.enabled: true` without `MISTRAL_API_KEY` does not stop the service from starting and tracking:
 the assistant is simply off, and `/api/ai/ask` answers 503 with an explanation. Likewise, Qdrant or Mistral being unavailable at

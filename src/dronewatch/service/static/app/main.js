@@ -1,5 +1,5 @@
 // ---------- старт сторінки, вихід, AI-асистент, WebSocket. Підключається останнім: start() кличе все інше ----------
-import { LANG, t } from "./i18n.js";
+import { LANG, LOCALE, t } from "./i18n.js";
 import { initAudit } from "./audit.js";
 import { LoginRequired, PANEL, ROLE_TEXT, S, api, apiPost, can, esc, mdLite } from "./core.js";
 import { revealAnswer, select } from "./dossier.js";
@@ -36,10 +36,14 @@ function chatBubbles(question) {
   log.append(qEl, aEl);
   return aEl;
 }
-function addToolTrace(aEl, tools) {
-  if (!tools.length) return;
+// Під відповіддю: які інструменти викликано і на який час ці дані (інакше стара відповідь виглядає як свіжа). Час беремо
+// в мить запитання: сервер читає стан пізніше, тож підпис ніколи не робить дані свіжішими, ніж вони є.
+function addTrace(aEl, tools, at) {
+  const timed = Number.isFinite(at);
+  if (!tools.length && !timed) return;
   const trace = document.createElement("div"); trace.className = "tool-trace";
-  trace.innerHTML = tools.map(name => `<span class="tool-chip">${esc(name)}</span>`).join("");
+  trace.innerHTML = tools.map(name => `<span class="tool-chip">${esc(name)}</span>`).join("") +
+    (timed ? `<span class="ai-time">${esc(t("ai.as_of", { time: new Date(at).toLocaleTimeString(LOCALE) }))}</span>` : "");
   aEl.appendChild(trace);
 }
 function restoreChat() {
@@ -47,7 +51,7 @@ function restoreChat() {
   for (const item of storedChat()) {
     const aEl = chatBubbles(item.q);
     aEl.innerHTML = mdLite(item.a);
-    addToolTrace(aEl, item.tools.map(String));
+    addTrace(aEl, item.tools.map(String), item.at);
   }
 }
 
@@ -99,15 +103,16 @@ document.getElementById("ai-form").addEventListener("submit", async e => {
   const log = document.getElementById("ai-log");
   const aEl = chatBubbles(question);
   aEl.textContent = "…";
+  const at = Date.now();
   log.scrollTop = log.scrollHeight;
   try {
     const r = await apiPost("/api/ai/ask", { question, lang: LANG });
     if (!r.ok) { aEl.textContent = t("ai.unavailable"); return; }
     const body = await r.json();
     const answer = body.answer || t("ai.no_answer"), tools = (body.tool_calls || []).map(c => String(c.name));
-    rememberChat({ q: question, a: answer, tools });   // одразу: перезавантаження під час анімації відповіді її не загубить
+    rememberChat({ q: question, a: answer, tools, at });   // одразу: перезавантаження під час анімації відповіді її не загубить
     await revealAnswer(aEl, answer);
-    addToolTrace(aEl, tools);
+    addTrace(aEl, tools, at);
   } catch (err) {
     if (err instanceof LoginRequired) return;
     aEl.textContent = t("ai.unavailable");

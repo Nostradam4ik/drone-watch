@@ -380,6 +380,17 @@ class Engine:
             return self.ground.impact_time(x)
         return float(x[2]) / -float(x[5]) if x[2] > 0 else None
 
+    def _impact(self, x: Floats, P: Floats, ttg: float) -> dict[str, Any]:
+        """Куди впаде ціль, якщо збереже курс і швидкість зниження ttg секунд. r: той самий розкид 68 %, що й у прогнозі
+        руху (похибка треку плюс помірний маневр). near_edge: межа якоїсь зони ближче за r, тож назва зони непевна.
+        Лише підказка операторові: на тривоги й рівень цілі не впливає."""
+        p = forecast(x, P, horizons=(ttg,))[0]
+        point = np.array([x[0] + x[3] * ttg, x[1] + x[4] * ttg])
+        zone = self._highest_zone(point)
+        return {"x": round(float(point[0]), 1), "y": round(float(point[1]), 1), "r": p["r"],
+                "zone": None if zone is None else zone.name,
+                "near_edge": any(abs(float(np.linalg.norm(point - z.center)) - z.radius) <= p["r"] for z in self.zones)}
+
     def set_sensors(self, sensors: Iterable[Sensor], zones: list[Zone] | None = None) -> None:
         """Нова розстановка датчиків (демо), за потреби разом із новими зонами. Старі треки й рівні тривог втрачають сенс,
         тож це ще й новий сеанс трекінгу. Датчик, якого щойно додали, «очікується», а не «втрачений»:
@@ -839,6 +850,7 @@ class Engine:
             alt_known = ground_known and t - tr.kinds["radar"] <= ALT_RADAR_S
             ttg = self._time_to_ground(tr.x) if alt_known else None
             zone = self._highest_zone(tr.x[:3])   # рівень не залежить від side: мітка «свій» приходить з неавтентифікованого RF
+            diving = self.dive_scans.get(tr.id, 0) >= DIVE_SCANS
             tracks.append({
                 "id": tr.id, "x": round(float(tr.x[0]), 1), "y": round(float(tr.x[1]), 1), "z": round(agl, 1),
                 "vx": round(float(tr.x[3]), 1), "vy": round(float(tr.x[4]), 1),
@@ -848,7 +860,8 @@ class Engine:
                 "kinds": sorted(k for k, ts in tr.kinds.items() if t - ts < 3.0),
                 "coasting": tr.misses > self.max_coast, "level": zone.level if zone else "NONE",
                 "vz": round(float(tr.x[5]), 1),
-                "diving": self.dive_scans.get(tr.id, 0) >= DIVE_SCANS,
+                "diving": diving,
+                "impact": self._impact(tr.x, tr.P, ttg) if diving and ttg is not None else None,
                 # скільки секунд до землі за поточної швидкості зниження (лише коли ціль знижується)
                 "ttg": None if ttg is None else round(ttg, 1),
                 "alt_known": alt_known,

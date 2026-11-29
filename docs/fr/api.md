@@ -37,7 +37,7 @@ différentes. `POST /api/ai/ask` accepte `lang` (`en`, `fr`, `uk` ; `uk` par dé
 
 ## API HTTP et WebSocket
 
-| Méthode | Chemin | Rôle |
+| Méthode | Chemin | Description |
 |---|---|---|
 | POST | `/api/events` | un lot de détections de capteurs (format ci-dessous) |
 | GET | `/api/state` | pistes actuelles et état des capteurs |
@@ -85,6 +85,15 @@ replay:
   step_s: 1.0
   retention_days: 30
 ```
+
+## Prévision d'impact
+
+Tant qu'une cible est en piqué, sa fiche nomme la zone du point d'impact prévu (ou indique qu'il est hors des zones), avec un
+rayon r ; `/ws` et `/api/state` le transmettent sous la forme `impact: {x, y, r, zone, near_edge}`. La prévision suppose que
+la cible garde son cap et sa vitesse de descente. r est la même dispersion à 68 % que dans la prévision de trajectoire (erreur
+de la piste et manœuvre modérée) ; si une limite de zone se trouve à moins de r, la fiche signale que la zone est incertaine.
+Une cible en chute libre ou qui vire peut tomber ailleurs. Les alertes n'en dépendent pas. Le temps avant le sol n'est affiché
+que pour les cibles en piqué.
 
 ## Santé des capteurs et panne de radar
 

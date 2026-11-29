@@ -82,6 +82,14 @@ replay:
   retention_days: 30
 ```
 
+## Impact prediction
+
+While a target is diving, its card names the zone of the predicted impact point (or says it is outside the zones), with a
+radius r; `/ws` and `/api/state` carry this as `impact: {x, y, r, zone, near_edge}`. The prediction assumes the target keeps
+its course and descent rate. r is the same 68 % spread as in the motion forecast (track error plus a moderate manoeuvre);
+if a zone boundary lies within r, the card says the zone is uncertain. A target in free fall or one that turns can hit
+elsewhere. It does not change alerts. Time to ground is shown for diving targets only.
+
 ## Sensor health and radar failure
 
 The service watches when each sensor was last heard from. Silent for longer than `sensor_timeout_s` (default 5 s) means

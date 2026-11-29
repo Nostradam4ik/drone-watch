@@ -1,9 +1,14 @@
 """Пікірування (кінцева фаза атаки) і типи дронів у вбудованому demo-режимі."""
+import math
 import random
 import time
 
+import numpy as np
+import pytest
+
 from dronewatch.service.catalog import DRONES
 from dronewatch.service.demo import DemoSource, make_sensors
+from dronewatch.service.engine import Zone
 from test_identification import Clock, bearing, make_engine
 
 
@@ -15,7 +20,6 @@ def fly(vz, steps=16, v=(15.0, 0.0), z0=120.0):
         t = i * 0.5
         pos = (-300 + v[0] * t, 500 + v[1] * t, max(z0 + vz * t, 1.0))
         r = (pos[0] ** 2 + pos[1] ** 2 + pos[2] ** 2) ** 0.5
-        import math
         eng.ingest([
             {"sensor_id": "radar1", "ts": clock.now, "range_m": r + rng.gauss(0, 3), "azimuth_deg": bearing((0, 0), pos) + rng.gauss(0, 0.4),
              "elevation_deg": math.degrees(math.atan2(pos[2], math.hypot(pos[0], pos[1])))},
@@ -68,3 +72,33 @@ def test_a_brand_new_track_is_never_called_diving():
     """У щойно створеного треку оцінка вертикальної швидкості ще не зійшлась: пікірування не оголошуємо, хоч би що вона показувала."""
     for t in fly(vz=-8.0, steps=8):
         assert t["diving"] is False
+
+
+# ---------- куди впаде: точка, зона й чесність щодо неточності ----------
+def test_diving_target_reports_where_it_will_hit_and_in_which_zone():
+    t = fly(vz=-8.0, steps=34, z0=250.0)[0]
+    imp = t["impact"]
+    assert imp["x"] == pytest.approx(t["x"] + t["vx"] * t["ttg"], abs=3.0)   # t["vx"] і ttg у кадрі округлені
+    assert imp["y"] == pytest.approx(t["y"] + t["vy"] * t["ttg"], abs=3.0)
+    assert imp["zone"] == ("z" if math.hypot(imp["x"], imp["y"]) <= 600 else None)
+    assert imp["r"] > 0
+
+
+@pytest.mark.parametrize("vz", [0.0, -1.0])
+def test_target_that_is_not_diving_has_no_impact_prediction(vz):
+    assert fly(vz=vz, steps=34, z0=250.0)[0]["impact"] is None
+
+
+@pytest.mark.parametrize(("east", "zone", "near_edge"), [
+    (0.0, "inner", False),     # посеред внутрішньої зони
+    (195.0, "inner", True),    # за 5 м від її межі: зона непевна
+    (205.0, "outer", True),    # щойно за межею
+    (400.0, "outer", False),
+    (900.0, None, False),      # далеко поза зонами
+])
+def test_impact_zone_is_marked_uncertain_near_a_zone_boundary(east, zone, near_edge):
+    eng = make_engine(Clock())
+    eng.zones = [Zone("outer", 600, "WARNING"), Zone("inner", 200, "CRITICAL")]
+    x = np.array([east, 0.0, 40.0, 0.0, 0.0, -20.0])   # прямовисно вниз, 2 с до землі: точка під ціллю
+    imp = eng._impact(x, np.diag([4.0, 4.0, 4.0, 1.0, 1.0, 1.0]), 2.0)
+    assert (imp["zone"], imp["near_edge"]) == (zone, near_edge), imp

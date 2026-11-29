@@ -60,7 +60,7 @@ dans la légende) :
 | complète | radar + triangulation par relèvements ou second radar + identification RF |
 | bonne | un radar : position et altitude |
 | faible | capteurs de relèvement seuls : approximatif, sans altitude |
-| aveugle | personne ne voit |
+| aveugle | aucun capteur ne voit |
 
 Les relèvements sont jugés fiables quand ils se croisent à 20° ou plus ; des capteurs alignés avec la cible ne donnent que
 « bonne ». Le panneau latéral affiche la part de chaque classe et la part où le RF peut identifier le modèle du drone.
@@ -133,9 +133,9 @@ sur 12 km) ; en collines et en montagne, il est déterminant.
 
 ### Le relief dans le pisteur
 
-Mode réel uniquement (le simulateur de démo vit sur un sol plat). Le même `map.dem` ramène dans un seul référentiel d'altitude
+Mode réel uniquement (le simulateur de démo suppose un sol plat). Le même `map.dem` ramène dans un seul référentiel d'altitude
 des capteurs posés sur des sols différents. L'altitude d'une cible sur le tableau de bord, dans les alertes et les rejeux est la
-hauteur **au-dessus du sol sous la cible** ; le temps avant impact et le point d'impact sont calculés jusqu'à l'intersection
+hauteur **au-dessus du sol sous la cible** ; le temps avant l'impact et le point d'impact sont calculés jusqu'à l'intersection
 avec la pente ; un piqué est détecté d'après la descente réelle, si bien qu'un vol en palier au-dessus d'une colline n'en est
 pas un. Là où le fichier ne couvre pas, l'altitude est affichée comme inconnue.
 

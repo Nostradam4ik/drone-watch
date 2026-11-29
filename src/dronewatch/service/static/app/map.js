@@ -275,10 +275,10 @@ function drawTracks(now) {
     return [feat({ type: "Polygon", coordinates: [ring(1.2)] }, { part: "stalk", color, top: trk.z, base: 0 }),
             feat({ type: "Polygon", coordinates: [ring(5)] }, { part: "head", color, top: trk.z + 3, base: Math.max(trk.z - 3, 0) })];
   }));
-  set("impact", tracks.filter(trk => trk.diving && trk.ttg).flatMap(trk => {
-    const ix = trk.x + trk.vx * trk.ttg, iy = trk.y + trk.vy * trk.ttg;   // де ціль впаде, якщо збереже курс і швидкість зниження
-    return [feat({ type: "LineString", coordinates: [toLL(trk.x, trk.y), toLL(ix, iy)] }, {}),
-            feat({ type: "Point", coordinates: toLL(ix, iy) }, { text: t("map.impact", { n: Math.round(trk.ttg) }) })];
+  set("impact", tracks.filter(trk => trk.diving && trk.impact).flatMap(trk => {
+    const hit = toLL(trk.impact.x, trk.impact.y);   // де ціль впаде, якщо збереже курс і швидкість зниження (рахує сервер)
+    return [feat({ type: "LineString", coordinates: [toLL(trk.x, trk.y), hit] }, {}),
+            feat({ type: "Point", coordinates: hit }, { text: t("map.impact", { n: Math.round(trk.ttg) }) })];
   }));
   drawForecast(tracks, set);
   set("vectors", tracks.map(trk => feat({ type: "LineString", coordinates: [toLL(trk.x, trk.y), toLL(trk.x + trk.vx * 5, trk.y + trk.vy * 5)] },   // де буде за 5 с
