@@ -90,10 +90,16 @@ replay:
 
 Tant qu'une cible est en piqué, sa fiche nomme la zone du point d'impact prévu (ou indique qu'il est hors des zones), avec un
 rayon r ; `/ws` et `/api/state` le transmettent sous la forme `impact: {x, y, r, zone, near_edge}`. La prévision suppose que
-la cible garde son cap et sa vitesse de descente. r est la même dispersion à 68 % que dans la prévision de trajectoire (erreur
-de la piste et manœuvre modérée) ; si une limite de zone se trouve à moins de r, la fiche signale que la zone est incertaine.
-Une cible en chute libre ou qui vire peut tomber ailleurs. Les alertes n'en dépendent pas. Le temps avant le sol n'est affiché
-que pour les cibles en piqué.
+la cible garde son cap et sa vitesse de descente. r combine la dispersion de la prévision de trajectoire (erreur de la piste
+et manœuvre modérée) avec une marge de 16 m ; si une limite de zone se trouve à moins de r, la fiche signale que la zone est
+incertaine. Les alertes n'en dépendent pas. Le temps avant le sol n'est affiché que pour les cibles en piqué.
+
+**Quelle confiance accorder à r.** La marge a été choisie sur des piqués simulés pour qu'environ 68 % des impacts tombent
+dans le cercle, puis vérifiée sur 1200 autres piqués aléatoires : 73 % dans les 3 dernières secondes, 67 % entre 3 et 6 s avant
+l'impact, 80 % plus tôt. C'est une moyenne sur des piqués droits, de plus en plus raides et en virage, et non une garantie pour
+chaque cas : entre 3 et 6 s, les piqués en virage ne tombaient dans le cercle que dans 57 % des cas. Dans la même simulation, la
+zone annoncée était juste environ 99 % du temps quand la fiche ne la disait pas incertaine. Rien de tout cela n'a été vérifié sur
+de vrais drones ; le vent et la chute libre ne sont pas modélisés.
 
 ## Santé des capteurs et panne de radar
 

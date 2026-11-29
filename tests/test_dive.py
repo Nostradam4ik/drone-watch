@@ -8,7 +8,8 @@ import pytest
 
 from dronewatch.service.catalog import DRONES
 from dronewatch.service.demo import DemoSource, make_sensors
-from dronewatch.service.engine import Zone
+from dronewatch.service.engine import IMPACT_FLOOR_M, Zone
+from dronewatch.service.forecast import forecast
 from test_identification import Clock, bearing, make_engine
 
 
@@ -102,3 +103,13 @@ def test_impact_zone_is_marked_uncertain_near_a_zone_boundary(east, zone, near_e
     x = np.array([east, 0.0, 40.0, 0.0, 0.0, -20.0])   # прямовисно вниз, 2 с до землі: точка під ціллю
     imp = eng._impact(x, np.diag([4.0, 4.0, 4.0, 1.0, 1.0, 1.0]), 2.0)
     assert (imp["zone"], imp["near_edge"]) == (zone, near_edge), imp
+
+
+def test_impact_circle_does_not_shrink_to_nothing_just_above_the_ground():
+    """За пів секунди до землі похибка самого фільтра мізерна, а справжні промахи ні: коло має мінімальний запас."""
+    eng = make_engine(Clock())
+    x = np.array([300.0, 0.0, 10.0, 0.0, 0.0, -20.0])
+    tight = np.diag([0.5, 0.5, 0.5, 0.1, 0.1, 0.1])
+    assert eng._impact(x, tight, 0.5)["r"] == pytest.approx(IMPACT_FLOOR_M, abs=0.5)
+    wide = forecast(x, tight * 400, horizons=(8.0,))[0]["r"]   # далеко від землі: запас додається квадратично й майже непомітний
+    assert eng._impact(x, tight * 400, 8.0)["r"] == pytest.approx(math.hypot(wide, IMPACT_FLOOR_M), abs=0.1)

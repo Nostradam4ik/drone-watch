@@ -86,9 +86,15 @@ replay:
 
 While a target is diving, its card names the zone of the predicted impact point (or says it is outside the zones), with a
 radius r; `/ws` and `/api/state` carry this as `impact: {x, y, r, zone, near_edge}`. The prediction assumes the target keeps
-its course and descent rate. r is the same 68 % spread as in the motion forecast (track error plus a moderate manoeuvre);
-if a zone boundary lies within r, the card says the zone is uncertain. A target in free fall or one that turns can hit
-elsewhere. It does not change alerts. Time to ground is shown for diving targets only.
+its course and descent rate. r combines the spread of the motion forecast (track error plus a moderate manoeuvre) with a
+16 m margin; if a zone boundary lies within r, the card says the zone is uncertain. It does not change alerts. Time to
+ground is shown for diving targets only.
+
+**How far to trust r.** The margin was chosen on simulated dives so that about 68 % of impacts fall inside the circle, and
+checked on another 1200 random dives: 73 % in the last 3 s, 67 % at 3-6 s before impact, 80 % earlier. This is an average
+over straight, steepening and turning dives; it is not a guarantee for each. At 3-6 s the turning dives landed inside only
+57 % of the time. In the same simulation the named zone was right about 99 % of the time when the card did not call it
+uncertain. None of this has been checked on real drones; wind and free fall are not modelled.
 
 ## Sensor health and radar failure
 
