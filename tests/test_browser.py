@@ -310,6 +310,7 @@ def test_lost_radar_shows_degraded_banner(dash):
     banner = dash.page.locator("#degraded")
     expect(banner).to_be_visible()
     expect(banner).to_contain_text("без радара")
+    expect(banner).to_contain_text("можливі хибні й пропущені треки")   # точність це не все: за кількох цілей картина ненадійна
     expect(dash.page.locator("#sens")).to_have_class("chip off")
     expect(dash.page.locator("#tab-sensors")).to_have_class("warn")   # placeholder
     tab(dash.page, "sensors")
@@ -1180,3 +1181,31 @@ def test_untrusted_zone_name_in_the_impact_line_is_escaped(dash):
     expect(card.locator(".dive .impact")).to_contain_text(evil)
     assert card.locator("img").count() == 0
     assert dash.page.evaluate("window.__pwned") is None
+
+
+def sensor_frame(**states: str) -> list[dict[str, Any]]:
+    """sensor_frame(rf1="OK", radar1="LOST"): стан датчиків у кадрі; вид датчика впливає з імені."""
+    kind = {"radar1": "radar", "rf1": "rf", "ac1": "acoustic"}
+    return [{"id": sid, "label": kind[sid], "state": st, "age_s": 1.0} for sid, st in states.items()]
+
+
+def test_layout_without_any_radar_keeps_a_warning_on_screen(dash):
+    banner = dash.page.locator("#noradar")
+    dash.push(dash.state(sensors=sensor_frame(radar1="OK", rf1="OK")))
+    expect(banner).to_be_hidden()
+    dash.push(dash.state(sensors=sensor_frame(rf1="OK", ac1="OK")))
+    expect(banner).to_be_visible()
+    expect(banner).to_contain_text("У розстановці немає радара")
+    expect(banner).to_contain_text("можливі хибні й пропущені треки")
+    expect(dash.page.locator("#degraded")).to_be_hidden()   # усі датчики на звʼязку: це не відмова
+    dash.push(dash.state(sensors=sensor_frame(rf1="OK", ac1="LOST")))
+    expect(banner).to_be_visible()                          # відмова пеленгового датчика попередження не прибирає
+    expect(dash.page.locator("#degraded")).to_be_visible()
+    dash.push(dash.state(sensors=sensor_frame(radar1="OK", rf1="OK")))
+    expect(banner).to_be_hidden()
+
+
+def test_a_lost_radar_uses_the_failure_banner_not_the_no_radar_one(dash):
+    dash.push(dash.state(sensors=sensor_frame(radar1="LOST", rf1="OK")))
+    expect(dash.page.locator("#degraded")).to_contain_text("без радара")
+    expect(dash.page.locator("#noradar")).to_be_hidden()

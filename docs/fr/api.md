@@ -112,6 +112,16 @@ et une piste tenue par le RF et l'acoustique n'est pas supprimée. La position v
 de quelques mètres à des dizaines de mètres (visible dans la colonne d'erreur de la piste). Au retour du radar, les règles sont
 réactivées.
 
+**Sans radar, ne vous fiez pas à l'image quand il y a plusieurs cibles.** En simulation, avec des capteurs de relèvement
+seuls et une cible, la piste manquait 4 % du temps et l'erreur de position (RMSE) était de 55 m. Avec trois cibles ou un essaim
+de huit (deux ou trois capteurs de relèvement, y compris le cas d'un radar en panne), les cibles manquaient 25 à 41 % du temps,
+23 à 41 % des images contenaient une fausse piste, et dans l'essaim de huit cibles avec trois détecteurs RF les pistes
+changeaient d'identité environ 37 fois en 110 s. Une piste était associée à une cible à moins de 150 m. Ces chiffres viennent
+de 30 exécutions par scénario, avec des dispositions de capteurs et des trajectoires créées pour le test : un autre site
+donnera d'autres chiffres, et rien n'a été vérifié sur de vrais capteurs. Le bandeau affiché quand un radar est perdu indique
+que des pistes peuvent être fausses, manquer ou changer de numéro. Une disposition sans aucun radar affiche en permanence un
+avertissement avec le même conseil.
+
 **Heartbeat.** Sans lui, « le ciel est vide » et « le capteur est mort » se ressemblent. Chaque capteur doit donc envoyer
 `{"sensor_id": "radar1", "heartbeat": true}` à chaque balayage (HTTP ou MQTT), même s'il ne voit rien. Un capteur sans
 heartbeat fonctionne aussi, mais peut apparaître `LOST` en période calme, et un balayage où le radar n'a rien dit du tout ne

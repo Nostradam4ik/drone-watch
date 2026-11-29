@@ -17,7 +17,8 @@ operator confirms or dismisses.
 **Tracking**
 - Extended Kalman filters with interacting multiple models (IMM), Mahalanobis gating, Hungarian assignment, triangulation
   from bearings alone.
-- A radar going silent is detected: the affected rules switch off, and RF and acoustic sensors keep the track alive.
+- A radar going silent is detected: the affected rules switch off, and RF and acoustic sensors keep tracking from bearings
+  alone. That works far worse with several targets: see [sensor health](docs/en/api.md#sensor-health-and-radar-failure).
 - Over uneven ground, altitude is reported **above the ground under the target**, and the time to impact follows the slope.
 
 **Map and coverage**

@@ -17,8 +17,9 @@ et déclenche des alertes que l'opérateur confirme ou rejette.
 **Pistage**
 - Filtres de Kalman étendus à modèles multiples interactifs (IMM), fenêtrage de Mahalanobis, affectation hongroise,
   triangulation à partir des seuls relèvements.
-- La panne d'un radar est détectée : les règles concernées sont désactivées et les capteurs RF et acoustique conservent la
-  piste.
+- La panne d'un radar est détectée : les règles concernées sont désactivées et les capteurs RF et acoustique continuent le
+  pistage à partir des seuls relèvements. Cela fonctionne bien moins bien avec plusieurs cibles : voir
+  [santé des capteurs](docs/fr/api.md#santé-des-capteurs-et-panne-de-radar).
 - En terrain accidenté, l'altitude est donnée **au-dessus du sol sous la cible**, et le temps avant l'impact tient compte de la pente.
 
 **Carte et couverture**
