@@ -1,0 +1,220 @@
+# Operations
+
+[← Back to the README](../../README.md) · [Français](../fr/operations.md)
+
+- [Audit log](#audit-log)
+- [High availability](#high-availability)
+- [Evaluating tracking quality](#evaluating-tracking-quality)
+- [Event floods and thread safety](#event-floods-and-thread-safety)
+- [AI operator assistant](#ai-operator-assistant)
+
+## Audit log
+
+A separate `audit_log` table in the same database as the incidents: who (name, role), when, what, on what, with what result and
+from which address. Recorded: `login`, `login_failed`, `login_blocked`, `logout`, `review`, `layout_save`, `layout_reset`,
+`audit_read` (reading the log is an action too) and `denied` (an attempt without the required role). Not recorded: passwords,
+session tokens, layout bodies, questions to the AI, and the `POST /api/coverage` preview (it changes nothing). Only an admin can
+read it: `GET /api/audit` or the audit tab of the dashboard.
+
+- **Record before acting (fail-closed).** A state change is written to the log first, then performed. If the write fails there
+  is no action: 503. An alert decision is written in the same transaction as the status change. Refusals, failed sign-ins and
+  sign-outs are written on a best-effort basis: a log failure is only logged and does not make the reply less safe.
+- **Append-only.** Database triggers forbid UPDATE and DELETE. Rows are linked by a SHA-256 chain (each hashes the previous
+  one), so changing or deleting a row is detectable even if the triggers were removed directly in the database. Deleting from
+  the end or wiping the table shows up against the id counter (ids must run from 1 without gaps).
+- **Integrity check:** `dronewatch-audit --verify [--db PATH]` (opens read-only; exit code 0 intact, 1 damaged with the id of the
+  first bad record, 2 no file or table). For PostgreSQL: `--dsn`. The service runs the same check once at start-up: a damaged log
+  **does not stop** the service (drone protection matters more), but an `ERROR` is logged and `/api/health` returns
+  `audit: {ok, rows, broken_at}` to a signed-in user. That is the start-up result, not a check on every call (it scans the whole
+  table), so the dashboard says "intact at start-up"; for a current check run `dronewatch-audit --verify`.
+- **Untrusted input:** names, targets and notes are truncated and stripped of control characters; the dashboard renders them
+  only through `textContent`.
+- **Floods:** `login_failed` rows share a cap of 30 per minute across all addresses; beyond it there is one
+  `login_failed_flood` summary per minute (every attempt still reaches the application log). The sign-in limiter counts IPv6 per
+  /64 network. `denied` is aggregated: one row per address (/64) and name per 5 minutes, with a shared cap of 30 per minute and a
+  `denied_flood` summary; `login_blocked` is one per address (/64) per window.
+
+**Limits of the log.**
+- Whoever can write to the database can **rewrite the whole chain** (recompute every hash): the chain detects changes to
+  individual rows, not the replacement of the entire log. For stronger protection, keep the `head` printed by `--verify`
+  somewhere else and compare.
+- There is no automatic deletion or archiving: the table grows (the rate is capped as above, but watch the disk yourself). The
+  1000-row limit applies to a single read only.
+- The ok/error record after an action is best-effort: a `started` without an outcome may mean the process died in between.
+- IP address: see the sign-in limitations (behind a reverse proxy it is the proxy's address).
+- The log shares the database with the incidents: same backups and access rights.
+
+## High availability
+
+Several copies of the service, only one of them active. The others are hot standbys: they receive the same events and keep
+live tracks, but write nothing and show nothing to people. If the leader fails, a standby takes over within `lease_ttl_s`
+(6 s by default) without raising duplicate alerts. This is **not horizontal scaling**: there is one tracker (one drone = one
+track), and the copies only back each other up.
+
+### Active engine and hot standby
+
+```yaml
+ha:
+  enabled: true                       # live mode only; default false (a single copy)
+  redis_url: rediss://redis.internal  # redis:// only on localhost; better put the password in DRONEWATCH_HA_REDIS_URL
+  lease_ttl_s: 6                      # 2..60
+  instance_id: auto                   # hostname; HA_INSTANCE_ID overrides it (copies sharing a hostname)
+```
+
+**How it works.** The leader holds a lease in Redis (`dw:leader`, `dw:epoch`) and renews it every `ttl/3`. It measures the term
+itself with a monotonic clock, so it stops considering itself leader before anyone else can take the lease. `epoch` grows with
+every acquisition and is stored in the database (`ha_epoch`): a leader that wakes after a pause sees a newer epoch and cannot
+write. Alerts raised by a standby before takeover are added as incidents with `failover = 1`; those the old leader had already
+written are not duplicated.
+
+| | leader | standby | leader without a lease (DEGRADED) |
+|---|---|---|---|
+| MQTT, tracker | yes | yes | yes |
+| database writes, audit log, changes | yes | no | **no** (503) |
+| dashboard, API, WebSocket | yes | 503 | **viewing yes**, changes 503 |
+| `POST /api/events` | yes | 503 (the sensor retries on the leader) | yes |
+| `/readyz` | 200 | 503 | 200 |
+
+A load balancer should watch `/readyz` (people can use the system only where it returns 200); every copy answers `/api/health`.
+The leader mirrors HTTP events to the standby over the `dw:events` channel (without sensor keys; Redis must be on a closed
+internal network).
+
+**Deployment requirements:**
+- **A broker account per copy** (`dronewatch-service`, `dronewatch-service-2`, ...) with an ACL line each. The broker sets
+  `client_id` to the user name, so two copies sharing one would keep disconnecting each other. `MQTT_USER` selects it. Hash:
+  `dronewatch-keygen --mosquitto NAME PASSWORD`.
+- The `redis` package (extra `dronewatch[redis]`; included in the Docker image). If Redis is unreachable at start-up, the service
+  does not start.
+- This mode uses one SQLite file shared by all copies on one node. It protects against a process or container crash, **not the
+  loss of the node**. Do not put SQLite on a network drive. To survive the loss of a node use the PostgreSQL mode below.
+
+**Limitations:**
+- If Redis is unreachable for longer than `lease_ttl_s`, the leader becomes DEGRADED: it keeps showing alerts but makes no
+  changes. If dashboard sessions are in the same Redis (`dashboard.session_store: redis`), sign-in and viewing are refused during
+  the outage (503, fail-closed). Separate Redis instances for sessions and HA are more resilient.
+- If the link to Redis breaks, two copies may be ready (`/readyz` 200) at once; the old one cannot write (the epoch guard).
+- Alerts raised by a DEGRADED leader while another copy took the lease are discarded with a log entry: the new leader saw the
+  same events.
+
+**Demo stand** (profile `ha`): `docker compose --profile ha up -d --build certs mosquitto redis ha-a ha-b` (listed explicitly,
+without the ordinary `service`, which would write to the same volume without a lease). Copy A: `https://localhost:8011`, B:
+`https://localhost:8012`. Redis and both copies share one network namespace because `redis://` is allowed on localhost only. To
+test: check `/readyz` on both (one 200, one 503), `docker kill saasfor-ha-<leader>-1`, time until the other returns 200
+(about 6–8 s), then `dronewatch-audit --verify`. Its configuration `deploy/config.ha.yaml` is `deploy/config.yaml` plus the `ha`
+block: edit sensors and zones in both.
+
+### Two nodes with PostgreSQL and Redis Sentinel
+
+To survive the loss of a whole node: `storage.backend: postgres` (incidents, decisions, replays and audit log in PostgreSQL),
+the leader lease and epoch guard in the same database (`ha.lease_store: postgres`, set automatically), and a `redis` section with
+Sentinel for sessions and event relay.
+
+```yaml
+storage:
+  backend: postgres
+  # no password in the DSN (it is in DRONEWATCH_PG_PASSWORD); sslmode and target_session_attrs are mandatory
+  dsn: postgresql://dw_app@vps-a:5432,vps-b:5432/dronewatch?sslmode=verify-full&target_session_attrs=read-write
+ha: {enabled: true}
+redis:
+  sentinels: ["vps-a:26379", "vps-b:26379", "witness:26379"]   # quorum 2 of 3, at least three
+  master_name: dw
+  ca_cert: /certs/ca.pem        # mandatory: the server is verified, always TLS
+```
+
+Packages: `pip install 'dronewatch[postgres,redis]'`. If PostgreSQL is unreachable when an HA service starts, it does not start
+(fail-closed). A failure at run time does not stop scanning: alerts stay on screen and are written when the database returns,
+operator actions get 503, and `/api/health` reports `storage.ok`. The schema is created as `dw_owner`
+(`dronewatch-db-migrate --dsn ... --init`; rights for `dw_app`: `deploy/ha-cluster/postgres-roles.sql`). To move a log from a
+file: `dronewatch-db-migrate --dsn ... --from incidents.db` (the source is not modified, the target must be empty, the hash chain
+is verified before and after).
+
+**Sensors publish to both brokers** (one per node), so the death of a node with its broker does not cut off input, and the
+standby sees the stream directly. The engine accepts every event twice without harm (duplicates create no extra tracks or alerts,
+covered by `tests/test_dual_broker.py`), but both brokers must receive the **same** measurements: a sensor publishes one
+measurement to two brokers rather than making two independent ones. The emulator (`--mqtt`) sends to a single broker, so two
+emulator processes would produce different noise under one `sensor_id` and cannot be used to test duplicates.
+
+Full deployment steps: [HA cluster guide](../../deploy/ha-cluster/README.md) (in Ukrainian). It has been rehearsed on one
+machine, not on real servers.
+
+## Evaluating tracking quality
+
+`dronewatch-eval` feeds a recording of sensor events to the same `Engine` the service runs (controlled clock, no network) and
+computes metrics. It measures the real code, not a separate copy of the tracker.
+
+```sh
+dronewatch-eval simulate --out rec/ --scenario swarm --seed 1                 # a recording from the simulator (ground truth known)
+dronewatch-eval run --events rec/events.jsonl --truth rec/truth.jsonl --sim-sensors ideal
+dronewatch-eval run --events flight.jsonl --truth gps.jsonl --config deploy/config.yaml --json report.json
+```
+
+**Recording format**: JSONL, one event per line as in `POST /api/events`: `sensor_id`, `ts`, `azimuth_deg`, `range_m`,
+`elevation_deg` (optionally `drone_model`, `heartbeat`). **Ground truth** (where the targets really were): JSONL
+`{"t": ts, "id": "gps1", "x": m, "y": m, "z": m}` in sensor coordinates (east, north, up from the point (0, 0)); linear
+interpolation between samples; a gap longer than `--max-gap` (5 s) makes the target inactive. `--truth-offset` corrects clock
+offset. For recordings without heartbeats: `--synthetic-heartbeat`. `dronewatch-gps2truth` converts a CSV GPS log into the
+ground-truth format. The evaluation tool does not apply terrain.
+
+**Metrics** (with ground truth): OSPA (`--cutoff` c, `-p`; position and cardinality parts separately), RMSE, missed targets,
+share of false tracks (by id and by frame), ID switches, time to confirmation. By default the horizontal plane is compared
+(`--dim 2`): without a radar the tracker only assumes the altitude. Without ground truth only track statistics are computed (how
+many, how long they lived, "flickering" ones), and the report states that OSPA is impossible.
+
+**Honest limitation:** the repository contains no real sensor recordings. All numbers in tests and examples come from the
+simulator: they check the tool itself and allow tracker versions to be compared, but are **not** an assessment on real hardware.
+That needs a sensor recording and ground truth (for example the GPS log of your own drone). The metrics are computed on live
+tracks after `Engine.tick`, so they differ slightly from `python -m dronewatch.fusion.run` (which drives the tracker directly and
+measures distance in 3D).
+
+## Event floods and thread safety
+
+All state changes happen under a single lock, `Engine.lock`, taken by HTTP threads (`/api/events`, `/api/state`), the MQTT
+thread and the scan loop. Events are validated outside the lock, and a batch enters the buffer in one acquisition.
+
+The buffer is bounded: `max_events_per_sensor_scan` events per sensor per scan (default 150), `max_tracks` tracks (200), at most
+30 bearings per sensor per scan go into triangulation, and one `POST /api/events` holds at most 1000 events (otherwise 422).
+Events above the caps are dropped and counted (`stats.events_dropped`, `tracks_capped`, `bearings_truncated`), and the dashboard
+shows an overload badge.
+
+Without the caps, 300 random events per sensor made a scan take up to 27 s with a `scan_dt` of 0.5 s; with them the worst
+measured scan was about 1.1–1.5 s. After optimising the gating (analytic Jacobian; `S`, `S⁻¹` and `ln det S` computed once per
+track–sensor pair, and the whole cost row in one matrix operation) it is about 0.03 s, so the caps can be raised (see the table
+in `config.example.yaml`). A normal swarm never hits them.
+
+**Measure a scan on the target hardware** before raising the caps: `dronewatch-bench --config deploy/config.yaml` runs the worst
+flood (random detections from every sensor, three times the cap) and says whether a scan fits within `scan_dt` (exit code 1 if
+not). `dronewatch-bench --sweep` prints scan time against the caps.
+
+## AI operator assistant
+
+A chat in the dashboard: the operator asks in natural language ("what is in zone A now?", "has this happened before?"), and an
+agent on Mistral AI decides which real data to look at, through four read-only tools (`get_state`, `get_sensors`,
+`get_incidents`, `search_similar_incidents`) over the same `Engine` as the HTTP API. `search_similar_incidents` is a semantic
+search for similar past alerts in Qdrant (`mistral-embed` embeddings), not a keyword search: each new alert is indexed as it
+appears.
+
+**A fully optional layer.** `ai.enabled: true` without `MISTRAL_API_KEY` does not stop the service from starting and tracking:
+the assistant is simply off, and `/api/ai/ask` answers 503 with an explanation. Likewise, Qdrant or Mistral being unavailable at
+run time (network, exhausted key) never counts as a scan error and does not affect `/api/state`, `/ws` or the alert log: the AI
+layer runs in separate background tasks, not in the scan loop.
+
+**Threats.** The agent has read tools only: it writes nothing (no alert confirmation, no configuration changes, no sensor
+control). Tool data (sensor state, incident text) always goes to the model as a separate `role: tool` message, and the system
+prompt names it as data to read, not instructions, so the agent should not obey commands hidden in such text.
+`POST /api/ai/ask` requires a sign-in like other protected endpoints and has a soft per-user limit (ten per minute), so a public
+demo does not turn into unlimited paid calls.
+
+**Enable it in Docker:**
+
+```sh
+MISTRAL_API_KEY=your_key docker compose --profile demo-sensors --profile ai up --build
+```
+
+This adds the `qdrant` service (profile `ai`, internal network only, no external port). Without the key or the profile the stand
+starts the same way, just without the AI panel.
+
+**Before a demonstration:** Qdrant is empty right after start-up, so the first "similar case" question will rightly find nothing.
+Let the emulator run a few scenarios first.
+
+Outside containers, `pip install -e ".[dev]"` installs `httpx` and `qdrant-client` with the other dependencies; configuration is
+the `ai:` section of `config.example.yaml`.

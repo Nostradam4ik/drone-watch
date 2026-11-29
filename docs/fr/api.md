@@ -1,0 +1,96 @@
+# Configuration et API
+
+[← Retour au README](../../README.fr.md) · [English](../en/api.md)
+
+## Lancement
+
+Le paquet s'installe depuis la racine du dépôt (disposition `src` : sans installation, `dronewatch` ne s'importe pas). En
+exploitation réelle ou avec Docker, le HTTPS est servi par `python -m dronewatch.service.serve` (ou `dronewatch-serve`) avec
+`TLS_CERT_FILE` et `TLS_KEY_FILE` ; sans eux, il ne démarre pas (voir [sécurité](security.md#https-pour-lapi-le-tableau-de-bord-et-websocket)).
+`docker compose up --build` lance l'ensemble avec des certificats de démonstration sur https://localhost:8000. Connexion au
+tableau de bord : utilisateur `demo`, mot de passe dans `docker-compose.yml` (variable `DRONEWATCH_DASHBOARD_PASSWORD` du
+service `emulator` ; secret de démonstration public).
+
+## Configuration
+
+Tout se règle en YAML, sans toucher au code. Les fichiers de configuration sont livrés dans le paquet.
+
+- [config.yaml](../../src/dronewatch/service/config.yaml) : la configuration active. Par défaut `mode: demo` (simulateur d'essaim intégré).
+- [config.example.yaml](../../src/dronewatch/service/config.example.yaml) : exemple du mode réel avec un commentaire (en ukrainien) pour chaque champ.
+
+Votre propre fichier : `CONFIG=chemin/vers/fichier.yaml python -m uvicorn dronewatch.service.app:app --port 8000`.
+
+En `mode: live`, il n'y a pas de simulateur ; les événements arrivent sur `POST /api/events`. En `mode: demo`, le bloc
+`sensors` est ignoré (le simulateur fournit les capteurs), tandis que les zones et les réglages d'alerte sont lus dans le fichier.
+
+La configuration est validée au démarrage : un type de capteur inconnu, des identifiants en double, une portée négative, des
+zones manquantes ou l'absence de radar (sans deux capteurs de relèvement) produisent une erreur claire plutôt qu'une panne
+silencieuse.
+
+## API HTTP et WebSocket
+
+| Méthode | Chemin | Rôle |
+|---|---|---|
+| POST | `/api/events` | un lot de détections de capteurs (format ci-dessous) |
+| GET | `/api/state` | pistes actuelles et état des capteurs |
+| GET | `/api/sensors` | santé des capteurs : `OK` / `WAITING` / `LOST` |
+| GET | `/api/config` | capteurs et zones |
+| GET | `/api/coverage` | couverture de la zone ; `?floor=true`, `?trees=true` (voir [carte et couverture](map-and-coverage.md)) |
+| GET | `/api/incidents` | journal des alertes (SQLite ; `DB_PATH`, par défaut `./data/incidents.db`) ; `?status=new\|confirmed\|dismissed` |
+| POST | `/api/incidents/{id}/review` | décision de l'opérateur `{status, note?}` : confirmer ou rejeter (auteur tiré de la session, historique conservé). Elle ne fait qu'étiqueter l'alerte : elle ne supprime aucune alerte future et ne modifie ni le pisteur ni les zones |
+| GET | `/api/incidents/{id}/replay` | enregistrement de rejeu (images des cibles avant et après l'alerte, disposition des capteurs et zones à ce moment) ; 404 s'il n'y en a pas |
+| GET | `/api/audit` | journal d'audit (admin uniquement) : `?limit=` 1..1000, 100 par défaut, les plus récents d'abord |
+| WS | `/ws` | flux d'état, deux fois par seconde |
+
+Quelles routes exigent une connexion ou un rôle : [sécurité](security.md#connexion-au-tableau-de-bord).
+
+## Format des événements
+
+L'azimut est un relèvement au compas : dans le sens horaire depuis le nord.
+
+```json
+{"sensor_id": "radar1", "ts": 1760000000.5, "azimuth_deg": 212.0, "range_m": 640.0, "elevation_deg": 4.5}
+```
+
+Pour les capteurs de relèvement (RF, acoustique), `sensor_id`, `ts` et `azimuth_deg` suffisent. Les événements de plus de 2 s
+sont rejetés.
+
+## Rejeu des incidents
+
+Le bouton « ▶ Відтворити » (rejouer) d'une carte d'alerte montre, sur la même carte, ce que faisaient toutes les cibles durant
+la minute précédant l'alerte et la minute suivante : curseur de temps, pause, ×1/×4, Échap ou « Закрити » (fermer) pour revenir
+au direct. Les alertes en direct, les notifications et le son restent actifs pendant le rejeu. Le rejeu est en lecture seule
+(rôle viewer) et n'est pas inscrit au journal d'audit.
+
+Le moteur garde en mémoire un tampon circulaire d'images (une tous les `step_s`, toutes les cibles confirmées : position,
+vitesse, niveau, appartenance). Quand une alerte se déclenche, l'instantané des `before_s` secondes est écrit aussitôt dans la
+table `incident_replays` (pour qu'une panne ne le fasse pas perdre), puis `after_s` secondes sont ajoutées ; la disposition des
+capteurs et les zones sont enregistrées avec les images. Rien n'est écrit en période calme. Chaque enregistrement est borné
+(images, 100 cibles au plus par image) et ceux de plus de `retention_days` jours sont supprimés. Un échec d'écriture est
+seulement journalisé : le pistage n'en souffre pas. Les incidents antérieurs à cette fonction n'ont pas d'enregistrement.
+
+```yaml
+replay:
+  enabled: true
+  before_s: 60
+  after_s: 60
+  step_s: 1.0
+  retention_days: 30
+```
+
+## Santé des capteurs et panne de radar
+
+Le service surveille la dernière fois que chaque capteur s'est manifesté. Un silence plus long que `sensor_timeout_s` (5 s par
+défaut) donne l'état `LOST` : le tableau de bord affiche un bandeau et un capteur en rouge, et `/api/health` renvoie
+`degraded: true` avec `lost_sensors`.
+
+Quand un radar tombe en panne, la règle « une cible dans la couverture radar doit être confirmée par le radar » est désactivée,
+et une piste tenue par le RF et l'acoustique n'est pas supprimée. La position vient alors des seuls relèvements : l'erreur passe
+de quelques mètres à des dizaines de mètres (visible dans la colonne d'erreur de la piste). Au retour du radar, les règles sont
+réactivées.
+
+**Heartbeat.** Sans lui, « le ciel est vide » et « le capteur est mort » se ressemblent. Chaque capteur doit donc envoyer
+`{"sensor_id": "radar1", "heartbeat": true}` à chaque balayage (HTTP ou MQTT), même s'il ne voit rien. Un capteur sans
+heartbeat fonctionne aussi, mais peut apparaître `LOST` en période calme, et un balayage où le radar n'a rien dit du tout ne
+compte pas comme « le radar n'a pas vu la cible ». La démo et l'émulateur envoient eux-mêmes des heartbeats (émulateur :
+`--no-heartbeat` les désactive).
