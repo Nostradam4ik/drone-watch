@@ -1,0 +1,161 @@
+# Map and coverage
+
+[← Back to the README](../../README.md) · [Français](../fr/map-and-coverage.md)
+
+The dashboard interface is in Ukrainian. Where a button is mentioned, its on-screen label is given in quotes.
+
+## Offline map
+
+The dashboard shows a real 3D map around the site (MapLibre). The `origin: {lat, lon}` setting says where on Earth the point
+(0, 0) of the sensor coordinates lies (`position` is in metres: east, north). The default is the Eiffel Tower, Paris.
+
+The map lives in **one file of your own** instead of coming from someone else's server: a third-party tile server sees which
+area the operator is looking at, and the map disappears without Internet. Build the file once, where Internet is available:
+
+```sh
+pip install -e ".[map]"
+dronewatch-mapbuild --lat 48.8584 --lon 2.2945 --radius-km 12 --out data/map/paris.pmtiles   # ~60 MB, 3 minutes
+```
+
+The service picks up `data/map/paris.pmtiles` on its own (the path is `map.pmtiles`; docker-compose mounts `./data/map` into
+the container). `/api/config` shows the map mode:
+
+- **offline**: your own file, no external requests (the service serves the map, labels and fonts; the map file needs a sign-in);
+- **online**: no file, but `map.online_tiles: true` is set deliberately: tiles then come from OpenFreeMap, which sees the area;
+- **none** (default without a file): no base map, only zones, sensors and targets.
+
+Data: © OpenStreetMap contributors (ODbL), Protomaps build. Fonts: Noto Sans, Space Grotesk, JetBrains Mono (SIL OFL).
+
+## Sensor layout editor (demo only)
+
+In `mode: demo`, the "✎ Розставити" (place sensors) button next to the sensors heading opens the editor: choose a type and
+click on the map to add a sensor; drag it to move it; `×` in the list removes it; "Скинути" (reset) restores the built-in set.
+
+Zones are derived from the radars (demo mode does not read zones from the configuration): around each radar there is a buffer
+zone (40 % of its range, "warning") and a critical zone (1/6 of its range, "threat"); for a 1500 m radar these are 600 and
+250 m. Add, move or remove a radar and its zones follow. Without radars (bearing-only sensors), 600 and 250 m zones are placed
+around the centre of the sensors.
+
+Sensors from the palette are ideal: no biases or delays. Every change is a complete new layout (`PUT /api/layout`;
+`DELETE /api/layout` restores the built-in one): the server validates it (at most 12 sensors, within 5 km of the centre, at
+least one radar or two bearing sensors), restarts the simulation and starts a new tracking session. In `mode: live` the editor
+is unavailable (409): live sensors have keys and broker ACLs and are defined in the configuration.
+
+With Docker, `docker compose --profile sandbox up -d --build` starts a demo at https://localhost:8001 (profile `sandbox`,
+configuration `deploy/config.demo.yaml`, no users, so view only) next to the main live service on port 8000. Without Docker:
+`python -m uvicorn dronewatch.service.app:app --port 8001`.
+
+## Coverage of the buffer zone
+
+The buffer zone is always highlighted by coverage, in demo and live modes (`GET /api/coverage` for the current sensors,
+`POST` for a layout still being dragged in the editor; computed by the server; a checkbox in the legend turns it off):
+
+| Class | Meaning |
+|---|---|
+| full | radar + triangulation from bearings or a second radar + RF identification |
+| good | a radar: position and altitude |
+| weak | bearing sensors only: rough, no altitude |
+| blind | nobody sees it |
+
+Bearings count as reliable when they cross at 20° or more; sensors in line with the target only give "good". The side panel
+shows the share of each class and the share where RF can identify the drone model.
+
+## Visible from what height
+
+A checkbox in the legend recolours the same zone: for each cell, the lowest drone height **above ground** from which (and
+above) at least one radar or RF sensor sees it, grouped as up to 10, 30, 60, 120 m, higher, and "not seen" (up to 500 m).
+This shows where a drone could fly low and unnoticed. It is computed exactly along each ray, only on request
+(`/api/coverage?floor=true`).
+
+Acoustic sensors are not counted (nothing occludes them), the radar's vertical field of view is not modelled, RF gives a
+direction only, and overhanging parts of buildings are treated as solid. Without building and terrain files the view shows
+only range and sector, and the dashboard says so.
+
+## What if trees block the view
+
+A separate checkbox, off by default (`/api/coverage?trees=true`), recomputes coverage and heights as if trees and woods were
+solid. The file is built from the same offline map:
+
+```sh
+dronewatch-trees --pmtiles data/map/paris.pmtiles --out data/map/trees.npz   # ~8 MB for Paris
+```
+
+This is a **worst case built on assumptions, not obstacle data**. The map only knows where trees stand and the outlines of
+woods. Assumed: the same height `map.tree_height_m` (12 m) for all, a single tree occupies about 5×5 m, woods are solid
+(clearings ignored). A signal may partly pass through foliage, which the model does not know. Scrub is not counted; neither are
+trees closer than 10 m to a sensor (a wood still blocks further out, even if the sensor stands inside it). The real result
+usually lies between the maps without and with trees, although trees taller than assumed could block more. The tracker and
+alerts ignore trees. Without the file, the dashboard says that trees are NOT counted.
+
+## Buildings
+
+With a building outline file, radar and RF see a target only if no taller building stands between them and the target (at
+height `map.target_alt_m`, 30 m by default); cells behind buildings become weaker or blind. The file is built from the same
+offline map, with no new downloads:
+
+```sh
+dronewatch-buildings --pmtiles data/map/paris.pmtiles --out data/map/buildings.npz   # ~40 MB, half a minute
+```
+
+The sensor height above ground is the third coordinate of `position: [east, north, height]` (the `height` field in the
+editor); a radar on a roof or mast sees over lower buildings.
+
+Model limits: courtyards are ignored, trees only through the optional checkbox above; OpenStreetMap lacks the height of most
+buildings, which get an assumed 10 m (shown in the tool's summary), so this is an estimate, not a guarantee; acoustic sensors
+are not occluded (sound goes around buildings). Without the file, coverage ignores buildings, the response has `los: false` if
+no other obstacle data is present, and the editor says so. This affects coverage only: the tracker rule "the radar should have
+seen it" does not depend on buildings.
+
+## Terrain
+
+A separate ground elevation file, also built once (Internet is needed only for the download):
+
+```sh
+dronewatch-dem --lat 48.8584 --lon 2.2945 --radius-km 12 --out data/map/dem.npz   # ~2.5 MB, a few seconds
+```
+
+Source: public Terrarium tiles (AWS Open Data, Mapzen collection: SRTM NASA/USGS, GMTED2010, national elevation models),
+about 25 m per pixel at zoom 12; the service (`map.dem`) reads the file with numpy alone. With it, a ray that would go below
+ground is blocked: a hill hides what lies behind it, and a radar on a summit sees down the slopes. Buildings stand on the
+ground (roof height = ground + building height). Sensor and target heights are measured from the ground at their own location.
+Elevation accuracy is roughly ±5–10 m (in cities SRTM also picks up roofs); Earth curvature is ignored (about 0.3 m over 2 km).
+**Outside the file the height is unknown and visibility there counts as blocked** (better not to promise coverage than to
+promise too much): a sensor outside the file covers nothing. The file radius must include the zones and sensors. In flat Paris
+the effect is small (about 100 m of elevation difference over 12 km); in hills and mountains it dominates.
+
+### Terrain in the tracker
+
+Live mode only (the demo simulator lives on flat ground). The same `map.dem` brings sensors standing on different ground into
+one height system. Target altitude on the dashboard, in alerts and in replays is the height **above the ground under the
+target**; time to impact and the impact point are computed to the intersection with the slope; a dive is detected from the
+actual descent, so level flight over a hill does not count. Where the file does not cover a location, altitude is shown as
+unknown.
+
+If the file does not cover the point (0, 0) or any sensor, or cannot be read, the tracker treats all ground as flat, logs an
+`ERROR`, and the dashboard shows a red banner with the reason (`terrain_error` in the state frame; `/api/config` →
+`terrain: false`). With no file at all there is no banner: that is the ordinary flat model. A sensor's `position[2]` is its
+height above the ground beneath it: do not enter an absolute elevation, the file adds it. This has been verified only on
+artificial terrain in tests, not on real recordings.
+
+## Real radar models
+
+The "real models" group of the palette contains radars with published specifications: Robin Radar IRIS, Echodyne EchoGuard,
+Blighter A422 (180°) and A402 (90°). Their datasheets are kept locally in `docs/datasheets/` (excluded from git: the PDFs are
+not committed, sources are listed in `sources`).
+
+Catalogue rule (`SENSOR_TYPES`, field `real`, checked by `tests/test_catalog.py`): every simulation parameter (range, sector,
+accuracy, detection probability, false alarms) is either confirmed by the datasheet (`known`) or marked as an assumption
+(`assumed`), and the dashboard shows this next to the sources. What a datasheet states but the simulation does not model
+(elevation, update rate, classification) goes into `extra`. For real models, `max_range` is the datasheet range for detecting a
+small drone (where given), not the radar's technical range. It is often a lower bound ("over 1 km"), so the true value may
+differ. To add a model, put its datasheet in `docs/datasheets/` (locally) and enter only what it states.
+
+## Field of view
+
+A sensor may look at a sector instead of all around: `heading` (compass degrees, north = 0) and width `fov_deg`. Outside the
+sector it sees nothing, in the simulation and in coverage, and the tracker does not expect it to confirm a target. In the
+editor a sector sensor has a white handle on its viewing axis: drag it to rotate. The palette has a generic "120° sector radar"
+(parameters of the medium radar; not a specific model). In `mode: live` the sector is set with `heading_deg` and `fov_deg` next
+to the sensor (default 360, all around); the emulator reads them from `/api/config`.
+
+Types: long-range radar (3000 m, coarse accuracy), medium (1500 m), short-range (800 m, accurate), RF detector, acoustic.
