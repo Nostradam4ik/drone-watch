@@ -214,8 +214,8 @@ au moins 12 caractères (`dronewatch-keygen` refuse les plus courts).
   peut pas l'envoyer) ; `Origin`, s'il est présent, doit correspondre à l'hôte (WebSocket compris). Cookie `SameSite=Strict`.
 - **En-têtes :** `Cache-Control: no-store`, `X-Frame-Options: DENY` et `frame-ancestors 'none'` (le tableau de bord ne peut pas
   être intégré ailleurs), `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`.
-- **Audit :** chaque connexion, déconnexion, échec et blocage (nom et adresse, jamais le mot de passe ; le nom est échappé, un
-  saut de ligne ne peut pas forger une entrée). Voir [journal d'audit](operations.md#journal-daudit).
+- **Audit :** les connexions, déconnexions, échecs et blocages sont tous journalisés (nom et adresse, jamais le mot de passe ;
+  le nom est échappé, un saut de ligne ne peut pas forger une entrée). Voir [journal d'audit](operations.md#journal-daudit).
 
 **Limites.**
 - La limite de tentatives est par adresse de client. Derrière un NAT ou un reverse proxy, tous les clients ont la même adresse

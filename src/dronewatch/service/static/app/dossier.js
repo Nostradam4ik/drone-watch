@@ -19,6 +19,15 @@ function heading(track) {
 }
 
 let detailsOpen = false;   // чи розгорнуто «докладніше»: памʼятаємо між оновленнями (вікно перемальовується щоскану)
+// Куди впаде ціль, що пікірує. Назву зони присилає сервер: вона може бути довільною з конфігу, тому лише через esc
+function impactLine(track) {
+  const hit = track.diving && track.impact;
+  if (!hit) return "";
+  const where = hit.zone ? serverText(hit.zone) : t("dossier.impact_outside");
+  const edge = hit.near_edge ? " · " + t("dossier.impact_edge") : "";
+  return `<div class="impact">${esc(t("dossier.impact_zone", { zone: where, r: Math.round(hit.r) }) + edge)}</div>`;
+}
+
 function dossierParts(track) {
   const side = SIDE[track.side] || SIDE.unknown, ll = toLL(track.x, track.y);
   const ident = track.identity_conflict
@@ -26,14 +35,14 @@ function dossierParts(track) {
     : track.identified_by
     ? `<div class="hint">${esc(t("dossier.identified", { demo: S.cfg.demo ? t("dossier.demo_note") : "" }))}</div>`
     : `<div class="hint">${esc(t("dossier.estimate", { guess: guessClass(track) }))}</div>`;
-  const dive = track.diving ? `<div class="dive">${esc(t("dossier.dive", { detail: track.ttg ? t("dossier.dive_known", { n: track.ttg }) : t("dossier.dive_unknown") }))}</div>` : "";
+  const dive = track.diving ? `<div class="dive">${esc(t("dossier.dive", { detail: track.ttg ? t("dossier.dive_known", { n: track.ttg }) : t("dossier.dive_unknown") }))}${impactLine(track)}</div>` : "";
   const head = `<div class="ttl"><span>${esc(t("dossier.target", { id: track.id }))}</span><b style="color:${side.color}">${esc(side.label)}</b></div>` + dive +
     `<div class="model">${esc(serverText(track.model_name) || (track.identity_conflict ? t("dossier.rf_conflict") : t("dossier.no_type")))}</div>` +
     (track.drone_kind ? `<div class="sub">${esc(serverText(track.drone_kind))} · ${esc(serverText(track.country))}</div>` : "");
   const row = (key, value, cls = "") => `<dt>${esc(t(key))}</dt><dd${cls ? ` class="${cls}"` : ""}>${value}</dd>`;
   const body = "<dl>" + row("dossier.speed", `<b>${track.speed} ${t("unit.ms")}</b> · ${Math.round(track.speed * 3.6)} ${t("unit.kmh")}`) +
     row("dossier.altitude", track.alt_known === false ? esc(t("dossier.alt_unknown")) : Math.round(track.z) + " " + t("unit.m")) +
-    (track.alt_known === false ? "" : row("dossier.vspeed", `${track.vz > 0 ? "+" : ""}${track.vz} ${t("unit.ms")}${track.ttg ? esc(t("dossier.to_ground", { n: track.ttg })) : ""}`, track.diving ? "CRITICAL" : "")) +
+    (track.alt_known === false ? "" : row("dossier.vspeed", `${track.vz > 0 ? "+" : ""}${track.vz} ${t("unit.ms")}${track.diving && track.ttg ? esc(t("dossier.to_ground", { n: track.ttg })) : ""}`, track.diving ? "CRITICAL" : "")) +
     row("dossier.course", heading(track)) +
     row("dossier.level", LEVEL_TEXT[track.level], track.level) +
     row("dossier.confirmed_by", esc(track.kinds.map(k => KIND_TEXT[k] || k).join(", ") || "—")) + "</dl>" +
@@ -90,15 +99,36 @@ export function updateDossier() {
     el.innerHTML = '<div class="dhead"></div><div class="viewer"><div class="vcap"></div></div><div class="dbody"></div>';
     const p = new maplibregl.Popup({ closeButton: true, closeOnClick: false, anchor: "bottom", offset: 20, maxWidth: "300px", className: "dossier" });
     p._head = el.querySelector(".dhead"); p._view = el.querySelector(".viewer"); p._cap = el.querySelector(".vcap"); p._body = el.querySelector(".dbody");
-    p.on("close", () => { if (S.popup === p) { S.popup = null; stopViewer(); S.selected = null; refreshSelection(); } });
+    p.on("close", () => {
+      S.map.off("move", placeToasts);
+      if (S.popup === p) { S.popup = null; stopViewer(); S.selected = null; refreshSelection(); }
+      placeToasts();
+    });
     S.popup = p;
     p.setLngLat(toLL(track.x, track.y)).setDOMContent(el).addTo(S.map);
     fillDossier(p, track);
+    S.map.on("move", placeToasts);   // після addTo: спершу MapLibre пересуває картку, потім ми обходимо її
+    placeToasts();
     requestAnimationFrame(() => ensureFits(p, track));
     return;
   }
   S.popup.setLngLat(toLL(track.x, track.y));
   fillDossier(S.popup, track);
+  placeToasts();
+}
+
+// Спливні тривоги не мають закривати досьє. Картка їде за ціллю будь-куди, тому сталого «вільного» кута нема:
+// якщо у звичному (праворуч угорі) вони зачіпають картку, переходять туди, де збоку від неї більше місця, і вужчають.
+const TOAST_GAP = 12, TOAST_MIN = 160;
+function placeToasts() {
+  const box = document.getElementById("toast"), card = S.popup && S.popup.getElement()?.querySelector(".maplibregl-popup-content");
+  box.style.left = box.style.right = box.style.maxWidth = "";
+  if (!card || !box.childElementCount) return;
+  const c = card.getBoundingClientRect(), b = box.getBoundingClientRect();
+  if (b.right <= c.left || b.left >= c.right || b.bottom <= c.top || b.top >= c.bottom) return;
+  const area = box.parentElement.getBoundingClientRect(), left = c.left - area.left, right = area.right - c.right;
+  if (left > right) { box.style.left = TOAST_GAP + "px"; box.style.right = "auto"; }
+  box.style.maxWidth = Math.max(TOAST_MIN, Math.max(left, right) - 2 * TOAST_GAP) + "px";
 }
 
 function refreshSelection() {
@@ -125,5 +155,6 @@ export function toast(a) {
   el.className = "toast " + a.level;
   el.textContent = a.text || (a.level === "CRITICAL" ? t("toast.critical", { id: a.track_id, zone: serverText(a.zone) }) : t("toast.warning", { id: a.track_id, zone: serverText(a.zone) }));
   document.getElementById("toast").appendChild(el);
+  placeToasts();
   setTimeout(() => el.remove(), 6000);
 }

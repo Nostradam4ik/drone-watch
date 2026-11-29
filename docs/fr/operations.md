@@ -142,7 +142,7 @@ alertes en trop, vérifié par `tests/test_dual_broker.py`), mais les deux broke
 capteur publie une mesure vers deux brokers au lieu d'en faire deux indépendantes. L'émulateur (`--mqtt`) n'envoie qu'à un
 broker : deux processus produiraient des bruits différents sous un même `sensor_id` et ne permettent pas de tester les doublons.
 
-Étapes complètes : [guide du cluster HA](../../deploy/ha-cluster/README.md) (en ukrainien). Il a été répété sur une seule machine,
+Étapes complètes : [guide du cluster HA](../../deploy/ha-cluster/README.md) (en ukrainien). Il n'a été testé que sur une seule machine,
 pas sur de vrais serveurs.
 
 ## Sauvegardes PostgreSQL
@@ -187,7 +187,7 @@ cause est connue et légitime (par exemple, la base a été restaurée depuis un
    `deploy/ha-cluster/backup/.env`, définissez `A_IP`, `B_IP`, `DW_BACKUP_PASSWORD` et `BACKUP_RECIPIENT`.
 4. Depuis `deploy/ha-cluster/backup` : `docker compose -f docker-compose.backup.yml --env-file .env up -d --build`.
 
-**Supervision.** Le conteneur passe à **unhealthy** quand il n'y a pas de copie valide récente (périmée, suspecte ou endommagée).
+**Supervision.** Le conteneur passe à l'état **unhealthy** quand il n'y a pas de copie valide récente (périmée, suspecte ou endommagée).
 Le même contrôle à la main : `dronewatch-backup check --out /backups`. Aucune notification n'est envoyée : branchez votre propre
 supervision sur l'état du conteneur.
 
@@ -196,8 +196,8 @@ commandes ne dépendent pas de la langue). L'ancienne base est renommée, pas su
 faite **avant** celle-ci. Tous les quelques mois, restaurez une copie récente sur un système de test avec votre clé hors ligne :
 la restauration d'essai quotidienne prouve que le dump est sain, pas que votre clé privée est toujours là.
 
-**Répétition** sur une seule machine : `sh deploy/ha-cluster/sim/sim.sh up`, puis `sh scripts/ha_backup_drill.sh` (sauvegarde,
-droits du rôle de sauvegarde, restauration du cluster depuis cette copie, sauvegarde suivante). Elle ne tourne pas en CI. **Rien
+**Exercice** sur une seule machine : `sh deploy/ha-cluster/sim/sim.sh up`, puis `sh scripts/ha_backup_drill.sh` (sauvegarde,
+droits du rôle de sauvegarde, restauration du cluster depuis cette copie, sauvegarde suivante). Il ne tourne pas en CI. **Rien
 de tout cela n'a été essayé sur de vrais serveurs.**
 
 **Limites**
@@ -251,7 +251,7 @@ Le tampon est borné : `max_events_per_sensor_scan` événements par capteur et 
 événements (sinon 422). Au-delà, les événements sont écartés et comptés (`stats.events_dropped`, `tracks_capped`,
 `bearings_truncated`), et le tableau de bord affiche un badge de surcharge.
 
-Sans ces plafonds, 300 événements aléatoires par capteur portaient un balayage à 27 s pour un `scan_dt` de 0,5 s ; avec eux, le pire
+Sans ces plafonds, 300 événements aléatoires par capteur faisaient durer un balayage 27 s pour un `scan_dt` de 0,5 s ; avec eux, le pire
 balayage mesuré était d'environ 1,1 à 1,5 s. Après optimisation du fenêtrage (jacobienne analytique ; `S`, `S⁻¹` et `ln det S`
 calculés une fois par couple piste-capteur, et toute la ligne de coûts en une seule opération matricielle), il est d'environ
 0,03 s : les plafonds peuvent être relevés (voir le tableau de `config.example.yaml`). Un essaim normal ne les atteint pas.
@@ -271,7 +271,8 @@ chaque nouvelle alerte est indexée dès son apparition.
 **Ce que reçoit le modèle.** Les décomptes par zone sont calculés par le serveur et fournis tout faits au modèle, avec les noms
 des drones et des zones dans la langue de la réponse ; il lui est demandé de ne pas compter les listes lui-même. Cela réduit les
 erreurs sans les exclure : le panneau indique que les réponses sont à vérifier sur la carte. L'historique de la conversation reste
-dans l'onglet du navigateur (il survit à un changement de langue et à un rechargement) et il est effacé à la déconnexion.
+dans l'onglet du navigateur (il survit à un changement de langue et à un rechargement) et il est effacé à la déconnexion. Chaque réponse indique l'heure de ses données (celle de l'envoi de
+la question), pour qu'une ancienne réponse ne soit pas prise pour la situation actuelle.
 
 **Une couche entièrement facultative.** `ai.enabled: true` sans `MISTRAL_API_KEY` n'empêche pas le service de démarrer et de
 pister : l'assistant est simplement désactivé et `/api/ai/ask` répond 503 avec une explication. De même, l'indisponibilité de

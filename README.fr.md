@@ -19,7 +19,7 @@ et déclenche des alertes que l'opérateur confirme ou rejette.
   triangulation à partir des seuls relèvements.
 - La panne d'un radar est détectée : les règles concernées sont désactivées et les capteurs RF et acoustique conservent la
   piste.
-- En terrain accidenté, l'altitude est donnée **au-dessus du sol sous la cible**, et le temps avant impact suit la pente.
+- En terrain accidenté, l'altitude est donnée **au-dessus du sol sous la cible**, et le temps avant l'impact tient compte de la pente.
 
 **Carte et couverture**
 - Une carte 3D servie depuis un seul fichier local : aucun serveur de tuiles tiers n'apprend quelle zone est surveillée.
@@ -113,7 +113,7 @@ figurer dans `APP_FILES` (`app.py`), sinon le serveur ne le sert pas ; un test l
   **aucune précision sur du matériel réel n'est revendiquée**.
 - La visibilité liée au relief, aux bâtiments et aux arbres n'a pas été vérifiée sur un site réel. La hauteur des arbres est
   une hypothèse.
-- Le cluster à deux nœuds et ses sauvegardes ont été répétés sur une seule machine, pas sur de vrais serveurs.
+- Le cluster à deux nœuds et ses sauvegardes n'ont été testés que sur une seule machine, pas sur de vrais serveurs.
 - Les noms de drones affichés dans la démo sont des profils de simulation.
 - Les mots de passe et clés de `docker-compose.yml` et `deploy/` sont des **secrets de démonstration publics**. Remplacez-les
   pour tout usage au-delà d'une démo locale.

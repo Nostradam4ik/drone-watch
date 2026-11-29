@@ -82,6 +82,7 @@ main { display: grid; grid-template-columns: 1fr 6px var(--aside-w, 348px); min-
 .dossier .dive { background: #ff3b6322; border: 1px solid var(--crit); color: var(--crit); padding: 5px 8px; margin: 6px 0 2px;
            border-radius: 3px; font: 600 11.5px var(--face-label); letter-spacing: .02em; }
 .alert { cursor: pointer; } .alert:hover { background: #0f1822; }
+.dossier .dive .impact { color: var(--text); margin-top: 4px; }
 .dossier summary { cursor: pointer; color: var(--muted); font-size: 11px; margin-top: 6px; } .dossier summary:hover { color: var(--text); }
 .dossier details dl { margin-top: 4px; }
 .dossier .hint { color: var(--muted); font-size: 10.5px; margin-top: 8px; border-top: 1px solid var(--line); padding-top: 6px; }
@@ -202,6 +203,7 @@ td.NONE, dd.NONE { color: var(--ok); } td.WARNING, dd.WARNING { color: var(--war
 @keyframes blink { 50% { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .caret { animation: none; } }
 .tool-trace { color: var(--muted); font-size: 10.5px; margin-top: 7px; display: flex; flex-wrap: wrap; gap: 5px; }
+.ai-time { margin-left: auto; align-self: center; }
 .tool-chip { border: 1px solid var(--line); border-radius: 3px; padding: 2px 6px; }
 #ai-form { display: flex; gap: 7px; padding: 10px 13px; border-top: 1px solid var(--line); }
 #ai-q-input { flex: 1; background: var(--ink); border: 1px solid var(--line); color: var(--text); border-radius: 3px;

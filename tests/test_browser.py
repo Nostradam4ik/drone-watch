@@ -1095,3 +1095,88 @@ def test_the_ai_panel_parts_do_not_overlap(dash, height):
         assert box[upper]["y"] + box[upper]["height"] <= box[lower]["y"] + 1, (upper, "накладається на", lower, box)
     assert box["log"]["height"] >= 60, box   # чату лишається місце, щоб читати
     assert box["form"]["y"] + box["form"]["height"] <= box["panel"]["y"] + box["panel"]["height"] + 1, box
+
+
+# ---------- спливні тривоги не закривають досьє; мова вкладки AI; час відповіді AI ----------
+def overlap(a: dict[str, float], b: dict[str, float]) -> bool:
+    return (a["x"] < b["x"] + b["width"] and b["x"] < a["x"] + a["width"]
+            and a["y"] < b["y"] + b["height"] and b["y"] < a["y"] + a["height"])
+
+
+@pytest.mark.parametrize("east", [-300.0, 0.0, 200.0, 350.0])
+def test_toasts_never_cover_the_open_target_card(dash, east):
+    dash.push(dash.state(tracks=[track(1, x=0.0, y=0.0)]))
+    dash.page.locator("#tbody tr").first.click()
+    card = dash.page.locator(".dossier .maplibregl-popup-content")
+    expect(card).to_be_visible()
+    dash.page.wait_for_timeout(700)   # карта могла зсунутись, щоб картка вмістилась
+    moved = [track(1, x=east, y=0.0)]   # ціль летить далі: картка їде за нею по карті
+    dash.push(dash.state(tracks=moved))
+    dash.push(dash.state(tracks=moved, alerts=[alert(60, 1), alert(61, 2)]))
+    toasts = dash.page.locator("#toast .toast")
+    expect(toasts).to_have_count(2)
+    box, area = card.bounding_box(), dash.page.locator("#mapwrap").bounding_box()
+    for i in range(2):
+        t = toasts.nth(i).bounding_box()
+        assert not overlap(t, box), (t, box)
+        assert t["x"] >= area["x"] and t["x"] + t["width"] <= area["x"] + area["width"], (t, area)
+
+
+@pytest.mark.parametrize(("locale", "label"), [("en-GB", "AI"), ("fr-FR", "IA"), ("uk-UA", "ШІ")])
+def test_ai_tab_is_named_in_the_dashboard_language(server, browser, locale, label):
+    ctx, d = open_in(server, browser, locale)
+    expect(d.page.locator("#tab-ai")).to_have_text(label)
+    ctx.close()
+
+
+def test_ai_answer_says_when_its_data_was_read_and_keeps_that_time_after_reload(dash):
+    dash.page.route("**/api/ai/ask", lambda r: r.fulfill(
+        status=200, content_type="application/json", body=json.dumps({"answer": "тихо", "tool_calls": []})))
+    tab(dash.page, "ai")
+    dash.page.clock.set_fixed_time(1795352400)   # Python-API бере секунди
+    expected = "стан на " + dash.page.evaluate("new Date(1795352400000).toLocaleTimeString('uk-UA')")
+    dash.page.locator("#ai-q-input").fill("стан?")
+    dash.page.locator("#ai-form button").click()
+    expect(dash.page.locator("#ai-log .ai-a .ai-time")).to_have_text(expected)
+    dash.page.clock.set_fixed_time(1795359600)   # минуло дві години: стара відповідь не «молодшає»
+    dash.page.reload()
+    tab(dash.page, "ai")
+    expect(dash.page.locator("#ai-log .ai-a .ai-time")).to_have_text(expected)
+
+
+def open_card(dash: Dashboard, **kw: Any) -> Any:
+    dash.push(dash.state(tracks=[track(1, **kw)]))
+    dash.page.locator("#tbody tr").first.click()
+    card = dash.page.locator(".dossier .maplibregl-popup-content")
+    expect(card).to_be_visible()
+    return card
+
+
+@pytest.mark.parametrize(("zone", "near_edge", "text", "warns"), [
+    ("Критична зона radar1", False, "Прогноз падіння: Критична зона radar1 (±40 м)", False),
+    (None, False, "Прогноз падіння: поза зонами (±40 м)", False),
+    ("Буферна зона radar1", True, "Прогноз падіння: Буферна зона radar1 (±40 м)", True),
+])
+def test_card_of_a_diving_target_names_the_impact_zone(dash, zone, near_edge, text, warns):
+    card = open_card(dash, diving=True, vz=-8.0, ttg=7.5, impact={"x": 20.0, "y": 50.0, "r": 40.0, "zone": zone, "near_edge": near_edge})
+    where = card.locator(".dive .impact")
+    expect(where).to_contain_text(text)
+    expect(card).to_contain_text("до землі ~7.5 с")
+    if warns:
+        expect(where).to_contain_text("поруч межа зони: зона непевна")
+    else:
+        expect(where).not_to_contain_text("межа зони")
+
+
+def test_gentle_descent_does_not_announce_time_to_ground(dash):
+    card = open_card(dash, diving=False, vz=-1.3, ttg=44.1, impact=None)
+    expect(card).to_contain_text("-1.3 м/с")
+    expect(card).not_to_contain_text("до землі")
+
+
+def test_untrusted_zone_name_in_the_impact_line_is_escaped(dash):
+    evil = '<img src=x onerror="window.__pwned=1">'
+    card = open_card(dash, diving=True, vz=-8.0, ttg=7.5, impact={"x": 20.0, "y": 50.0, "r": 40.0, "zone": evil, "near_edge": False})
+    expect(card.locator(".dive .impact")).to_contain_text(evil)
+    assert card.locator("img").count() == 0
+    assert dash.page.evaluate("window.__pwned") is None
