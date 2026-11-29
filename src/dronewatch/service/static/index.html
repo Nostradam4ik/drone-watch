@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="uk">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -14,22 +14,23 @@
 <div id="hud"></div>
 <header>
   <div class="brand"><span class="blip"></span><h1>DRONE WATCH</h1></div>
-  <span id="conn" class="chip off">немає звʼязку</span>
+  <span id="conn" class="chip off" data-i18n="conn.off">disconnected</span>
   <span id="mode" class="chip"></span>
   <span id="calib" class="chip"></span>
   <span id="mqtt" class="chip" hidden></span>
   <span id="sens" class="chip"></span>
   <span id="overload" class="chip off" hidden></span>
   <span id="denied" class="chip off" hidden></span>
-  <span class="stat">Треків: <b id="s-tracks">0</b></span>
-  <span class="stat">Ворожих: <b id="s-enemy" style="color:var(--crit)">0</b></span>
-  <span class="stat">Кандидатів: <b id="s-tent">0</b></span>
-  <span class="stat">Подій: <b id="s-ev">0</b></span>
+  <span class="stat"><span data-i18n="head.tracks">Tracks:</span> <b id="s-tracks">0</b></span>
+  <span class="stat"><span data-i18n="head.enemy">Hostile:</span> <b id="s-enemy" style="color:var(--crit)">0</b></span>
+  <span class="stat"><span data-i18n="head.candidates">Candidates:</span> <b id="s-tent">0</b></span>
+  <span class="stat"><span data-i18n="head.events">Events:</span> <b id="s-ev">0</b></span>
   <span class="spacer"></span>
+  <select id="lang" class="linkbtn" aria-label="Language" data-i18n-aria="lang.label"><option value="en">EN</option><option value="fr">FR</option><option value="uk">UA</option></select>
   <button class="linkbtn" id="sound" type="button"></button>
-  <span class="stat">t = <b id="s-t">0</b> с</span>
-  <span class="stat" id="who" hidden>користувач: <b id="who-name"></b></span>
-  <button class="linkbtn" id="logout" hidden>Вийти</button>
+  <span class="stat">t = <b id="s-t">0</b> <span data-i18n="unit.s">s</span></span>
+  <span class="stat" id="who" hidden><span data-i18n="head.user">user:</span> <b id="who-name"></b></span>
+  <button class="linkbtn" id="logout" hidden data-i18n="head.logout">Sign out</button>
   <div id="degraded" hidden></div>
   <div id="terrain-warn" role="alert" hidden></div>
 </header>
@@ -39,74 +40,74 @@
     <span class="corner tl"></span><span class="corner tr"></span><span class="corner bl"></span><span class="corner br"></span>
     <div id="toast"></div>
     <div id="replay" hidden>
-      <span class="rp-tag">ВІДТВОРЕННЯ</span>
-      <button id="rp-play" type="button" aria-label="Пауза">⏸</button>
-      <input id="rp-seek" type="range" min="0" max="0" value="0" aria-label="Час відтворення">
+      <span class="rp-tag" data-i18n="replay.tag">REPLAY</span>
+      <button id="rp-play" type="button" aria-label="Pause" data-i18n-aria="replay.pause">⏸</button>
+      <input id="rp-seek" type="range" min="0" max="0" value="0" aria-label="Replay time" data-i18n-aria="replay.time">
       <span id="rp-time"></span>
-      <select id="rp-speed" aria-label="Швидкість відтворення"><option value="1">×1</option><option value="4">×4</option></select>
-      <button id="rp-close" type="button">✕ Закрити</button>
+      <select id="rp-speed" aria-label="Replay speed" data-i18n-aria="replay.speed"><option value="1">×1</option><option value="4">×4</option></select>
+      <button id="rp-close" type="button" data-i18n="replay.close">✕ Close</button>
     </div>
     <div id="legend" class="collapsed">
-      <button id="legend-toggle" type="button" aria-expanded="false">Легенда і покриття</button>
+      <button id="legend-toggle" type="button" aria-expanded="false" data-i18n="legend.title">Legend and coverage</button>
       <div id="legend-body">
-      <div><i style="background:#ff3b63"></i>ворожа ціль</div>
-      <div><i style="background:#33e6c2"></i>своя ціль</div>
-      <div><i style="background:#b9c6cf"></i>приналежність не визначена</div>
-      <div><i style="background:transparent;border:2px solid var(--warn)"></i>кільце: у буферній зоні</div>
-      <div><i style="background:transparent;border:2px solid var(--crit)"></i>кільце: у критичній зоні</div>
-      <div><i style="background:#4fc3ff"></i>радар</div>
-      <div><i style="background:#b48cff"></i>RF-детектор</div>
-      <div><i style="background:#ffb86b"></i>акустичний датчик</div>
-      <div class="tip">Обертати й нахиляти карту: права кнопка миші + рух, або кнопка ⟲ справа (тоді лівою).</div>
-      <label><input type="checkbox" id="fc-on" checked> прогноз руху: де буде за 5, 10, 15 с (оцінка, коло = розкид 1σ)</label>
-      <label id="cov-row"><input type="checkbox" id="cov-on" checked> підсвітити покриття буферної зони</label>
-      <label id="cov-floor-row"><input type="checkbox" id="cov-floor"> показати, з якої висоти видно (радар або RF)</label>
-      <label id="cov-trees-row"><input type="checkbox" id="cov-trees"> а якщо дерева затуляють (припущення)</label>
+      <div><i style="background:#ff3b63"></i><span data-i18n="legend.enemy">hostile target</span></div>
+      <div><i style="background:#33e6c2"></i><span data-i18n="legend.friend">friendly target</span></div>
+      <div><i style="background:#b9c6cf"></i><span data-i18n="legend.unknown">affiliation unknown</span></div>
+      <div><i style="background:transparent;border:2px solid var(--warn)"></i><span data-i18n="legend.ring_buffer">ring: in the buffer zone</span></div>
+      <div><i style="background:transparent;border:2px solid var(--crit)"></i><span data-i18n="legend.ring_critical">ring: in the critical zone</span></div>
+      <div><i style="background:#4fc3ff"></i><span data-i18n="legend.radar">radar</span></div>
+      <div><i style="background:#b48cff"></i><span data-i18n="legend.rf">RF detector</span></div>
+      <div><i style="background:#ffb86b"></i><span data-i18n="legend.acoustic">acoustic sensor</span></div>
+      <div class="tip" data-i18n="legend.tip">Rotate and tilt the map: right mouse button + move, or the ⟲ button on the right (then use the left button).</div>
+      <label><input type="checkbox" id="fc-on" checked> <span data-i18n="legend.forecast">motion forecast: position in 5, 10, 15 s (estimate, circle = 1σ spread)</span></label>
+      <label id="cov-row"><input type="checkbox" id="cov-on" checked> <span data-i18n="legend.coverage">show buffer zone coverage</span></label>
+      <label id="cov-floor-row"><input type="checkbox" id="cov-floor"> <span data-i18n="legend.floor">show the height from which a drone is seen (radar or RF)</span></label>
+      <label id="cov-trees-row"><input type="checkbox" id="cov-trees"> <span data-i18n="legend.trees">what if trees block the view (assumption)</span></label>
       <div id="cov-stats"></div>
-      <label id="truth-row" hidden><input type="checkbox" id="truth"> показати істинні позиції (лише демо)</label>
+      <label id="truth-row" hidden><input type="checkbox" id="truth"> <span data-i18n="legend.truth">show true positions (demo only)</span></label>
       </div>
     </div>
   </div>
-  <div id="splitter" role="separator" aria-orientation="vertical" tabindex="0" title="Тягніть, щоб змінити ширину панелі (двічі клацніть: за замовчуванням)" aria-label="Ширина бокової панелі"></div>
+  <div id="splitter" role="separator" aria-orientation="vertical" tabindex="0" title="Drag to resize the panel (double-click: default)" data-i18n-title="splitter.title" aria-label="Side panel width" data-i18n-aria="splitter.aria"></div>
   <aside>
     <div class="sec-alerts">
-      <h2 class="hd-alerts"><span>Тривоги<span id="alerts-new" hidden></span></span><button class="linkbtn detach" type="button" data-detach="alerts" title="Відкрити в окремому вікні (можна перетягнути на інший монітор)" aria-label="Відкріпити тривоги в окреме вікно">⧉</button></h2>
+      <h2 class="hd-alerts"><span><span data-i18n="panel.alerts">Alerts</span><span id="alerts-new" hidden></span></span><button class="linkbtn detach" type="button" data-detach="alerts" title="Open in a separate window (can be moved to another monitor)" data-i18n-title="detach.title" aria-label="Detach alerts into a window" data-i18n-aria="detach.alerts">⧉</button></h2>
     </div>
-    <div id="alerts" class="sec-alerts"><div class="empty">Тривог немає</div></div>
-    <div id="tabs" role="tablist" aria-label="Нижня панель">
-      <button type="button" role="tab" id="tab-tracks" data-tab="tracks" aria-selected="true">Треки</button>
-      <button type="button" role="tab" id="tab-sensors" data-tab="sensors" aria-selected="false">Датчики</button>
+    <div id="alerts" class="sec-alerts"><div class="empty" data-i18n="alerts.empty">No alerts</div></div>
+    <div id="tabs" role="tablist" aria-label="Lower panel" data-i18n-aria="tabs.aria">
+      <button type="button" role="tab" id="tab-tracks" data-tab="tracks" aria-selected="true" data-i18n="tabs.tracks">Tracks</button>
+      <button type="button" role="tab" id="tab-sensors" data-tab="sensors" aria-selected="false" data-i18n="tabs.sensors">Sensors</button>
       <button type="button" role="tab" id="tab-ai" data-tab="ai" aria-selected="false" hidden>AI</button>
-      <button type="button" role="tab" id="tab-audit" data-tab="audit" aria-selected="false" hidden>Журнал</button>
+      <button type="button" role="tab" id="tab-audit" data-tab="audit" aria-selected="false" hidden data-i18n="tabs.audit">Audit</button>
     </div>
     <div id="sensors-box">
-      <h2 class="hd-sensors"><span>Датчики</span><button class="linkbtn" id="edit-sensors" type="button" hidden>✎ Розставити</button></h2>
+      <h2 class="hd-sensors"><span data-i18n="sensors.title">Sensors</span><button class="linkbtn" id="edit-sensors" type="button" hidden data-i18n="editor.place">✎ Place sensors</button></h2>
       <div id="editor" hidden>
         <div id="palette"></div>
         <div class="hint" id="palette-hint"></div>
-        <button class="linkbtn" id="layout-reset" type="button">Скинути до початкових</button>
+        <button class="linkbtn" id="layout-reset" type="button" data-i18n="editor.reset">Reset to default</button>
       </div>
       <div id="sensors"></div>
-      <details id="catalog"><summary>Типи датчиків: розміри й характеристики</summary><div id="catalog-body"></div></details>
+      <details id="catalog"><summary data-i18n="catalog.title">Sensor types: ranges and specifications</summary><div id="catalog-body"></div></details>
     </div>
     <div class="sec-tracks">
-      <h2 class="hd-tracks"><span>Активні треки</span><button class="linkbtn detach" type="button" data-detach="tracks" title="Відкрити в окремому вікні (можна перетягнути на інший монітор)" aria-label="Відкріпити треки в окреме вікно">⧉</button></h2>
-      <div id="tracks"><table><thead><tr><th>ID</th><th class="l">Тип</th><th>Рівень</th><th>V, м/с</th><th>H, м</th></tr></thead><tbody id="tbody"></tbody></table></div>
+      <h2 class="hd-tracks"><span data-i18n="panel.tracks">Active tracks</span><button class="linkbtn detach" type="button" data-detach="tracks" title="Open in a separate window (can be moved to another monitor)" data-i18n-title="detach.title" aria-label="Detach tracks into a window" data-i18n-aria="detach.tracks">⧉</button></h2>
+      <div id="tracks"><table><thead><tr><th>ID</th><th class="l" data-i18n="table.type">Type</th><th data-i18n="table.level">Level</th><th data-i18n="table.speed">V, m/s</th><th data-i18n="table.alt">H, m</th></tr></thead><tbody id="tbody"></tbody></table></div>
       <div id="lost-box" hidden>
-        <h3>Втрачені цілі <span class="hint">(зникли з радарів; де шукати)</span></h3>
+        <h3><span data-i18n="lost.title">Lost targets</span> <span class="hint" data-i18n="lost.hint">(gone from radar; where to search)</span></h3>
         <div id="lost-list"></div>
       </div>
     </div>
     <details id="audit-box" hidden>
-      <summary>Журнал дій <span id="audit-integrity" class="chip"></span></summary>
-      <div id="audit-wrap"><table><thead><tr><th>Час</th><th class="l">Користувач</th><th class="l">Роль</th><th class="l">Дія</th><th class="l">Ціль</th><th class="l">Результат</th><th class="l">IP</th></tr></thead><tbody id="audit-body"></tbody></table></div>
+      <summary><span data-i18n="audit.title">Audit log</span> <span id="audit-integrity" class="chip"></span></summary>
+      <div id="audit-wrap"><table><thead><tr><th data-i18n="audit.time">Time</th><th class="l" data-i18n="audit.user">User</th><th class="l" data-i18n="audit.role">Role</th><th class="l" data-i18n="audit.action">Action</th><th class="l" data-i18n="audit.target">Target</th><th class="l" data-i18n="audit.result">Result</th><th class="l">IP</th></tr></thead><tbody id="audit-body"></tbody></table></div>
     </details>
     <div id="ai-box">
-      <h2 class="hd-ai">AI-асистент</h2>
-      <div id="ai-log"><div class="empty">Запитайте про стан чи минулі інциденти</div></div>
+      <h2 class="hd-ai" data-i18n="ai.title">AI assistant</h2>
+      <div id="ai-log"><div class="empty" data-i18n="ai.empty">Ask about the current state or past incidents</div></div>
       <form id="ai-form">
-        <input id="ai-q-input" maxlength="500" placeholder="Напр.: що зараз у Зоні A?" autocomplete="off">
-        <button type="submit">Запитати</button>
+        <input id="ai-q-input" maxlength="500" placeholder="E.g.: what is in the buffer zone now?" data-i18n-placeholder="ai.placeholder" autocomplete="off">
+        <button type="submit" data-i18n="ai.ask">Ask</button>
       </form>
     </div>
   </aside>

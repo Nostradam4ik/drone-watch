@@ -1,6 +1,7 @@
 // ---------- відтворення інциденту: запис кадрів цілей навколо тривоги (GET /api/incidents/{id}/replay) на тій самій карті ----------
 // Під час відтворення карта показує запис, а живі кадри лише оновлюють тривоги, тости й звук (render у panels.js): загроза
 // в реальному часі не губиться. Запис містить і розстановку датчиків та зони на момент інциденту, тож їх підміняємо й повертаємо.
+import { t } from "./i18n.js";
 import { S, trails } from "./core.js";
 import { toast, updateDossier } from "./dossier.js";
 import { pushData, toLL } from "./map.js";
@@ -17,7 +18,7 @@ function toTrack(r) {   // [id, x, y, z, vx, vy, рівень, приналеж�
 
 function label(rp) {
   const s = Math.round(rp.data.frames[rp.i][0]);
-  return "T" + (s < 0 ? "−" + -s : s > 0 ? "+" + s : "±0") + " с" + (rp.i === rp.data.frames.length - 1 && !rp.data.complete ? " (дописується)" : "");
+  return "T" + (s < 0 ? "−" + -s : s > 0 ? "+" + s : "±0") + " " + t("unit.s") + (rp.i === rp.data.frames.length - 1 && !rp.data.complete ? t("replay.writing") : "");
 }
 
 function showFrame() {
@@ -35,7 +36,7 @@ function showFrame() {
 function setPlaying(on) {
   const rp = S.replay; if (!rp) return;
   clearInterval(rp.timer); rp.timer = null; rp.playing = on;
-  $("rp-play").textContent = on ? "⏸" : "▶"; $("rp-play").setAttribute("aria-label", on ? "Пауза" : "Відтворити");
+  $("rp-play").textContent = on ? "⏸" : "▶"; $("rp-play").setAttribute("aria-label", on ? t("replay.pause") : t("replay.play"));
   if (!on) return;
   if (rp.i >= rp.data.frames.length - 1) { rp.i = 0; showFrame(); }
   rp.timer = setInterval(() => {
@@ -74,15 +75,15 @@ function enterReplay(data) {
 }
 
 export async function startReplay(id) {
-  if (S.editing) { toast({ level: "WARNING", text: "Закінчіть розстановку датчиків, потім відтворюйте" }); return; }
+  if (S.editing) { toast({ level: "WARNING", text: t("replay.editing") }); return; }
   let r;
   try { r = await fetch(`/api/incidents/${id}/replay`, { credentials: "same-origin" }); }
-  catch (err) { toast({ level: "WARNING", text: "Не вдалося завантажити запис: сервіс недоступний" }); return; }
+  catch (err) { toast({ level: "WARNING", text: t("replay.unreachable") }); return; }
   if (r.status === 401) { location.replace("/login"); return; }
-  if (r.status === 404) { toast({ level: "WARNING", text: "Запису відтворення для цієї тривоги немає" }); return; }
-  if (!r.ok) { toast({ level: "WARNING", text: "Не вдалося завантажити запис (HTTP " + r.status + ")" }); return; }
+  if (r.status === 404) { toast({ level: "WARNING", text: t("replay.missing") }); return; }
+  if (!r.ok) { toast({ level: "WARNING", text: t("replay.failed", { status: r.status }) }); return; }
   const data = await r.json();
-  if (!data.frames || !data.frames.length) { toast({ level: "WARNING", text: "Запис порожній" }); return; }
+  if (!data.frames || !data.frames.length) { toast({ level: "WARNING", text: t("replay.empty") }); return; }
   enterReplay(data);
 }
 

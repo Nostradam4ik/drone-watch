@@ -8,9 +8,9 @@ Détection de drones multicapteurs. Un radar, un détecteur RF et un capteur aco
 situation ; Drone Watch fusionne leurs mesures en **une piste par drone**, situe chaque piste par rapport aux zones protégées
 et déclenche des alertes que l'opérateur confirme ou rejette.
 
-![Tableau de bord en direct : pistes sur une carte 3D hors ligne de Paris, zones protégées et couverture des capteurs](docs/images/dashboard-live.png)
+![Tableau de bord en direct : pistes sur une carte 3D hors ligne de Paris, zones protégées et couverture des capteurs](docs/images/dashboard-live.fr.png)
 
-*Mode démo avec un essaim simulé. L'interface du tableau de bord est en ukrainien.*
+*Mode démo avec un essaim simulé.*
 
 ## Points forts
 
@@ -28,6 +28,8 @@ et déclenche des alertes que l'opérateur confirme ou rejette.
   les arbres.
 
 **Exploitation**
+- Le tableau de bord et la page de connexion existent en anglais, français et ukrainien : la langue du navigateur est
+  utilisée d'abord, un sélecteur figure dans l'en-tête, et l'assistant répond dans la même langue.
 - Décision de l'opérateur sur chaque alerte, rejeu des incidents (une minute avant et après), état des capteurs.
 - [Sauvegardes PostgreSQL](docs/fr/operations.md#sauvegardes-postgresql) chiffrées : chacune est restaurée à l'essai et
   comparée au journal d'audit précédent.
@@ -40,7 +42,7 @@ et déclenche des alertes que l'opérateur confirme ou rejette.
 - Rôles (viewer, operator, admin), mots de passe hachés avec scrypt, journal d'audit en ajout seul chaîné par hachage.
 - Refus par défaut (*fail-closed*) : le mode réel ne démarre pas sans clés de capteurs ni utilisateurs du tableau de bord.
 
-![Hauteur de visibilité : la hauteur minimale à laquelle le radar ou le RF voit un drone, pour chaque cellule de la zone](docs/images/visibility-floor.png)
+![Hauteur de visibilité : la hauteur minimale à laquelle le radar ou le RF voit un drone, pour chaque cellule de la zone](docs/images/visibility-floor.fr.png)
 
 ## Démarrage rapide
 
@@ -99,7 +101,8 @@ scripts/          vérifications du cluster et exercices de panne
 ```
 
 Le code du tableau de bord se compose de `service/static/index.html` (balisage seul) et de `service/static/app/` (modules ES ;
-`index.html` ne charge que `main.js`). L'état partagé se trouve dans l'objet `S` de `core.js`. Un nouveau fichier doit aussi
+`index.html` ne charge que `main.js`). Les textes de l'interface sont dans `lang_en.js`, `lang_fr.js` et `lang_uk.js` ; un
+nouveau texte va dans les trois, et `tests/test_i18n.py` échoue s'il manque une traduction ou si un texte est écrit en dur. L'état partagé se trouve dans l'objet `S` de `core.js`. Un nouveau fichier doit aussi
 figurer dans `APP_FILES` (`app.py`), sinon le serveur ne le sert pas ; un test le vérifie.
 
 ## Limites, en toute franchise
@@ -114,7 +117,8 @@ figurer dans `APP_FILES` (`app.py`), sinon le serveur ne le sert pas ; un test l
 - Les noms de drones affichés dans la démo sont des profils de simulation.
 - Les mots de passe et clés de `docker-compose.yml` et `deploy/` sont des **secrets de démonstration publics**. Remplacez-les
   pour tout usage au-delà d'une démo locale.
-- Le tableau de bord, les messages des journaux et les commentaires du code sont en ukrainien.
+- Les outils en ligne de commande, les journaux, les messages d'erreur bruts de l'API et les commentaires du code sont en
+  ukrainien. Les noms de zones personnalisés de votre configuration sont affichés tels quels.
 
 ## Licence et données
 

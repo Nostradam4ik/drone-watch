@@ -545,7 +545,8 @@ def vendor(name: str) -> Response:   # бібліотеки віддаємо с�
 # Код і стилі самого дашборда. JS це ES-модулі: index.html підключає лише main.js, решту він тягне через import (сервер віддає
 # тільки файли з цього списку, тож новий модуль треба додати сюди).
 APP_FILES = {"dashboard.css": "text/css", **{f"{n}.js": "text/javascript" for n in
-             ("core", "map", "viewer3d", "dossier", "panels", "sound", "editor", "audit", "replay", "layout", "main")}}
+             ("core", "map", "viewer3d", "dossier", "panels", "sound", "editor", "audit", "replay", "layout", "main",
+              "i18n", "lang_en", "lang_fr", "lang_uk")}}
 
 
 @app.get("/static/app/{name}", include_in_schema=False)
@@ -778,6 +779,7 @@ def review_incident(incident_id: int, body: ReviewRequest, ident: OperatorDep, r
 
 class AskRequest(BaseModel):
     question: str = Field(min_length=1, max_length=500)
+    lang: agent.Lang = "uk"   # мова відповіді (мова дашборда); лише з переліку, тож у системний запит нічого стороннього не потрапляє
 
 
 class AskResponse(BaseModel):
@@ -798,7 +800,8 @@ def ask_ai(ident: OperatorDep, body: AskRequest, rt: RuntimeDep) -> AskResponse 
         raise HTTPException(429, "Забагато запитів до AI-асистента, спробуйте пізніше",
                             headers={"Retry-After": str(math.ceil(wait))})
     try:
-        result = agent.ask(body.question, llm=rt.ai.llm, rt=rt, index=rt.ai.index, max_iterations=rt.ai.max_iterations)
+        result = agent.ask(body.question, llm=rt.ai.llm, rt=rt, index=rt.ai.index, max_iterations=rt.ai.max_iterations,
+                           lang=body.lang)
     except AiUnavailable as e:   # лог без ключа/секретів — текст помилки формує сам AI-шар (llm.py/rag.py)
         log.warning("AI: /api/ai/ask не вдався: %s", e)
         return JSONResponse({"detail": "AI-асистент вимкнено або недоступний"}, status_code=503)

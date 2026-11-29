@@ -8,9 +8,9 @@ Multi-sensor drone detection. A radar, an RF detector and an acoustic sensor eac
 fuses their measurements into **one track per drone**, places every track against protected zones and raises alerts that an
 operator confirms or dismisses.
 
-![Live dashboard: tracks over an offline 3D map of Paris, protected zones and sensor coverage](docs/images/dashboard-live.png)
+![Live dashboard: tracks over an offline 3D map of Paris, protected zones and sensor coverage](docs/images/dashboard-live.en.png)
 
-*Demo mode with a simulated swarm. The dashboard interface is in Ukrainian.*
+*Demo mode with a simulated swarm.*
 
 ## Highlights
 
@@ -27,6 +27,8 @@ operator confirms or dismisses.
   with trees.
 
 **Operations**
+- The dashboard and sign-in page speak English, French and Ukrainian: the browser language is used first, a switcher is
+  in the header, and the assistant answers in the same language.
 - Operator review of every alert, incident replay (a minute before and after), sensor health.
 - Encrypted [PostgreSQL backups](docs/en/operations.md#postgresql-backups): each one is test-restored and checked against the
   previous audit log.
@@ -38,7 +40,7 @@ operator confirms or dismisses.
 - Roles (viewer, operator, admin), scrypt password hashes, and a hash-chained, append-only audit log.
 - Fail-closed by default: the live mode refuses to start without sensor keys and dashboard users.
 
-![Visibility floor: the lowest height at which radar or RF sees a drone, for each cell of the zone](docs/images/visibility-floor.png)
+![Visibility floor: the lowest height at which radar or RF sees a drone, for each cell of the zone](docs/images/visibility-floor.en.png)
 
 ## Quick start
 
@@ -96,7 +98,8 @@ scripts/          cluster checks and failure drills
 ```
 
 The dashboard code is `service/static/index.html` (markup only) and `service/static/app/` (ES modules; `index.html` loads
-only `main.js`). Shared state lives in the object `S` in `core.js`. A new file must also be listed in `APP_FILES`
+only `main.js`). Interface texts live in `lang_en.js`, `lang_fr.js` and `lang_uk.js`; a new text goes into all three, and
+`tests/test_i18n.py` fails on a missing translation or a hard-coded string. Shared state lives in the object `S` in `core.js`. A new file must also be listed in `APP_FILES`
 (`app.py`), otherwise the server does not serve it; a test checks this.
 
 ## Limits, stated plainly
@@ -109,7 +112,8 @@ only `main.js`). Shared state lives in the object `S` in `core.js`. A new file m
 - The drone names shown in the demo are simulation profiles.
 - Passwords and keys in `docker-compose.yml` and `deploy/` are **public demo secrets**. Replace them for anything beyond a
   local demo.
-- The dashboard, log messages and code comments are in Ukrainian.
+- Command-line tools, log messages, raw API error messages and code comments are in Ukrainian. So are custom zone names
+  from your configuration, which are shown as written.
 
 ## License and data
 
