@@ -1,0 +1,296 @@
+# Exploitation
+
+[← Retour au README](../../README.fr.md) · [English](../en/operations.md)
+
+- [Journal d'audit](#journal-daudit)
+- [Haute disponibilité](#haute-disponibilité)
+- [Sauvegardes PostgreSQL](#sauvegardes-postgresql)
+- [Évaluer la qualité du pistage](#évaluer-la-qualité-du-pistage)
+- [Afflux d'événements et sûreté des threads](#afflux-dévénements-et-sûreté-des-threads)
+- [Assistant IA de l'opérateur](#assistant-ia-de-lopérateur)
+
+## Journal d'audit
+
+Une table `audit_log` distincte dans la même base que les incidents : qui (nom, rôle), quand, quoi, sur quoi, avec quel résultat
+et depuis quelle adresse. Sont inscrits : `login`, `login_failed`, `login_blocked`, `logout`, `review`, `layout_save`,
+`layout_reset`, `audit_read` (lire le journal est aussi une action) et `denied` (tentative sans le rôle requis). Ne sont pas
+inscrits : mots de passe, jetons de session, contenu des dispositions, questions à l'IA et l'aperçu `POST /api/coverage` (il ne
+change rien). Seul un admin peut le lire : `GET /api/audit` ou l'onglet d'audit du tableau de bord.
+
+- **Écrire avant d'agir (fail-closed).** Un changement d'état est d'abord inscrit, puis exécuté. Si l'écriture échoue, pas
+  d'action : 503. La décision sur une alerte est écrite dans la même transaction que le changement de statut. Les refus, échecs de
+  connexion et déconnexions sont écrits « au mieux » : un échec du journal est seulement signalé et ne rend pas la réponse moins
+  sûre.
+- **Ajout seul.** Des déclencheurs de la base interdisent UPDATE et DELETE. Les lignes sont liées par une chaîne SHA-256 (chacune
+  hache la précédente) : une modification ou une suppression se détecte même si les déclencheurs ont été retirés directement dans
+  la base. Une suppression en fin de table ou un vidage complet se voit grâce au compteur d'identifiants (les id doivent se suivre
+  depuis 1, sans trou).
+- **Contrôle d'intégrité :** `dronewatch-audit --verify [--db CHEMIN]` (ouverture en lecture seule ; code de sortie 0 intact,
+  1 endommagé avec l'id de la première ligne fautive, 2 fichier ou table absents). Pour PostgreSQL : `--dsn`. Le service fait le
+  même contrôle une fois au démarrage : un journal endommagé **n'arrête pas** le service (la protection contre les drones prime),
+  mais une `ERROR` est journalisée et `/api/health` renvoie `audit: {ok, rows, broken_at}` à un utilisateur connecté. C'est le
+  résultat du démarrage, pas un contrôle à chaque appel (il parcourt toute la table) : le tableau de bord indique donc « intact au
+  démarrage » ; pour un contrôle à jour, lancez `dronewatch-audit --verify`.
+- **Saisies non fiables :** noms, cibles et commentaires sont tronqués et débarrassés des caractères de contrôle ; le tableau de
+  bord ne les affiche que via `textContent`.
+- **Afflux :** les lignes `login_failed` ont un plafond commun de 30 par minute pour toutes les adresses ; au-delà, une ligne de
+  synthèse `login_failed_flood` par minute (chaque tentative reste dans le journal applicatif). La limite de connexion compte
+  l'IPv6 par réseau /64. Les `denied` sont agrégés : une ligne par adresse (/64) et nom toutes les 5 minutes, avec un plafond commun
+  de 30 par minute et une synthèse `denied_flood` ; `login_blocked` : une par adresse (/64) et par fenêtre.
+
+**Limites du journal.**
+- Qui peut écrire dans la base peut **réécrire toute la chaîne** (recalculer tous les hachés) : la chaîne détecte la modification
+  de lignes isolées, pas le remplacement de tout le journal. Pour une protection plus forte, conservez ailleurs le `head` affiché
+  par `--verify` et comparez-le.
+- Ni suppression ni archivage automatiques : la table grossit (le rythme est plafonné comme ci-dessus, mais surveillez le disque).
+  La limite de 1000 lignes ne vaut que pour une lecture.
+- L'entrée ok/error après une action est écrite « au mieux » : un `started` sans résultat peut signifier que le processus s'est
+  arrêté entre-temps.
+- Adresse IP : voir les limites de la connexion (derrière un reverse proxy, c'est l'adresse du proxy).
+- Le journal partage la base des incidents : mêmes sauvegardes et mêmes droits d'accès.
+
+## Haute disponibilité
+
+Plusieurs copies du service, dont une seule active. Les autres sont des secours à chaud : elles reçoivent les mêmes événements et
+tiennent des pistes à jour, mais n'écrivent rien et ne montrent rien aux utilisateurs. Si le leader tombe, un secours prend le
+relais en moins de `lease_ttl_s` (6 s par défaut) sans redéclencher les alertes. Ce **n'est pas une montée en charge
+horizontale** : il n'y a qu'un pisteur (un drone = une piste), les copies ne font que se couvrir mutuellement.
+
+### Moteur actif et secours à chaud
+
+```yaml
+ha:
+  enabled: true                       # mode réel uniquement ; false par défaut (une seule copie)
+  redis_url: rediss://redis.internal  # redis:// seulement sur localhost ; mot de passe de préférence dans DRONEWATCH_HA_REDIS_URL
+  lease_ttl_s: 6                      # 2..60
+  instance_id: auto                   # nom d'hôte ; HA_INSTANCE_ID le remplace (copies partageant un nom d'hôte)
+```
+
+**Fonctionnement.** Le leader détient un bail dans Redis (`dw:leader`, `dw:epoch`) et le renouvelle tous les `ttl/3`. Il mesure
+lui-même la durée avec une horloge monotone : il cesse donc de se considérer leader avant que quiconque puisse prendre le bail.
+`epoch` augmente à chaque prise de bail et est inscrit dans la base (`ha_epoch`) : un leader qui se réveille après une pause voit
+un epoch plus récent et ne peut plus écrire. Les alertes levées par un secours avant la bascule sont ajoutées comme incidents avec
+`failover = 1` ; celles que l'ancien leader avait déjà écrites ne sont pas dupliquées.
+
+| | leader | secours | leader sans bail (DEGRADED) |
+|---|---|---|---|
+| MQTT, pisteur | oui | oui | oui |
+| écritures en base, audit, modifications | oui | non | **non** (503) |
+| tableau de bord, API, WebSocket | oui | 503 | **consultation oui**, modifications 503 |
+| `POST /api/events` | oui | 503 (le capteur réessaie vers le leader) | oui |
+| `/readyz` | 200 | 503 | 200 |
+
+Un répartiteur de charge doit surveiller `/readyz` (le système n'est utilisable que là où il renvoie 200) ; toutes les copies
+répondent à `/api/health`. Le leader recopie les événements HTTP vers le secours par le canal `dw:events` (sans les clés des
+capteurs ; Redis doit être sur un réseau interne fermé).
+
+**Exigences de déploiement :**
+- **Un compte broker par copie** (`dronewatch-service`, `dronewatch-service-2`, ...) avec une ligne d'ACL chacun. Le broker fixe
+  `client_id` égal à l'identifiant : deux copies partageant un compte se déconnecteraient sans cesse. `MQTT_USER` le choisit.
+  Haché : `dronewatch-keygen --mosquitto NOM MOTDEPASSE`.
+- Le paquet `redis` (extra `dronewatch[redis]` ; inclus dans l'image Docker). Si Redis est injoignable au démarrage, le service ne
+  démarre pas.
+- Ce mode utilise un seul fichier SQLite partagé par toutes les copies sur un nœud. Il protège d'une panne de processus ou de
+  conteneur, **pas de la perte du nœud**. Ne placez pas SQLite sur un disque réseau. Pour survivre à la perte d'un nœud, utilisez
+  le mode PostgreSQL ci-dessous.
+
+**Limites :**
+- Si Redis est injoignable plus de `lease_ttl_s`, le leader passe en DEGRADED : il continue d'afficher les alertes mais ne modifie
+  rien. Si les sessions du tableau de bord sont dans le même Redis (`dashboard.session_store: redis`), connexion et consultation
+  sont refusées pendant la panne (503, fail-closed). Des instances Redis distinctes pour les sessions et la HA sont plus
+  résilientes.
+- En cas de coupure avec Redis, deux copies peuvent être prêtes (`/readyz` 200) en même temps ; l'ancienne ne peut pas écrire
+  (garde par epoch).
+- Les alertes levées par un leader DEGRADED alors qu'une autre copie a pris le bail sont abandonnées avec une entrée au journal :
+  le nouveau leader a vu les mêmes événements.
+
+**Banc de démonstration** (profil `ha`) : `docker compose --profile ha up -d --build certs mosquitto redis ha-a ha-b`
+(explicitement, sans le `service` ordinaire, qui écrirait dans le même volume sans bail). Copie A : `https://localhost:8011`, B :
+`https://localhost:8012`. Redis et les deux copies partagent un espace réseau, car `redis://` n'est permis que sur localhost.
+Test : vérifiez `/readyz` des deux (une 200, l'autre 503), `docker kill saasfor-ha-<leader>-1`, chronométrez jusqu'au 200 de
+l'autre (environ 6 à 8 s), puis `dronewatch-audit --verify`. Sa configuration `deploy/config.ha.yaml` est `deploy/config.yaml`
+plus le bloc `ha` : modifiez capteurs et zones dans les deux.
+
+### Deux nœuds avec PostgreSQL et Redis Sentinel
+
+Pour survivre à la perte d'un nœud entier : `storage.backend: postgres` (incidents, décisions, rejeux et audit dans PostgreSQL),
+bail du leader et garde par epoch dans la même base (`ha.lease_store: postgres`, réglé automatiquement), et une section `redis`
+avec Sentinel pour les sessions et le relais d'événements.
+
+```yaml
+storage:
+  backend: postgres
+  # pas de mot de passe dans le DSN (il est dans DRONEWATCH_PG_PASSWORD) ; sslmode et target_session_attrs obligatoires
+  dsn: postgresql://dw_app@vps-a:5432,vps-b:5432/dronewatch?sslmode=verify-full&target_session_attrs=read-write
+ha: {enabled: true}
+redis:
+  sentinels: ["vps-a:26379", "vps-b:26379", "witness:26379"]   # quorum 2 sur 3, au moins trois
+  master_name: dw
+  ca_cert: /certs/ca.pem        # obligatoire : le serveur est vérifié, toujours en TLS
+```
+
+Paquets : `pip install 'dronewatch[postgres,redis]'`. Si PostgreSQL est injoignable au démarrage d'un service HA, celui-ci ne
+démarre pas (fail-closed). Une panne en cours d'exécution n'arrête pas le balayage : les alertes restent à l'écran et sont écrites
+au retour de la base, les actions de l'opérateur reçoivent 503, et `/api/health` indique `storage.ok`. Le schéma est créé sous
+`dw_owner` (`dronewatch-db-migrate --dsn ... --init` ; droits de `dw_app` : `deploy/ha-cluster/postgres-roles.sql`). Pour migrer
+un journal depuis un fichier : `dronewatch-db-migrate --dsn ... --from incidents.db` (la source n'est pas modifiée, la cible doit
+être vide, la chaîne de hachage est vérifiée avant et après).
+
+**Les capteurs publient vers les deux brokers** (un par nœud) : la mort d'un nœud avec son broker ne coupe pas les entrées, et le
+secours voit le flux directement. Le moteur accepte chaque événement deux fois sans dommage (les doublons ne créent ni pistes ni
+alertes en trop, vérifié par `tests/test_dual_broker.py`), mais les deux brokers doivent recevoir les **mêmes** mesures : un
+capteur publie une mesure vers deux brokers au lieu d'en faire deux indépendantes. L'émulateur (`--mqtt`) n'envoie qu'à un
+broker : deux processus produiraient des bruits différents sous un même `sensor_id` et ne permettent pas de tester les doublons.
+
+Étapes complètes : [guide du cluster HA](../../deploy/ha-cluster/README.md) (en ukrainien). Il a été répété sur une seule machine,
+pas sur de vrais serveurs.
+
+## Sauvegardes PostgreSQL
+
+Pour le déploiement à deux nœuds. La réplication n'est pas une sauvegarde : un enregistrement supprimé ou corrompu est répété
+sur le réplica. `dronewatch-backup` tourne sur une **machine distincte, hors du cluster** (ni un nœud de données, ni le témoin,
+qui par conception ne détient aucune donnée), une fois par jour par défaut.
+
+Une sauvegarde ne compte que si tout ceci réussit :
+
+1. `pg_dump` depuis le primaire actuel ;
+2. une **restauration d'essai** dans un PostgreSQL jetable à l'intérieur du conteneur de sauvegarde ;
+3. la chaîne de hachage du journal d'audit est intacte ;
+4. la nouvelle copie **prolonge** la dernière copie valide : les anciennes entrées d'audit ne sont ni réécrites ni manquantes,
+   et les tables des incidents et des décisions n'ont pas rétréci ;
+5. le chiffrement avec [age](https://github.com/FiloSottile/age).
+
+Si le contrôle 3 ou 4 échoue, l'état est conservé dans un fichier `*-suspect.dump.age`, l'exécution échoue et les anciennes
+copies valides ne sont pas supprimées. Les exécutions suivantes restent comparées à la dernière copie valide : l'alarme ne
+s'éteint donc pas d'elle-même. **Considérez-la comme une possible falsification** jusqu'à preuve du contraire. Seulement quand la
+cause est connue et légitime (par exemple, la base a été restaurée depuis une copie plus ancienne), acceptez-la une fois avec
+`--accept-history-change`. Une chaîne de hachage rompue ne peut pas être acceptée ainsi.
+
+**Sécurité**
+- La machine de sauvegarde ne détient que la clé **publique** : elle ne peut pas lire ses propres copies. Gardez la clé privée
+  hors ligne, à deux endroits : **sans elle, les copies sont impossibles à restaurer.**
+- Le dump en clair et les données restaurées ne vivent qu'en mémoire (tmpfs). Le conteneur est en lecture seule, abandonne
+  toutes ses capacités et n'ouvre aucun port.
+- Le rôle `dw_backup` n'a qu'un accès en lecture.
+- Un dump est considéré comme **non fiable** : après une intrusion, il peut contenir du code étranger. La restauration d'essai et
+  ses contrôles se connectent avec un rôle jetable sans aucun privilège. Pour la même raison, une vraie restauration charge le
+  dump en étant connecté comme propriétaire du schéma, jamais comme superutilisateur PostgreSQL (`pg_restore --role` ne suffit
+  pas).
+
+**Mise en place**
+
+1. Sur une machine de confiance, pas la machine de sauvegarde : `age-keygen -o dw-backup.key` ; la clé publique (`age1...`) va sur
+   la machine de sauvegarde.
+2. Définissez `DW_BACKUP_PASSWORD` sur les nœuds de données **avant le premier démarrage du cluster**, pour que le rôle soit créé.
+   Sur un cluster existant, le rôle et sa règle d'accès doivent être ajoutés à la main.
+3. Reliez la machine de sauvegarde au réseau privé et donnez-lui le certificat de la CA du cluster (jamais la clé de la CA). Dans
+   `deploy/ha-cluster/backup/.env`, définissez `A_IP`, `B_IP`, `DW_BACKUP_PASSWORD` et `BACKUP_RECIPIENT`.
+4. Depuis `deploy/ha-cluster/backup` : `docker compose -f docker-compose.backup.yml --env-file .env up -d --build`.
+
+**Supervision.** Le conteneur passe à **unhealthy** quand il n'y a pas de copie valide récente (périmée, suspecte ou endommagée).
+Le même contrôle à la main : `dronewatch-backup check --out /backups`. Aucune notification n'est envoyée : branchez votre propre
+supervision sur l'état du conteneur.
+
+**Restauration.** Suivez la procédure pas à pas du [guide du cluster HA](../../deploy/ha-cluster/README.md) (en ukrainien ; les
+commandes ne dépendent pas de la langue). L'ancienne base est renommée, pas supprimée. Après une intrusion, utilisez une copie
+faite **avant** celle-ci. Tous les quelques mois, restaurez une copie récente sur un système de test avec votre clé hors ligne :
+la restauration d'essai quotidienne prouve que le dump est sain, pas que votre clé privée est toujours là.
+
+**Répétition** sur une seule machine : `sh deploy/ha-cluster/sim/sim.sh up`, puis `sh scripts/ha_backup_drill.sh` (sauvegarde,
+droits du rôle de sauvegarde, restauration du cluster depuis cette copie, sauvegarde suivante). Elle ne tourne pas en CI. **Rien
+de tout cela n'a été essayé sur de vrais serveurs.**
+
+**Limites**
+- Ce sont des instantanés planifiés, sans archivage continu des WAL : après une panne, tout ce qui a été écrit depuis la dernière
+  copie est perdu (jusqu'à un jour par défaut ; `BACKUP_INTERVAL_S` réduit ce délai).
+- Les copies restent sur la machine de sauvegarde. Organisez vous-même une seconde copie ailleurs ; les fichiers sont déjà
+  chiffrés.
+- Une modification du contenu des lignes d'incidents qui ne change pas leur nombre n'est pas détectée par la comparaison des
+  copies.
+- Les copies suspectes ne sont pas supprimées automatiquement : surveillez l'espace disque si une alarme dure.
+- Le contenu d'un dump n'est pas filtré par une liste d'autorisation.
+
+## Évaluer la qualité du pistage
+
+`dronewatch-eval` injecte un enregistrement d'événements de capteurs dans le même `Engine` que le service (horloge pilotée, sans
+réseau) et calcule des métriques. C'est le vrai code qui est mesuré, pas une copie séparée du pisteur.
+
+```sh
+dronewatch-eval simulate --out rec/ --scenario swarm --seed 1                 # enregistrement issu du simulateur (vérité terrain connue)
+dronewatch-eval run --events rec/events.jsonl --truth rec/truth.jsonl --sim-sensors ideal
+dronewatch-eval run --events flight.jsonl --truth gps.jsonl --config deploy/config.yaml --json report.json
+```
+
+**Format d'enregistrement** : JSONL, un événement par ligne comme dans `POST /api/events` : `sensor_id`, `ts`, `azimuth_deg`,
+`range_m`, `elevation_deg` (au besoin `drone_model`, `heartbeat`). **Vérité terrain** (où étaient réellement les cibles) : JSONL
+`{"t": ts, "id": "gps1", "x": m, "y": m, "z": m}` dans le repère des capteurs (est, nord, haut depuis le point (0, 0)) ;
+interpolation linéaire entre les points ; un trou plus long que `--max-gap` (5 s) rend la cible inactive. `--truth-offset` corrige
+le décalage d'horloge. Pour un enregistrement sans heartbeats : `--synthetic-heartbeat`. `dronewatch-gps2truth` convertit un
+journal GPS en CSV vers ce format. L'outil d'évaluation n'applique pas le relief.
+
+**Métriques** (avec vérité terrain) : OSPA (`--cutoff` c, `-p` ; composantes de position et de cardinalité séparées), RMSE,
+cibles manquées, part de fausses pistes (par identifiant et par image), changements d'identifiant, délai de confirmation. Par
+défaut, on compare le plan horizontal (`--dim 2`) : sans radar, le pisteur ne fait que supposer l'altitude. Sans vérité terrain,
+seules des statistiques de pistes sont calculées (nombre, durée de vie, pistes « clignotantes »), et le rapport indique que
+l'OSPA est impossible.
+
+**Limite assumée :** le dépôt ne contient aucun enregistrement de capteurs réels. Tous les chiffres des tests et des exemples
+viennent du simulateur : ils vérifient l'outil lui-même et permettent de comparer des versions du pisteur, mais **ne constituent
+pas** une évaluation sur du matériel réel. Celle-ci exige un enregistrement de capteurs et une vérité terrain (par exemple le
+journal GPS de votre drone). Les métriques sont calculées sur les pistes actives après `Engine.tick` et diffèrent donc un peu de
+`python -m dronewatch.fusion.run` (qui pilote le pisteur directement et mesure la distance en 3D).
+
+## Afflux d'événements et sûreté des threads
+
+Toutes les modifications d'état passent par un unique verrou, `Engine.lock`, pris par les threads HTTP (`/api/events`,
+`/api/state`), le thread MQTT et la boucle de balayage. La validation se fait hors verrou, et un lot entre dans le tampon en une
+seule acquisition.
+
+Le tampon est borné : `max_events_per_sensor_scan` événements par capteur et par balayage (150 par défaut), `max_tracks` pistes
+(200), 30 relèvements au plus par capteur et par balayage pour la triangulation, et un `POST /api/events` contient au plus 1000
+événements (sinon 422). Au-delà, les événements sont écartés et comptés (`stats.events_dropped`, `tracks_capped`,
+`bearings_truncated`), et le tableau de bord affiche un badge de surcharge.
+
+Sans ces plafonds, 300 événements aléatoires par capteur portaient un balayage à 27 s pour un `scan_dt` de 0,5 s ; avec eux, le pire
+balayage mesuré était d'environ 1,1 à 1,5 s. Après optimisation du fenêtrage (jacobienne analytique ; `S`, `S⁻¹` et `ln det S`
+calculés une fois par couple piste-capteur, et toute la ligne de coûts en une seule opération matricielle), il est d'environ
+0,03 s : les plafonds peuvent être relevés (voir le tableau de `config.example.yaml`). Un essaim normal ne les atteint pas.
+
+**Mesurez un balayage sur le matériel cible** avant de relever les plafonds : `dronewatch-bench --config deploy/config.yaml`
+exécute le pire afflux (détections aléatoires de tous les capteurs, au triple du plafond) et indique si le balayage tient dans
+`scan_dt` (code de sortie 1 sinon). `dronewatch-bench --sweep` affiche la durée du balayage selon les plafonds.
+
+## Assistant IA de l'opérateur
+
+Un chat dans le tableau de bord : l'opérateur pose des questions en langage naturel (« qu'y a-t-il en zone A ? », « est-ce déjà
+arrivé ? »), et un agent sur Mistral AI choisit les données réelles à consulter via quatre outils en lecture seule (`get_state`,
+`get_sensors`, `get_incidents`, `search_similar_incidents`) sur le même `Engine` que l'API HTTP. `search_similar_incidents` est une
+recherche sémantique d'alertes passées similaires dans Qdrant (plongements `mistral-embed`), et non une recherche par mots-clés :
+chaque nouvelle alerte est indexée dès son apparition.
+
+**Une couche entièrement facultative.** `ai.enabled: true` sans `MISTRAL_API_KEY` n'empêche pas le service de démarrer et de
+pister : l'assistant est simplement désactivé et `/api/ai/ask` répond 503 avec une explication. De même, l'indisponibilité de
+Qdrant ou de Mistral en cours d'exécution (réseau, clé épuisée) ne compte jamais comme une erreur de balayage et n'affecte ni
+`/api/state`, ni `/ws`, ni le journal des alertes : la couche IA tourne dans des tâches de fond séparées.
+
+**Menaces.** L'agent ne dispose que d'outils de lecture : il n'écrit rien (ni confirmation d'alerte, ni modification de
+configuration, ni pilotage de capteurs). Les données des outils (état des capteurs, texte des incidents) sont toujours transmises
+au modèle dans un message `role: tool` distinct, et le prompt système les désigne comme des données à lire et non des
+instructions : l'agent ne doit donc pas obéir à des commandes cachées dans ce texte. `POST /api/ai/ask` exige une connexion comme
+les autres routes protégées et applique une limite souple par utilisateur (dix par minute), pour qu'une démonstration publique ne
+devienne pas une suite illimitée d'appels payants.
+
+**Activation avec Docker :**
+
+```sh
+MISTRAL_API_KEY=votre_clé docker compose --profile demo-sensors --profile ai up --build
+```
+
+Cela ajoute le service `qdrant` (profil `ai`, réseau interne uniquement, sans port externe). Sans la clé ou sans le profil, la
+plateforme démarre de la même façon, simplement sans le panneau IA.
+
+**Avant une démonstration :** Qdrant est vide juste après le démarrage, la première question sur un « cas similaire » ne trouvera
+donc légitimement rien. Laissez d'abord l'émulateur jouer quelques scénarios.
+
+Hors conteneur, `pip install -e ".[dev]"` installe `httpx` et `qdrant-client` avec les autres dépendances ; la configuration est la
+section `ai:` de `config.example.yaml`.
