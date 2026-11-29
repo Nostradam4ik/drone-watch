@@ -274,6 +274,14 @@ MISTRAL_API_KEY=your_key docker compose --profile demo-sensors --profile ai up -
 This adds the `qdrant` service (profile `ai`, internal network only, no external port). Without the key or the profile the stand
 starts the same way, just without the AI panel.
 
+**Upgrading Qdrant.** `docker-compose.yml` pins Qdrant 1.20.2. Qdrant
+[guarantees storage compatibility only from one minor version to the next](https://qdrant.tech/documentation/upgrades/). If your
+`qdrant-data` volume was last used by 1.18, go through 1.19 first: set the image in `docker-compose.yml` to
+`qdrant/qdrant:v1.19.2`, run `docker compose --profile ai up -d qdrant`, check in `docker compose --profile ai logs qdrant` that
+it started without errors, then set the image back to `qdrant/qdrant:v1.20.2` and run the same command again. Do not go back to
+an older version on the same volume: that has not been tested. Deleting the volume instead loses the search index of past
+alerts: the incidents stay in the main database, but the service indexes only new alerts and does not re-index old ones.
+
 **Before a demonstration:** Qdrant is empty right after start-up, so the first "similar case" question will rightly find nothing.
 Let the emulator run a few scenarios first.
 

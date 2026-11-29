@@ -4,7 +4,7 @@
 # Запуск:     python -m dronewatch.service.serve   |   dronewatch-serve   (точки входу: див. [project.scripts])
 
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=84.2.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -21,18 +21,18 @@ dependencies = [
     "numpy>=1.26",
     "pyyaml>=6",
     "scipy>=1.18.1",
-    "paho-mqtt>=2.0",
+    "paho-mqtt>=2.2.0",
     "httpx>=0.28.1",         # AI-асистент: виклики Mistral API (чат, ембединги)
     "qdrant-client>=1.9",  # AI-асистент: векторне сховище минулих інцидентів (RAG)
 ]
 
 [project.optional-dependencies]
 dev = ["pytest>=9.2.0", "cryptography>=42", "ruff>=0.6", "mypy>=1.10", "types-PyYAML"]
-map = ["pmtiles>=3.8", "pillow>=10"]   # лише для інструментів dronewatch-mapbuild, -buildings, -dem (оффлайн-дані); сервісу під час роботи не потрібні
+map = ["pmtiles>=3.8.1", "pillow>=10"]   # лише для інструментів dronewatch-mapbuild, -buildings, -dem (оффлайн-дані); сервісу під час роботи не потрібні
 browser = ["playwright>=1.49"]   # лише для tests/test_browser.py (дашборд у Chromium); браузер ставить `playwright install chromium`
 postgres = ["psycopg[binary]>=3.2"]   # лише для storage.backend: postgres (HA на двох вузлах)
 redis = ["redis>=5"]   # лише для dashboard.session_store: redis (спільні сесії кількох процесів)
-viz = ["matplotlib>=3.8"]   # лише для dronewatch.fusion.viz (малює карти треків)
+viz = ["matplotlib>=3.11.2"]   # лише для dronewatch.fusion.viz (малює карти треків)
 
 [project.scripts]
 dronewatch-serve = "dronewatch.service.serve:main"
