@@ -618,17 +618,17 @@ async def put_layout(ident: AdminDep, request: Request, body: layout.Layout, rt:
 
 
 @app.get("/api/coverage", dependencies=[Depends(require_role("viewer"))])
-def get_coverage(rt: RuntimeDep) -> dict[str, Any]:
+def get_coverage(rt: RuntimeDep, floor: bool = False) -> dict[str, Any]:
     """Покриття буферної зони поточними датчиками рушія (будь-який режим): те, що дашборд підсвічує за замовчуванням."""
-    return coverage.coverage(list(rt.engine.sensors.values()), rt.engine.zones, rt.los, rt.target_alt)
+    return coverage.coverage(list(rt.engine.sensors.values()), rt.engine.zones, rt.los, rt.target_alt, floor)
 
 
 @app.post("/api/coverage", dependencies=[Depends(json_post_guard)])
-async def post_coverage(_: AdminDep, body: layout.Layout, rt: RuntimeDep) -> dict[str, Any]:
+async def post_coverage(_: AdminDep, body: layout.Layout, rt: RuntimeDep, floor: bool = False) -> dict[str, Any]:
     """Що покриває ця розстановка в буферній зоні (клітинки з класом). Нічого не змінює: лише рахує для підсвітки в редакторі.
     Лише для admin (інструмент редактора), але в журнал не пишеться: стану не змінює, а редактор кличе його щокілька сотень мс
     під час перетягування, і журнал (та SQLite-коміти в циклі подій) потонули б у попередніх переглядах."""
-    return coverage.coverage(layout.build(body), None, rt.los, rt.target_alt)
+    return coverage.coverage(layout.build(body), None, rt.los, rt.target_alt, floor)
 
 
 @app.delete("/api/layout", dependencies=[Depends(same_origin_guard)])

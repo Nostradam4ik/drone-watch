@@ -326,6 +326,50 @@ def test_broken_terrain_shows_a_banner_until_it_is_fixed(dash):
     expect(banner).to_be_hidden()
 
 
+def test_visibility_floor_view_replaces_coverage_classes_and_says_what_it_ignores(dash):
+    asked: list[str] = []
+
+    def answer(route):
+        asked.append(route.request.url)
+        body = {"cell": 60.0, "cells": [[0, 0, 2], [1, 0, 0]], "los": True, "buildings": True, "terrain": False, "target_alt_m": 30.0,
+                "stats": {"blind": 50.0, "weak": 0.0, "good": 50.0, "strong": 0.0, "total": 2, "ident": 0.0}}
+        if "floor=true" in route.request.url:
+            body |= {"floor": [8, None], "floor_stats": [50.0, 0.0, 0.0, 0.0, 0.0, 50.0]}
+        route.fulfill(json=body)
+
+    dash.page.route("**/api/coverage*", answer)
+    dash.page.locator("#legend-toggle").click()
+    stats = dash.page.locator("#cov-stats")
+    dash.page.locator("#cov-floor").check()
+    expect(stats).to_contain_text("до 10 м")
+    expect(stats).to_contain_text("не видно")
+    expect(stats).to_contain_text("Акустика не врахована")
+    expect(stats).to_contain_text("будинків")
+    expect(stats).not_to_contain_text("сліпа зона")
+    assert "floor=true" in asked[-1]
+    dash.page.locator("#cov-floor").uncheck()
+    expect(stats).to_contain_text("сліпа зона")
+    assert "floor" not in asked[-1]
+
+
+def test_slow_coverage_answer_is_not_buried_by_newer_identical_requests(dash):
+    """Кадри стану приходять кожні 0,5 с. Поки відповідь про покриття ще летить, такий самий запит не повторюється: інакше
+    кожна відповідь ставала «застарілою», і на повільному сервері чи мережі підсвітка не зʼявлялась ніколи."""
+    held: list[Any] = []
+    dash.page.route("**/api/coverage*", lambda route: held.append(route))   # відповідь не віддаємо, доки самі не вирішимо
+    dash.page.locator("#legend-toggle").click()
+    dash.page.locator("#cov-floor").check()
+    for _ in range(8):
+        dash.push(dash.state())
+        dash.page.wait_for_timeout(250)
+    asked = [r for r in held if "floor=true" in r.request.url]   # перед галочкою міг летіти ще запит звичайного покриття
+    assert len(asked) == 1, f"однакових запитів, поки перший ще летить: {len(asked)}"
+    asked[0].fulfill(json={"cell": 60.0, "cells": [[0, 0, 2]], "los": True, "buildings": True, "terrain": True, "target_alt_m": 30.0,
+                          "stats": {"blind": 0.0, "weak": 0.0, "good": 100.0, "strong": 0.0, "total": 1, "ident": 0.0},
+                          "floor": [8], "floor_stats": [100.0, 0.0, 0.0, 0.0, 0.0, 0.0]})
+    expect(dash.page.locator("#cov-stats")).to_contain_text("до 10 м")
+
+
 def test_legend_toggles(dash):
     btn = dash.page.locator("#legend-toggle")
     expect(btn).to_have_attribute("aria-expanded", "false")

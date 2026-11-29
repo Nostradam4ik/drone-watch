@@ -36,45 +36,70 @@ const COVERAGE = [
   { name: "good",   color: "#9be564", label: "добре: радар (позиція й висота)" },
   { name: "strong", color: "#33e6c2", label: "повне: радар + запас + RF-ідентифікація" },
 ];
-let covSig = "", covTimer = null, covSeq = 0;
+// Карта «з якої висоти видно»: групи порогів, межі ті самі, що FLOOR_BINS_M на сервері; остання група: не видно зовсім
+const FLOOR = [
+  { max: 10,       color: "#33e6c2", label: "бачимо вже з висоти до 10 м" },
+  { max: 30,       color: "#9be564", label: "з 11-30 м" },
+  { max: 60,       color: "#ffd84d", label: "з 31-60 м: низький дрон пройде" },
+  { max: 120,      color: "#ff9330", label: "з 61-120 м" },
+  { max: Infinity, color: "#d9542b", label: "лише вище 120 м" },
+  { max: null,     color: "#ff3b63", label: "не видно (радар і RF, до 500 м)" },
+];
+const floorColor = m => (m === null ? FLOOR[FLOOR.length - 1] : FLOOR.find(f => m <= f.max)).color;
+const floorOn = () => document.getElementById("cov-floor").checked;
+let covSig = "", covPending = "", covTimer = null, covSeq = 0;   // covSig: намальоване, covPending: те, що зараз летить
+const covSignature = () => JSON.stringify([floorOn(), S.cfg.sensors.map(s => [s.id, s.type, s.pos, s.heading_deg, s.height])]);
 
 function clearCoverage() {
   if (S.map && S.map.getSource("coverage")) S.map.getSource("coverage").setData(fc([]));
   document.getElementById("cov-stats").innerHTML = ""; covSig = "";
+  covSeq++; covPending = "";   // відповідь, що ще летить, належить старому режиму: не малюємо її
 }
 
 export function scheduleCoverage() {
   if (!document.getElementById("cov-on").checked || !S.cfg || S.replay) return;
-  const sig = JSON.stringify(S.cfg.sensors.map(s => [s.id, s.type, s.pos, s.heading_deg, s.height]));
-  if (sig === covSig || covTimer) return;   // розстановка та сама, або запит уже заплановано (піде з найновішою)
+  const sig = covSignature();
+  // sig === covPending: такий самий запит уже летить. Без цього кожен кадр стану слав новий, і відповідь, повільніша за паузу
+  // між кадрами, щоразу ставала застарілою
+  if (sig === covSig || sig === covPending || covTimer) return;   // розстановка та сама, або запит уже заплановано (піде з найновішою)
   covTimer = setTimeout(runCoverage, 120);
 }
 
 async function runCoverage() {
   covTimer = null;
-  const my = ++covSeq, sig = JSON.stringify(S.cfg.sensors.map(s => [s.id, s.type, s.pos, s.heading_deg, s.height]));
+  const my = ++covSeq, sig = covSignature(), url = "/api/coverage" + (floorOn() ? "?floor=true" : "");
   const body = layoutBody();
+  covPending = sig;
   try {
     const r = S.editing   // у редакторі рахуємо розстановку, що ще тягнеться; поза ним беремо поточні датчики рушія (працює й у бойовому режимі)
-      ? await fetch("/api/coverage", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
-      : await fetch("/api/coverage", { credentials: "same-origin" });
+      ? await fetch(url, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+      : await fetch(url, { credentials: "same-origin" });
     if (r.status === 401) { location.replace("/login"); return; }
     if (my !== covSeq) return;   // застаріла відповідь: з'явилась новіша розстановка
     if (!r.ok) { clearCoverage(); covSig = sig; document.getElementById("cov-stats").textContent = "покриття не порахувати: потрібен радар або два пеленгові датчики"; return; }
     if (drawCoverage(await r.json())) covSig = sig;
   } catch (err) { /* сервіс тимчасово недоступний: підсвітка просто лишається попередньою */ }
+  finally { if (my === covSeq) covPending = ""; }
 }
 
 function drawCoverage(c) {
   if (!S.map || !S.map.getSource("coverage")) return false;   // карта ще не готова: спробуємо з наступним оновленням
   const s = c.cell;
-  S.map.getSource("coverage").setData(fc(c.cells.map(([ix, iy, k]) => feat({ type: "Polygon", coordinates: [[
+  S.map.getSource("coverage").setData(fc(c.cells.map(([ix, iy, k], i) => feat({ type: "Polygon", coordinates: [[
     toLL(ix * s, iy * s), toLL((ix + 1) * s, iy * s), toLL((ix + 1) * s, (iy + 1) * s), toLL(ix * s, (iy + 1) * s), toLL(ix * s, iy * s)]] },
-    { color: COVERAGE[k].color }))));
+    { color: c.floor ? floorColor(c.floor[i]) : COVERAGE[k].color }))));
+  const counted = [c.terrain && "рельєфу", c.buildings && "будинків"].filter(Boolean).join(" і ");
+  if (c.floor) {
+    document.getElementById("cov-stats").innerHTML = FLOOR.map((f, i) =>
+      `<div><i style="background:${f.color}"></i>${esc(f.label)}<b>${c.floor_stats[i]} %</b></div>`).join("") +
+      `<div class="sub">${c.los ? "Висота над землею, з урахуванням " + counted + ". Дерева, дроти й мости не враховані." : "Рельєф і будинки не враховано (немає файлів dronewatch-dem, dronewatch-buildings): карта показує лише дальність і сектор, пороги недостовірні."}</div>` +
+      `<div class="sub">Акустика не врахована. Вертикальний кут огляду радара не моделюється. RF дає лише напрямок.</div>`;
+    return true;
+  }
   document.getElementById("cov-stats").innerHTML = COVERAGE.slice().reverse().map(k =>
     `<div><i style="background:${k.color}"></i>${esc(k.label)}<b>${c.stats[k.name]} %</b></div>`).join("") +
     `<div class="sub">RF може визначити модель дрона на <b style="margin-left:6px">${c.stats.ident} %</b> зони</div>` +
-    `<div class="sub">${c.los ? "Радар і RF рахуються з урахуванням: " + [c.terrain && "рельєфу", c.buildings && "будинків"].filter(Boolean).join(" і ") + " (висота цілі " + esc(String(c.target_alt_m)) + " м)" : "Рельєф і будинки не враховано: немає файлів (dronewatch-dem, dronewatch-buildings)"}</div>`;
+    `<div class="sub">${c.los ? "Радар і RF рахуються з урахуванням: " + counted + " (висота цілі " + esc(String(c.target_alt_m)) + " м)" : "Рельєф і будинки не враховано: немає файлів (dronewatch-dem, dronewatch-buildings)"}</div>`;
   return true;
 }
 
@@ -255,6 +280,10 @@ document.getElementById("catalog-body").addEventListener("dragstart", e => {
   });
 })();
 document.getElementById("cov-on").addEventListener("change", () => { clearCoverage(); scheduleCoverage(); });
+document.getElementById("cov-floor").addEventListener("change", e => {
+  if (e.target.checked) document.getElementById("cov-on").checked = true;   // пороги малюються тим самим шаром підсвітки
+  clearCoverage(); scheduleCoverage();
+});
 document.getElementById("palette").addEventListener("click", e => {
   const b = e.target.closest("button[data-tool]"); if (!b) return;
   S.tool = b.dataset.tool || null; renderPalette();
