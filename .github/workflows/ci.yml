@@ -82,7 +82,9 @@ jobs:
         # pg_dump мусить бути тієї ж версії, що сервер (і образ копій): новіший пише в дамп те, чого сервер 16 не знає
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends age postgresql-client-16
+          sudo apt-get install -y --no-install-recommends age postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y   # офіційний репозиторій PostgreSQL: у дистрибутиві версії 16 може не бути
+          sudo apt-get install -y --no-install-recommends postgresql-client-16
           echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
       - name: Тести (PostgreSQL-тести тут не пропускаються)
         env:
