@@ -3,14 +3,20 @@
 Мозаїка Terrarium лежить у піксельній сітці веб-меркатора; для точки рахуємо піксель і беремо білінійну інтерполяцію.
 Поза файлом висота невідома (NaN): лінія видимості в таких місцях вважається закритою, а не вільною (див. occlusion.LineOfSight).
 """
+import copy
 import math
+from collections.abc import Iterable
 from pathlib import Path
 
 import numpy as np
 from numpy.typing import NDArray
 
+from dronewatch.fusion.models import Sensor
+
 M_PER_DEG = 111320.0   # як у дашборді й occlusion.py: однакові метри на градус, щоб рельєф і будинки лягали в одну сітку
 TILE = 256
+IMPACT_HORIZON_S = 120.0   # далі цього часу траєкторію до землі не продовжуємо
+IMPACT_STEP_S = 0.25       # крок пошуку зустрічі з землею; всередині кроку інтерполюємо
 
 Arr = NDArray[np.float64]
 
@@ -55,3 +61,47 @@ class Terrain:
         v = (e[j0, i0] * (1 - tx) * (1 - ty) + e[j0, i0 + 1] * tx * (1 - ty)
              + e[j0 + 1, i0] * (1 - tx) * ty + e[j0 + 1, i0 + 1] * tx * ty)
         return np.where(inside, v, np.nan)
+
+
+class GroundFrame:
+    """Спільна система висот трекера: z відлічується від землі в точці (0, 0). Датчики стоять на різній землі, тож без цього
+    їхні вимірювання не сходяться по висоті, а «висота» рахується від пласкої площини, а не від землі під ціллю.
+    Там, де файл рельєфу землі не знає, відповідь NaN або None: висоту над землею не вгадуємо."""
+
+    def __init__(self, terrain: Terrain) -> None:
+        self.terrain = terrain
+        self.base = float(terrain.elevation(np.array(0.0), np.array(0.0)))
+        if math.isnan(self.base):
+            raise ValueError("точка (0, 0) поза файлом рельєфу")
+
+    def height(self, x: float, y: float) -> float:
+        """Висота землі в точці відносно землі в (0, 0); NaN поза файлом."""
+        return float(self.terrain.elevation(np.array(x), np.array(y))) - self.base
+
+    def lift(self, sensors: Iterable[Sensor]) -> list[Sensor]:
+        """Копії датчиків для трекера: висота над своєю землею -> висота в спільній системі. Оригінали не змінюються:
+        покриття, редактор і конфіг далі рахують висоту датчика від землі під ним."""
+        out = []
+        for s in sensors:
+            ground = self.height(float(s.pos[0]), float(s.pos[1]))
+            if math.isnan(ground):
+                raise ValueError(f"датчик {s.name} поза файлом рельєфу")
+            lifted = copy.copy(s)
+            lifted.pos = s.pos.copy()
+            lifted.pos[2] += ground
+            out.append(lifted)
+        return out
+
+    def impact_time(self, x: Arr) -> float | None:
+        """Через скільки секунд ціль зі станом x (позиція й швидкість у спільній системі) зустріне землю, якщо збереже
+        швидкість. None: не зустріне за IMPACT_HORIZON_S, уже під землею або шлях раніше виходить за файл рельєфу."""
+        tau = np.arange(0.0, IMPACT_HORIZON_S + IMPACT_STEP_S, IMPACT_STEP_S)
+        ground = self.terrain.elevation(x[0] + x[3] * tau, x[1] + x[4] * tau) - self.base
+        gap = x[2] + x[5] * tau - ground
+        stop = np.flatnonzero(np.isnan(gap) | (gap <= 0))
+        if len(stop) == 0:
+            return None
+        i = int(stop[0])
+        if i == 0 or math.isnan(gap[i]):
+            return None
+        return float(tau[i - 1] + IMPACT_STEP_S * gap[i - 1] / (gap[i - 1] - gap[i]))

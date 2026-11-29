@@ -152,7 +152,7 @@ AdminDep = Annotated[Identity, Depends(require_role("admin"))]
 
 
 def build_engine(cfg: config.Config, sensors: list[Sensor], db_path: str, zones: list[Zone] | None = None,
-                 standby: bool = False) -> Engine:
+                 standby: bool = False, terrain: Terrain | None = None, terrain_error: str | None = None) -> Engine:
     required = cfg.mode == "live" and cfg.auth.mode == "required"
     auth = SensorAuth({s.id: s.key_sha256 for s in cfg.sensors if s.key_sha256}) if required else None
     if cfg.mode == "live" and auth is None:
@@ -164,7 +164,7 @@ def build_engine(cfg: config.Config, sensors: list[Sensor], db_path: str, zones:
                   max_events_per_sensor=cfg.max_events_per_sensor_scan, max_tracks=cfg.max_tracks, auth=auth,
                   origin=(cfg.origin.lat, cfg.origin.lon),
                   replay=ReplayOptions(cfg.replay.before_s, cfg.replay.after_s, cfg.replay.step_s, cfg.replay.retention_days)
-                  if cfg.replay.enabled else None, standby=standby)
+                  if cfg.replay.enabled else None, standby=standby, terrain=terrain, terrain_error=terrain_error)
 
 
 def build_mqtt(cfg: config.Config, engine: Engine) -> MqttIngest | None:
@@ -226,8 +226,14 @@ def build_runtime(cfg: config.Config) -> Runtime:
     if store.kind == "postgres":
         probe(store)   # PostgreSQL недоступний (чи нема драйвера) при старті HA: сервіс не стартує, а не працює без сховища мовчки
     map_file = Path(cfg.map.pmtiles)
+    los = load_line_of_sight(cfg)
+    terrain = None if demo or los is None else los.terrain   # demo: симулятор живе на пласкій землі
+    terrain_error = None
+    if not demo and terrain is None and Path(cfg.map.dem).is_file():
+        terrain_error = "файл рельєфу не прочитався (подробиці в лозі сервісу)"   # без шляху й тексту винятку: це бачать глядачі
     engine = build_engine(cfg, sensors, db_path, layout.derive_zones(sensors) if demo else None,   # demo: зони з радарів, а не з конфігу
-                          standby=cfg.ha.enabled)
+                          standby=cfg.ha.enabled,
+                          terrain=terrain, terrain_error=terrain_error)
     if demo:
         engine.calibration = {"done": True, "note": "еталонний політ + компенсація затримок"}
     else:
@@ -235,7 +241,7 @@ def build_runtime(cfg: config.Config) -> Runtime:
     rt = Runtime(engine=engine, demo=demo, db_path=db_path, store=store, demo_src=DemoSource(sensors) if demo else None,
                  mqtt=build_mqtt(cfg, engine), ai=build_ai(cfg),
                  map_file=map_file if map_file.is_file() else None, map_online=cfg.map.online_tiles,
-                 los=load_line_of_sight(cfg), target_alt=cfg.map.target_alt_m)
+                 los=los, target_alt=cfg.map.target_alt_m)
     rt.ha = build_ha(cfg, rt)
     return rt
 

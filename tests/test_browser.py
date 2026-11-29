@@ -314,6 +314,18 @@ def test_lost_radar_shows_degraded_banner(dash):
     expect(dash.page.locator("#sensors .sensor.LOST").first).to_contain_text("42 с")
 
 
+def test_broken_terrain_shows_a_banner_until_it_is_fixed(dash):
+    banner = dash.page.locator("#terrain-warn")
+    dash.push(dash.state(terrain_error=None))
+    expect(banner).to_be_hidden()
+    dash.push(dash.state(terrain_error="датчик <b>rf1</b> поза файлом рельєфу"))
+    expect(banner).to_be_visible()
+    expect(banner).to_contain_text("Рельєф не враховано")
+    expect(banner).to_contain_text("датчик <b>rf1</b>")   # лише текст, не розмітка
+    dash.push(dash.state(terrain_error=None))
+    expect(banner).to_be_hidden()
+
+
 def test_legend_toggles(dash):
     btn = dash.page.locator("#legend-toggle")
     expect(btn).to_have_attribute("aria-expanded", "false")
