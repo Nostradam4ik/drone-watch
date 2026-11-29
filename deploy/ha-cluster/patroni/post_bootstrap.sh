@@ -14,3 +14,11 @@ ALTER SCHEMA public OWNER TO dw_owner;
 REVOKE ALL ON SCHEMA public FROM PUBLIC;
 GRANT USAGE ON SCHEMA public TO dw_app;
 SQL
+# Роль резервних копій: з прав лише читання (pg_read_all_data). Створюється, тільки якщо задано пароль (без нього такого входу немає зовсім).
+if [ -n "${DW_BACKUP_PASSWORD:-}" ]; then
+    psql "$1" -v ON_ERROR_STOP=1 -v backup_pw="$DW_BACKUP_PASSWORD" <<'SQL'
+CREATE ROLE dw_backup LOGIN PASSWORD :'backup_pw';
+GRANT pg_read_all_data TO dw_backup;
+GRANT CONNECT ON DATABASE dronewatch TO dw_backup;
+SQL
+fi
