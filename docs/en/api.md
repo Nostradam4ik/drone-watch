@@ -1,0 +1,98 @@
+# Configuration and API
+
+[← Back to the README](../../README.md) · [Français](../fr/api.md)
+
+## Running
+
+The package is installed from the repository root (src layout: without installation `dronewatch` cannot be imported). For a
+live or Docker deployment, HTTPS is served by `python -m dronewatch.service.serve` (or `dronewatch-serve`) with
+`TLS_CERT_FILE` and `TLS_KEY_FILE`; without them it does not start (see [security](security.md#https-for-the-api-dashboard-and-websocket)).
+`docker compose up --build` brings up everything with demo certificates at https://localhost:8000. Dashboard sign-in: user
+`demo`, password in `docker-compose.yml` (variable `DRONEWATCH_DASHBOARD_PASSWORD` of the `emulator` service; a public demo
+secret).
+
+## Configuration
+
+Everything is set in YAML, with no code changes. The configuration files ship inside the package.
+
+- [config.yaml](../../src/dronewatch/service/config.yaml): the active configuration. Default `mode: demo` (built-in swarm simulator).
+- [config.example.yaml](../../src/dronewatch/service/config.example.yaml): a live-mode example with a comment (in Ukrainian) on every field.
+
+Your own file: `CONFIG=path/to/file.yaml python -m uvicorn dronewatch.service.app:app --port 8000`.
+
+In `mode: live` there is no simulator; events arrive at `POST /api/events`. In `mode: demo` the `sensors` block is ignored (the
+simulator provides the sensors), while zones and alert settings are read from the file.
+
+The configuration is validated at start-up: an unknown sensor type, duplicate ids, a negative range, missing zones, or no radar
+(when there are not two bearing sensors either) produce a clear error instead of a silent failure.
+
+## Interface languages
+
+The dashboard and the sign-in page are available in English, French and Ukrainian. The first visit follows the browser
+language (English if it is none of the three); the switcher in the header is remembered in the browser, and detached panel
+windows follow it. Translation happens in the browser: the API and the database keep the original texts (for example, zone
+names in the incident log), so one server serves users in different languages. `POST /api/ai/ask` accepts
+`lang` (`en`, `fr`, `uk`; default `uk`) and the assistant answers in that language.
+
+## HTTP and WebSocket API
+
+| Method | Path | Purpose |
+|---|---|---|
+| POST | `/api/events` | a batch of sensor detections (format below) |
+| GET | `/api/state` | current tracks and sensor state |
+| GET | `/api/sensors` | sensor health: `OK` / `WAITING` / `LOST` |
+| GET | `/api/config` | sensors and zones |
+| GET | `/api/coverage` | zone coverage; `?floor=true`, `?trees=true` (see [map and coverage](map-and-coverage.md)) |
+| GET | `/api/incidents` | alert log (SQLite; `DB_PATH`, default `./data/incidents.db`); `?status=new\|confirmed\|dismissed` |
+| POST | `/api/incidents/{id}/review` | operator decision `{status, note?}`: confirm or dismiss (author taken from the session, history kept). It only labels the alert: it suppresses no future alerts and changes neither tracker nor zones |
+| GET | `/api/incidents/{id}/replay` | replay record (target frames before and after the alert, plus sensor layout and zones at that time); 404 if there is none |
+| GET | `/api/audit` | audit log (admin only): `?limit=` 1..1000, default 100, newest first |
+| WS | `/ws` | state stream, twice a second |
+
+Which of these require a sign-in or a role: [security](security.md#dashboard-sign-in).
+
+## Event format
+
+Azimuth is a compass bearing: clockwise from north.
+
+```json
+{"sensor_id": "radar1", "ts": 1760000000.5, "azimuth_deg": 212.0, "range_m": 640.0, "elevation_deg": 4.5}
+```
+
+For bearing sensors (RF, acoustic), `sensor_id`, `ts` and `azimuth_deg` are enough. Events older than 2 s are dropped.
+
+## Incident replay
+
+The "▶ Replay" button on an alert card shows, on the same map, what every target did during the minute before the
+alert and the minute after it: a time slider, pause, ×1/×4, and Esc or "✕ Close" to return to the live view. Live
+alerts, notifications and sound stay active during playback. Replay is read-only (viewer role) and is not written to the audit log.
+
+The engine keeps a ring buffer of frames in memory (one every `step_s`, all confirmed targets: position, velocity, level,
+affiliation). When an alert fires, the `before_s` snapshot is written to the `incident_replays` table at once (so a crash does
+not lose it), then `after_s` more seconds are appended; the sensor layout and zones are stored with the frames. Nothing is
+written in quiet periods. Each record is bounded (frames, up to 100 targets per frame), and records older than `retention_days`
+are removed. A failed write is only logged: tracking is unaffected. Incidents older than this feature have no record.
+
+```yaml
+replay:
+  enabled: true
+  before_s: 60
+  after_s: 60
+  step_s: 1.0
+  retention_days: 30
+```
+
+## Sensor health and radar failure
+
+The service watches when each sensor was last heard from. Silent for longer than `sensor_timeout_s` (default 5 s) means
+`LOST`: the dashboard shows a banner and a red sensor, and `/api/health` returns `degraded: true` with `lost_sensors`.
+
+When a radar fails, the rule "a target inside radar coverage must have radar confirmation" is switched off, and a track held by
+RF and acoustic sensors is not removed. Position then comes from bearings only, so the error grows from a few metres to tens of
+metres (visible in the track error column). When the radar returns, the rules are switched on again.
+
+**Heartbeat.** Without it, "the sky is empty" and "the sensor is dead" look the same. So every sensor should send
+`{"sensor_id": "radar1", "heartbeat": true}` on every scan (HTTP or MQTT), even when it sees nothing. A sensor without a
+heartbeat also works, but may appear `LOST` in a quiet period, and a scan in which the radar said nothing at all does not count
+as "the radar did not see the target". The demo and the emulator send heartbeats themselves (emulator: `--no-heartbeat`
+turns them off).

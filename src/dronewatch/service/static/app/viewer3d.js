@@ -3,7 +3,7 @@
 // форму сервер бере з каталогу за ідентифікованою моделлю. Three.js віддаємо самі й вантажимо ліниво, щоб його
 // відсутність не ламала решту дашборда.
 let three = null, viewer = null;
-import("/static/vendor/three.module.min.js").then(m => { three = m; }).catch(err => console.warn("3D-моделі вимкнено:", err));
+import("/static/vendor/three.module.min.js").then(m => { three = m; }).catch(err => console.warn("3D models disabled:", err));
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const VIEW_H = 130;
 
@@ -86,7 +86,7 @@ export function ensureViewer(host) {
       });
       const end = () => { viewer.drag = null; };
       cv.addEventListener("pointerup", end); cv.addEventListener("pointercancel", end);
-    } catch (err) { console.warn("3D-в'ювер вимкнено:", err); return null; }
+    } catch (err) { console.warn("3D viewer disabled:", err); return null; }
   }
   if (viewer.renderer.domElement.parentNode !== host) host.prepend(viewer.renderer.domElement);
   const w = host.clientWidth || 264;
