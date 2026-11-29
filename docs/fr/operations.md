@@ -268,6 +268,11 @@ arrivé ? »), et un agent sur Mistral AI choisit les données réelles à consu
 recherche sémantique d'alertes passées similaires dans Qdrant (plongements `mistral-embed`), et non une recherche par mots-clés :
 chaque nouvelle alerte est indexée dès son apparition.
 
+**Ce que reçoit le modèle.** Les décomptes par zone sont calculés par le serveur et fournis tout faits au modèle, avec les noms
+des drones et des zones dans la langue de la réponse ; il lui est demandé de ne pas compter les listes lui-même. Cela réduit les
+erreurs sans les exclure : le panneau indique que les réponses sont à vérifier sur la carte. L'historique de la conversation reste
+dans l'onglet du navigateur (il survit à un changement de langue et à un rechargement) et il est effacé à la déconnexion.
+
 **Une couche entièrement facultative.** `ai.enabled: true` sans `MISTRAL_API_KEY` n'empêche pas le service de démarrer et de
 pister : l'assistant est simplement désactivé et `/api/ai/ask` répond 503 avec une explication. De même, l'indisponibilité de
 Qdrant ou de Mistral en cours d'exécution (réseau, clé épuisée) ne compte jamais comme une erreur de balayage et n'affecte ni

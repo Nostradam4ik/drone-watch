@@ -136,3 +136,9 @@ def test_login_page_can_load_the_dictionary_without_signing_in():
     client = TestClient(app)
     for name in ("i18n.js", "lang_en.js", "lang_fr.js", "lang_uk.js"):
         assert client.get(f"/static/app/{name}").status_code == 200
+
+
+def test_the_assistant_is_told_to_use_the_counts_it_is_given():
+    llm = _Llm()
+    agent.ask("?", llm=llm, rt=None, index=None, max_iterations=1, lang="fr")
+    assert "summary" in llm.messages[0]["content"] and "не перераховуй" in llm.messages[0]["content"]

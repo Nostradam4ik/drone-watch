@@ -145,7 +145,7 @@ export const UK = {
   "alert.gone": "ціль вже не відстежується",
   "toast.critical": "ЗАГРОЗА: ціль #{id} — {zone}",
   "toast.warning": "Увага: ціль #{id} — {zone}",
-  "toast.lost": "Ціль #{id} зникла: {why}",
+  "toast.lost": "Ціль #{id}: {why}",
   "lost.row_tip": "Показати зону пошуку на карті",
   "lost.target": "ціль",
   "lost.ago": "{n} с тому",
@@ -279,7 +279,9 @@ export const UK = {
   "login.locked": "Забагато невдалих спроб. Спробуйте за {n} с",
   "login.few": "кілька",
   "login.server_error": "Помилка сервера ({status})",
-  "login.unreachable": "Немає звʼязку із сервісом"
+  "login.unreachable": "Немає звʼязку із сервісом",
+  "ai.caveat": "AI може помилятися: звіряйте з картою й списком тривог.",
+  "catalog.need_admin": "Розставляти датчики в демо може лише роль admin: увійдіть таким користувачем. Демо без користувачів лише для перегляду."
  },
  "server": {}
 };

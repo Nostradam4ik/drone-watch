@@ -287,3 +287,4 @@ body.panel #tabs { display: none; }
 .lost-row { padding: 6px 13px; border-bottom: 1px solid var(--line); cursor: pointer; display: grid; gap: 2px; }
 .lost-row:hover { background: #ffffff0a; }
 .lost-row .why { color: var(--muted); font-size: 11.5px; }
+#ai-caveat { flex: none; padding: 4px 12px; color: var(--muted); font: 10.5px var(--face-data); }

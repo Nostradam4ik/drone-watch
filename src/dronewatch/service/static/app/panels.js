@@ -181,7 +181,7 @@ export function renderCatalog() {
     `<div class="sp">${esc(sensorSpec(type))}</div>${realInfoHtml(type)}</details>`;
   const types = S.cfg.sensor_types || [], generic = types.filter(x => !x.real), real = types.filter(x => x.real);
   document.getElementById("catalog-body").innerHTML =
-    (S.cfg.editable ? "" : `<div class="sp">${esc(t("catalog.locked"))}</div>`) +
+    (S.cfg.editable ? "" : `<div class="sp">${esc(S.cfg.demo ? t("catalog.need_admin") : t("catalog.locked"))}</div>`) +   // у демо причина інша: бракує ролі
     `<div class="grp">${esc(t("catalog.generic"))}</div>` + generic.map(item).join("") +
     (real.length ? `<div class="grp">${esc(t("catalog.real"))}</div>` + real.map(item).join("") : "");
 }

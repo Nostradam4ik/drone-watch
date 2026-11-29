@@ -43,6 +43,8 @@
 </form>
 <script type="module">
 import { t } from "/static/app/i18n.js";
+// сюди потрапляють після виходу й коли сесія скінчилась: історію AI-чату попередньої сесії не лишаємо
+try { sessionStorage.removeItem("dw-ai-chat"); } catch { /* нема сховища */ }
 const form = document.getElementById("form"), err = document.getElementById("err"), submit = document.getElementById("submit");
 
 const MESSAGES = { 401: t("login.bad"), 415: t("login.bad_request"), 403: t("login.refused") };

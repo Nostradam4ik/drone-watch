@@ -145,7 +145,7 @@ export const FR = {
   "alert.gone": "la cible n'est plus suivie",
   "toast.critical": "MENACE : cible #{id} — {zone}",
   "toast.warning": "Attention : cible #{id} — {zone}",
-  "toast.lost": "Cible #{id} perdue : {why}",
+  "toast.lost": "Cible #{id} : {why}",
   "lost.row_tip": "Montrer la zone de recherche sur la carte",
   "lost.target": "cible",
   "lost.ago": "il y a {n} s",
@@ -279,7 +279,9 @@ export const FR = {
   "login.locked": "Trop de tentatives échouées. Réessayez dans {n} s",
   "login.few": "quelques",
   "login.server_error": "Erreur du serveur ({status})",
-  "login.unreachable": "Service injoignable"
+  "login.unreachable": "Service injoignable",
+  "ai.caveat": "L'IA peut se tromper : vérifiez avec la carte et la liste des alertes.",
+  "catalog.need_admin": "Dans la démo, seul le rôle admin peut placer des capteurs : connectez-vous avec un tel utilisateur. Une démo sans utilisateurs est en lecture seule."
  },
  "server": {
   "еталонний політ + компенсація затримок": "vol de référence + compensation des retards",

@@ -145,7 +145,7 @@ export const EN = {
   "alert.gone": "the target is no longer tracked",
   "toast.critical": "THREAT: target #{id} — {zone}",
   "toast.warning": "Warning: target #{id} — {zone}",
-  "toast.lost": "Target #{id} lost: {why}",
+  "toast.lost": "Target #{id}: {why}",
   "lost.row_tip": "Show the search area on the map",
   "lost.target": "target",
   "lost.ago": "{n} s ago",
@@ -279,7 +279,9 @@ export const EN = {
   "login.locked": "Too many failed attempts. Try again in {n} s",
   "login.few": "a few",
   "login.server_error": "Server error ({status})",
-  "login.unreachable": "Cannot reach the service"
+  "login.unreachable": "Cannot reach the service",
+  "ai.caveat": "AI can make mistakes: check against the map and the alert list.",
+  "catalog.need_admin": "In the demo only the admin role can place sensors: sign in as such a user. A demo without users is view only."
  },
  "server": {
   "еталонний політ + компенсація затримок": "reference flight + latency compensation",

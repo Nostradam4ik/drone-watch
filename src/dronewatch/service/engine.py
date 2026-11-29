@@ -687,6 +687,11 @@ class Engine:
         return {"model": model, "model_name": info["name"], "side": info["side"], "country": info["country"],
                 "drone_kind": info["kind"], "shape": info["shape"], "identified_by": "rf", "identity_conflict": False}
 
+    def zone_name_at(self, x: float, y: float) -> str | None:
+        """Назва зони найвищого рівня в точці (для AI-асистента)."""
+        zone = self._highest_zone(np.array([x, y]))
+        return None if zone is None else zone.name
+
     def _highest_zone(self, pos: Floats) -> Zone | None:
         """Зона найвищого рівня, що містить точку (за рівних перемагає перша в списку); None, якщо точка поза зонами."""
         best: Zone | None = None
