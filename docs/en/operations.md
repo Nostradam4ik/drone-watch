@@ -4,6 +4,7 @@
 
 - [Audit log](#audit-log)
 - [High availability](#high-availability)
+- [PostgreSQL backups](#postgresql-backups)
 - [Evaluating tracking quality](#evaluating-tracking-quality)
 - [Event floods and thread safety](#event-floods-and-thread-safety)
 - [AI operator assistant](#ai-operator-assistant)
@@ -136,6 +137,66 @@ emulator processes would produce different noise under one `sensor_id` and canno
 
 Full deployment steps: [HA cluster guide](../../deploy/ha-cluster/README.md) (in Ukrainian). It has been rehearsed on one
 machine, not on real servers.
+
+## PostgreSQL backups
+
+For the two-node deployment. Replication is not a backup: a deleted or corrupted record is repeated on the replica.
+`dronewatch-backup` runs on a **separate machine outside the cluster** (not a data node, and not the witness, which holds no
+data by design), once a day by default.
+
+A backup counts only if all of this succeeds:
+
+1. `pg_dump` from the current primary;
+2. a **trial restore** into a throwaway PostgreSQL inside the backup container;
+3. the audit log hash chain is intact;
+4. the new copy **continues** the previous good one: old audit records are not rewritten or missing, and the incident and
+   review tables have not shrunk;
+5. encryption with [age](https://github.com/FiloSottile/age).
+
+If check 3 or 4 fails, the state is kept as a `*-suspect.dump.age` file, the run fails and older good copies are not deleted.
+Later runs are still compared with the last good copy, so the alarm does not clear itself. **Treat it as possible tampering**
+until shown otherwise. Only when the cause is known and legitimate (for example, the database was restored from an older copy),
+accept it once with `--accept-history-change`. A broken hash chain cannot be accepted this way.
+
+**Security**
+- The backup machine holds only the **public** key, so it cannot read its own copies. Keep the private key offline, in two
+  places: **without it the copies cannot be restored.**
+- The plain dump and the restored data live in memory only (tmpfs). The container is read-only, drops all capabilities and
+  opens no ports.
+- The role `dw_backup` has read access only.
+- A dump is treated as **untrusted**: after a break-in it may contain someone else's code. The trial restore and its checks log
+  in as a throwaway role with no privileges. For the same reason, a real restore loads the dump while logged in as the schema
+  owner, never as the PostgreSQL superuser (`pg_restore --role` is not enough).
+
+**Setting it up**
+
+1. On a trusted machine, not the backup machine: `age-keygen -o dw-backup.key`; the public key (`age1...`) goes to the backup
+   machine.
+2. Set `DW_BACKUP_PASSWORD` on the data nodes **before the cluster is first started**, so that the role is created. An existing
+   cluster needs the role and its access rule added by hand.
+3. Connect the backup machine to the private network and give it the cluster CA certificate (never the CA key). In
+   `deploy/ha-cluster/backup/.env` set `A_IP`, `B_IP`, `DW_BACKUP_PASSWORD` and `BACKUP_RECIPIENT`.
+4. From `deploy/ha-cluster/backup`: `docker compose -f docker-compose.backup.yml --env-file .env up -d --build`.
+
+**Monitoring.** The container becomes **unhealthy** when there is no fresh good copy (stale, suspect or damaged). The same check by
+hand: `dronewatch-backup check --out /backups`. No notifications are sent: connect your own monitoring to the container health.
+
+**Restoring.** Follow the step-by-step procedure in the [HA cluster guide](../../deploy/ha-cluster/README.md) (in Ukrainian; the
+commands are language-independent). The old database is renamed, not deleted. After a break-in, use a copy made **before** it.
+Every few months, restore a recent copy on a test system with your offline key: the daily trial restore proves the dump is sound,
+not that your private key is still there.
+
+**Rehearsal** on one machine: `sh deploy/ha-cluster/sim/sim.sh up`, then `sh scripts/ha_backup_drill.sh` (backup, rights of the
+backup role, restore of the cluster from that copy, next backup). It does not run in CI. **None of this has been tried on real
+servers.**
+
+**Limits**
+- These are scheduled snapshots, with no continuous WAL archive: after a failure, everything written since the last copy is lost
+  (up to a day by default; `BACKUP_INTERVAL_S` shortens it).
+- Copies stay on the backup machine. Arrange a second, off-site copy yourself; the files are already encrypted.
+- A change to the contents of incident rows that leaves their number unchanged is not detected by comparing copies.
+- Suspect copies are not removed automatically: watch the disk space if an alarm lasts.
+- The contents of a dump are not filtered against an allow list.
 
 ## Evaluating tracking quality
 

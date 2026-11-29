@@ -28,6 +28,8 @@ operator confirms or dismisses.
 
 **Operations**
 - Operator review of every alert, incident replay (a minute before and after), sensor health.
+- Encrypted [PostgreSQL backups](docs/en/operations.md#postgresql-backups): each one is test-restored and checked against the
+  previous audit log.
 - Hot standby on one node, or two data nodes plus a witness with PostgreSQL (Patroni) and Redis Sentinel.
 - An optional assistant that answers questions about live data and past incidents (RAG on Qdrant, tool calling on Mistral).
 
@@ -68,7 +70,7 @@ Buildings, terrain and trees are separate files: see [map and coverage](docs/en/
 | [Map and coverage](docs/en/map-and-coverage.md) | offline map, sensor layout editor, coverage, visibility floor, trees, buildings, terrain, real radar models |
 | [Configuration and API](docs/en/api.md) | YAML configuration, HTTP and WebSocket API, event format, incident replay, sensor health |
 | [Security](docs/en/security.md) | sensor keys, MQTT ACLs, TLS, HTTPS, dashboard sign-in and roles |
-| [Operations](docs/en/operations.md) | audit log, high availability, evaluating tracking quality, load limits, AI assistant |
+| [Operations](docs/en/operations.md) | audit log, high availability, backups, evaluating tracking quality, load limits, AI assistant |
 | [HA cluster deployment](deploy/ha-cluster/README.md) | two data nodes and a witness (in Ukrainian) |
 
 ## Development
@@ -103,7 +105,7 @@ only `main.js`). Shared state lives in the object `S` in `core.js`. A new file m
   [`dronewatch-eval`](docs/en/operations.md#evaluating-tracking-quality) (OSPA, RMSE, missed and false tracks, ID switches)
   runs the real engine on a recording and is ready for real data, but **no accuracy on real hardware is claimed**.
 - Terrain, building and tree visibility has not been checked against a real site. Tree heights are an assumption.
-- The two-node cluster has been rehearsed on one machine, not on real servers.
+- The two-node cluster and its backups have been rehearsed on one machine, not on real servers.
 - The drone names shown in the demo are simulation profiles.
 - Passwords and keys in `docker-compose.yml` and `deploy/` are **public demo secrets**. Replace them for anything beyond a
   local demo.
