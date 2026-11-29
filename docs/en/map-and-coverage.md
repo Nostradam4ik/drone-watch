@@ -2,8 +2,6 @@
 
 [← Back to the README](../../README.md) · [Français](../fr/map-and-coverage.md)
 
-The dashboard interface is in Ukrainian. Where a button is mentioned, its on-screen label is given in quotes.
-
 ## Offline map
 
 The dashboard shows a real 3D map around the site (MapLibre). The `origin: {lat, lon}` setting says where on Earth the point
@@ -28,8 +26,8 @@ Data: © OpenStreetMap contributors (ODbL), Protomaps build. Fonts: Noto Sans, S
 
 ## Sensor layout editor (demo only)
 
-In `mode: demo`, the "✎ Розставити" (place sensors) button next to the sensors heading opens the editor: choose a type and
-click on the map to add a sensor; drag it to move it; `×` in the list removes it; "Скинути" (reset) restores the built-in set.
+In `mode: demo`, the "✎ Place sensors" button next to the sensors heading opens the editor: choose a type and
+click on the map to add a sensor; drag it to move it; `×` in the list removes it; "Reset to default" restores the built-in set.
 
 Zones are derived from the radars (demo mode does not read zones from the configuration): around each radar there is a buffer
 zone (40 % of its range, "warning") and a critical zone (1/6 of its range, "threat"); for a 1500 m radar these are 600 and

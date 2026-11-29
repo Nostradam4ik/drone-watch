@@ -1,13 +1,14 @@
 // ---------- розстановка датчиків (лише демо: у бойовому режимі датчики з ключами задає конфіг) ----------
 // Датчик ставиться кліком по карті, перетягується мишею, прибирається кнопкою ×. Кожна зміна це повна нова розстановка
 // на сервері (PUT /api/layout): він перевіряє її й перезапускає симуляцію, тож карта завжди показує те, що рахує рушій.
+import { serverText, serverZoneName, t } from "./i18n.js";
 import { S, api, esc, trails } from "./core.js";
 import { M_PER_DEG, fc, feat, pushData, pushSensors, pushZones, toLL } from "./map.js";
 import { openSensors, renderSensors } from "./panels.js";
 import { stopViewer } from "./viewer3d.js";
 
 let layoutChain = Promise.resolve();
-export const typeInfo = id => ((S.cfg && S.cfg.sensor_types) || []).find(t => t.id === id);
+export const typeInfo = id => ((S.cfg && S.cfg.sensor_types) || []).find(trk => trk.id === id);
 const round1 = v => Math.round(v * 10) / 10;
 
 function fromLL(lng, lat) {   // обернене до toLL: градуси -> метри (схід, північ)
@@ -22,28 +23,30 @@ function notice(text) {
   setTimeout(() => el.remove(), 6000);
 }
 
-export function sensorSpec(t) {
-  const sg = t.sigma, acc = t.label === "radar" ? `дальність ±${sg[0]} м, азимут ±${sg[1]}°, висота ±${sg[2]}°` : `пеленг ±${sg[0]}°`;
-  const view = t.fov_deg < 360 ? `дивиться в сектор ${t.fov_deg}° (білою ручкою його повертають)` : "круговий огляд";
-  return `${t.name}: радіус дії ${t.max_range} м, ${view}, виявлення ${Math.round(t.pd * 100)} %, похибка: ${acc}. ${t.label === "radar" ? "Дає позицію й висоту." : "Дає лише напрямок: потрібні два датчики."}`;
+export function sensorSpec(type) {
+  const sg = type.sigma, radar = type.label === "radar";
+  const acc = radar ? t("spec.accuracy_radar", { r: sg[0], a: sg[1], e: sg[2] }) : t("spec.accuracy_bearing", { a: sg[0] });
+  const view = type.fov_deg < 360 ? t("spec.sector_handle", { fov: type.fov_deg }) : t("spec.all_round");
+  return t("spec.palette", { name: serverText(type.name), range: type.max_range, view, pd: Math.round(type.pd * 100), acc,
+    gives: radar ? t("spec.gives_radar") : t("spec.gives_bearing") });
 }
 
 // ---------- підсвітка покриття (рахує сервер: POST /api/coverage) ----------
 // Клас клітинки буферної зони: що система зможе зробити з ціллю саме тут
 const COVERAGE = [
-  { name: "blind",  color: "#ff3b63", label: "сліпа зона: ніхто не бачить" },
-  { name: "weak",   color: "#ffb020", label: "слабке: лише напрямок, без висоти" },
-  { name: "good",   color: "#9be564", label: "добре: радар (позиція й висота)" },
-  { name: "strong", color: "#33e6c2", label: "повне: радар + запас + RF-ідентифікація" },
+  { name: "blind",  color: "#ff3b63", label: t("coverage.blind") },
+  { name: "weak",   color: "#ffb020", label: t("coverage.weak") },
+  { name: "good",   color: "#9be564", label: t("coverage.good") },
+  { name: "strong", color: "#33e6c2", label: t("coverage.strong") },
 ];
 // Карта «з якої висоти видно»: групи порогів, межі ті самі, що FLOOR_BINS_M на сервері; остання група: не видно зовсім
 const FLOOR = [
-  { max: 10,       color: "#33e6c2", label: "бачимо вже з висоти до 10 м" },
-  { max: 30,       color: "#9be564", label: "з 11-30 м" },
-  { max: 60,       color: "#ffd84d", label: "з 31-60 м: низький дрон пройде" },
-  { max: 120,      color: "#ff9330", label: "з 61-120 м" },
-  { max: Infinity, color: "#d9542b", label: "лише вище 120 м" },
-  { max: null,     color: "#ff3b63", label: "не видно (радар і RF, до 500 м)" },
+  { max: 10,       color: "#33e6c2", label: t("floor.10") },
+  { max: 30,       color: "#9be564", label: t("floor.30") },
+  { max: 60,       color: "#ffd84d", label: t("floor.60") },
+  { max: 120,      color: "#ff9330", label: t("floor.120") },
+  { max: Infinity, color: "#d9542b", label: t("floor.high") },
+  { max: null,     color: "#ff3b63", label: t("floor.never") },
 ];
 const floorColor = m => (m === null ? FLOOR[FLOOR.length - 1] : FLOOR.find(f => m <= f.max)).color;
 const floorOn = () => document.getElementById("cov-floor").checked;
@@ -81,7 +84,7 @@ async function runCoverage() {
       : await fetch(url, { credentials: "same-origin" });
     if (r.status === 401) { location.replace("/login"); return; }
     if (my !== covSeq) return;   // застаріла відповідь: з'явилась новіша розстановка
-    if (!r.ok) { clearCoverage(); covSig = sig; document.getElementById("cov-stats").textContent = "покриття не порахувати: потрібен радар або два пеленгові датчики"; return; }
+    if (!r.ok) { clearCoverage(); covSig = sig; document.getElementById("cov-stats").textContent = t("cov.unavailable"); return; }
     if (drawCoverage(await r.json(), withTrees)) covSig = sig;
   } catch (err) { /* сервіс тимчасово недоступний: підсвітка просто лишається попередньою */ }
   finally { if (my === covSeq) covPending = ""; }
@@ -93,49 +96,47 @@ function drawCoverage(c, askedTrees) {
   S.map.getSource("coverage").setData(fc(c.cells.map(([ix, iy, k], i) => feat({ type: "Polygon", coordinates: [[
     toLL(ix * s, iy * s), toLL((ix + 1) * s, iy * s), toLL((ix + 1) * s, (iy + 1) * s), toLL(ix * s, (iy + 1) * s), toLL(ix * s, iy * s)]] },
     { color: c.floor ? floorColor(c.floor[i]) : COVERAGE[k].color }))));
-  const counted = [c.terrain && "рельєфу", c.buildings && "будинків"].filter(Boolean).join(" і ");
+  const counted = [c.terrain && t("cov.terrain_word"), c.buildings && t("cov.buildings_word")].filter(Boolean).join(t("cov.and"));
   const grounded = c.terrain || c.buildings;   // справжні дані; самі лише дерева їх не замінюють
   // Дерева: або чесно «гірший випадок з припущеною висотою», або чесно «не враховано», хоч галочка стоїть
-  const treeNote = !askedTrees ? "" : `<div class="sub" style="color:var(--warn)">${c.trees
-    ? "Гірший випадок із деревами: дерева й ліс суцільні, висота " + esc(String(c.tree_height_m)) + " м: це припущення, карта висоти не знає. Чагарник і дерева ближче 10 м до датчика не враховані."
-    : "Дерева НЕ враховано: файлу дерев немає або він не читається (dronewatch-trees)."}</div>`;
-  const missed = c.trees ? "Дроти й мости не враховані." : "Дерева, дроти й мости не враховані.";
+  const treeNote = !askedTrees ? "" : `<div class="sub" style="color:var(--warn)">${esc(c.trees ? t("cov.trees_worst", { h: c.tree_height_m }) : t("cov.trees_missing"))}</div>`;
+  const missed = c.trees ? t("cov.missed_wires") : t("cov.missed_all");
   if (c.floor) {
     document.getElementById("cov-stats").innerHTML = FLOOR.map((f, i) =>
       `<div><i style="background:${f.color}"></i>${esc(f.label)}<b>${c.floor_stats[i]} %</b></div>`).join("") +
-      `<div class="sub">${grounded ? "Висота над землею, з урахуванням " + counted + ". " + missed : "Рельєф і будинки не враховано (немає файлів dronewatch-dem, dronewatch-buildings): пороги недостовірні."}</div>` + treeNote +
-      `<div class="sub">Акустика не врахована. Вертикальний кут огляду радара не моделюється. RF дає лише напрямок.</div>`;
+      `<div class="sub">${esc(grounded ? t("cov.floor_grounded", { what: counted, missed }) : t("cov.floor_flat"))}</div>` + treeNote +
+      `<div class="sub">${esc(t("cov.floor_limits"))}</div>`;
     return true;
   }
   document.getElementById("cov-stats").innerHTML = COVERAGE.slice().reverse().map(k =>
     `<div><i style="background:${k.color}"></i>${esc(k.label)}<b>${c.stats[k.name]} %</b></div>`).join("") +
-    `<div class="sub">RF може визначити модель дрона на <b style="margin-left:6px">${c.stats.ident} %</b> зони</div>` +
-    `<div class="sub">${grounded ? "Радар і RF рахуються з урахуванням: " + counted + " (висота цілі " + esc(String(c.target_alt_m)) + " м)" : "Рельєф і будинки не враховано: немає файлів (dronewatch-dem, dronewatch-buildings)"}</div>` + treeNote;
+    `<div class="sub"><span>${t("cov.ident", { pct: Number(c.stats.ident) })}</span></div>` +   // розмітка лише зі словника, число з сервера
+    `<div class="sub">${esc(grounded ? t("cov.grounded", { what: counted, alt: c.target_alt_m }) : t("cov.flat"))}</div>` + treeNote;
   return true;
 }
 
-const PARAM_UA = { max_range: "дальність", fov: "сектор огляду", sigma: "точність", sigma_range: "точність по дальності", pd: "ймовірність виявлення", clutter: "хибні спрацювання" };
+const param = key => ({ max_range: t("param.max_range"), fov: t("param.fov"), sigma: t("param.sigma"), sigma_range: t("param.sigma_range"),
+  pd: t("param.pd"), clutter: t("param.clutter") })[key] || key;
 
 // Реальна модель: що підтвердив виробник, що ми лише припустили, і де це написано
-export function realInfoHtml(t) {
-  const r = t.real; if (!r) return "";
+export function realInfoHtml(type) {
+  const r = type.real; if (!r) return "";
   const safe = u => /^https:\/\//.test(u);
-  const links = r.sources.filter(safe).map((u, i) => `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">джерело ${i + 1}</a>`).join(", ");
-  return `<div class="real-info"><b>${esc(r.vendor)} · ${esc(r.model)}</b><br>` +
-    `Підтверджено виробником: ${esc(Object.values(r.known).join("; "))}.<br>` +
-    `<span class="assumed">Припущено (виробник не вказав): ${esc(r.assumed.map(k => PARAM_UA[k] || k).join(", "))}.</span><br>` +
-    `${esc(r.note)}<br>Ще в даташиті (не вся модель це враховує): ${esc(r.extra.join("; "))}.<br>${links}` +
-    (r.files && r.files.length ? ` · файл у проєкті: ${esc(r.files.join(", "))}` : "") + `</div>`;
+  const links = r.sources.filter(safe).map((u, i) => `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(t("real.source", { n: i + 1 }))}</a>`).join(", ");
+  return `<div class="real-info"><b>${esc(r.vendor)} · ${esc(serverText(r.model))}</b><br>` +
+    `${esc(t("real.known", { list: Object.values(r.known).map(serverText).join("; ") }))}<br>` +
+    `<span class="assumed">${esc(t("real.assumed", { list: r.assumed.map(param).join(", ") }))}</span><br>` +
+    `${esc(serverText(r.note))}<br>${esc(t("real.extra", { list: r.extra.map(serverText).join("; ") }))}<br>${links}` +
+    (r.files && r.files.length ? esc(t("real.files", { list: r.files.join(", ") })) : "") + `</div>`;
 }
 
 function renderPalette() {
-  const btn = t => `<button type="button" data-tool="${esc(t.id)}" class="${S.tool === t.id ? "on" : ""}${t.real ? " real" : ""}" title="${esc(sensorSpec(t))}">${esc(t.name)}</button>`;
-  const generic = S.cfg.sensor_types.filter(t => !t.real), real = S.cfg.sensor_types.filter(t => t.real);
-  document.getElementById("palette").innerHTML = `<button type="button" data-tool="" class="${S.tool ? "" : "on"}">↖ курсор</button>` + generic.map(btn).join("") +
-    (real.length ? `<div class="grp">Реальні моделі (дані виробника)</div>` + real.map(btn).join("") : "");
+  const btn = type => `<button type="button" data-tool="${esc(type.id)}" class="${S.tool === type.id ? "on" : ""}${type.real ? " real" : ""}" title="${esc(sensorSpec(type))}">${esc(serverText(type.name))}</button>`;
+  const generic = S.cfg.sensor_types.filter(x => !x.real), real = S.cfg.sensor_types.filter(x => x.real);
+  document.getElementById("palette").innerHTML = `<button type="button" data-tool="" class="${S.tool ? "" : "on"}">${esc(t("editor.cursor"))}</button>` + generic.map(btn).join("") +
+    (real.length ? `<div class="grp">${esc(t("catalog.real"))}</div>` + real.map(btn).join("") : "");
   const info = S.tool && typeInfo(S.tool);
-  document.getElementById("palette-hint").innerHTML = info ? esc(sensorSpec(info) + " Клікніть по карті, щоб поставити; Esc: курсор.") + realInfoHtml(info)
-    : "Курсор: тягніть датчики, × у списку прибирає. Оберіть тип, щоб поставити новий кліком по карті. Буферна й критична зони йдуть за радарами.";
+  document.getElementById("palette-hint").innerHTML = info ? esc(sensorSpec(info) + t("editor.place_hint")) + realInfoHtml(info) : esc(t("editor.hint"));
   if (S.map) S.map.getCanvas().style.cursor = S.editing && S.tool ? "crosshair" : "";
 }
 
@@ -143,7 +144,7 @@ function setEditing(on) {
   S.editing = on; S.tool = null; S.drag = null;
   document.getElementById("editor").hidden = !on;
   const btn = document.getElementById("edit-sensors");
-  btn.classList.toggle("on", on); btn.textContent = on ? "✓ Готово" : "✎ Розставити";
+  btn.classList.toggle("on", on); btn.textContent = on ? t("editor.done") : t("editor.place");
   if (on) renderPalette(); else if (S.map) S.map.getCanvas().style.cursor = "";
   renderSensors(S.state ? S.state.sensors || [] : []);
   clearCoverage(); scheduleCoverage();   // редактор і перегляд беруть покриття з різних джерел
@@ -157,8 +158,8 @@ function previewZones() {
   const radars = S.cfg.sensors.filter(s => s.label === "radar"), r = S.cfg.zone_rule;
   if (!radars.length || !r) return;
   S.cfg.zones = radars.flatMap(s => [
-    { name: "Буферна зона " + s.id, level: "WARNING", radius: round1(s.max_range * r.buffer), center: s.pos.slice() },
-    { name: "Критична зона " + s.id, level: "CRITICAL", radius: round1(s.max_range * r.critical), center: s.pos.slice() }]);
+    { name: serverZoneName("WARNING", s.id), level: "WARNING", radius: round1(s.max_range * r.buffer), center: s.pos.slice() },
+    { name: serverZoneName("CRITICAL", s.id), level: "CRITICAL", radius: round1(s.max_range * r.critical), center: s.pos.slice() }]);
   pushZones();
 }
 
@@ -198,20 +199,21 @@ function commitLayout() {
       if (r.status === 401) { location.replace("/login"); return; }
       if (!r.ok) {
         const d = await r.json().catch(() => ({}));
-        notice(typeof d.detail === "string" ? d.detail : "Розстановку відхилено: " + ((d.detail && d.detail[0] && d.detail[0].msg) || "помилка " + r.status).replace(/^Value error, /, ""));
+        const reason = ((d.detail && d.detail[0] && d.detail[0].msg) || t("editor.error_code", { status: r.status })).replace(/^Value error, /, "");
+        notice(typeof d.detail === "string" ? serverText(d.detail) : t("editor.rejected", { reason: serverText(reason) }));
         await reloadConfig();   // повертаємо те, що справді діє на сервері
         return;
       }
       applyConfig(await r.json());
-    } catch (err) { notice("Не вдалося зберегти розстановку: сервіс недоступний"); }
+    } catch (err) { notice(t("editor.save_unreachable")); }
   });
 }
 
 export function addSensor(lngLat) {
   const info = typeInfo(S.tool); if (!info) return;
   const [x, y] = fromLL(lngLat.lng, lngLat.lat).map(round1);
-  if (S.cfg.sensors.length >= S.cfg.max_sensors) return notice("Забагато датчиків: не більше " + S.cfg.max_sensors);
-  if (Math.abs(x) > S.cfg.layout_limit_m || Math.abs(y) > S.cfg.layout_limit_m) return notice("Занадто далеко від центру: ліміт " + S.cfg.layout_limit_m + " м");
+  if (S.cfg.sensors.length >= S.cfg.max_sensors) return notice(t("editor.too_many", { n: S.cfg.max_sensors }));
+  if (Math.abs(x) > S.cfg.layout_limit_m || Math.abs(y) > S.cfg.layout_limit_m) return notice(t("editor.too_far", { n: S.cfg.layout_limit_m }));
   const prefix = info.label === "radar" ? "R" : info.label === "rf" ? "RF" : "AC";
   let n = 1; while (S.cfg.sensors.some(s => s.id === prefix + n)) n++;
   // секторний датчик одразу дивиться на центр охоронюваної ділянки (середина зон; без зон: на початок координат)
@@ -323,8 +325,8 @@ document.getElementById("layout-reset").addEventListener("click", () => {
     try {
       const r = await fetch("/api/layout", { method: "DELETE", credentials: "same-origin" });
       if (r.status === 401) { location.replace("/login"); return; }
-      if (r.ok) applyConfig(await r.json()); else notice("Не вдалося скинути розстановку");
-    } catch (err) { notice("Не вдалося скинути розстановку: сервіс недоступний"); }
+      if (r.ok) applyConfig(await r.json()); else notice(t("editor.reset_failed"));
+    } catch (err) { notice(t("editor.reset_unreachable")); }
   });
 });
 addEventListener("keydown", e => { if (e.key === "Escape" && S.editing && S.tool) { S.tool = null; renderPalette(); } });

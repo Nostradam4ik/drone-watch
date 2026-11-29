@@ -27,6 +27,14 @@ La configuration est validée au démarrage : un type de capteur inconnu, des id
 zones manquantes ou l'absence de radar (sans deux capteurs de relèvement) produisent une erreur claire plutôt qu'une panne
 silencieuse.
 
+## Langues de l'interface
+
+Le tableau de bord et la page de connexion existent en anglais, français et ukrainien. La première visite suit la langue du
+navigateur (anglais si ce n'est aucune des trois) ; le choix du sélecteur de l'en-tête est mémorisé dans le navigateur, et les
+fenêtres de panneaux détachées le suivent. La traduction se fait dans le navigateur : l'API et la base gardent les textes
+d'origine (par exemple les noms de zones dans le journal des incidents), un même serveur sert donc des utilisateurs de langues
+différentes. `POST /api/ai/ask` accepte `lang` (`en`, `fr`, `uk` ; `uk` par défaut) et l'assistant répond dans cette langue.
+
 ## API HTTP et WebSocket
 
 | Méthode | Chemin | Rôle |
@@ -57,8 +65,8 @@ sont rejetés.
 
 ## Rejeu des incidents
 
-Le bouton « ▶ Відтворити » (rejouer) d'une carte d'alerte montre, sur la même carte, ce que faisaient toutes les cibles durant
-la minute précédant l'alerte et la minute suivante : curseur de temps, pause, ×1/×4, Échap ou « Закрити » (fermer) pour revenir
+Le bouton « ▶ Rejouer » d'une carte d'alerte montre, sur la même carte, ce que faisaient toutes les cibles durant
+la minute précédant l'alerte et la minute suivante : curseur de temps, pause, ×1/×4, Échap ou « ✕ Fermer » pour revenir
 au direct. Les alertes en direct, les notifications et le son restent actifs pendant le rejeu. Le rejeu est en lecture seule
 (rôle viewer) et n'est pas inscrit au journal d'audit.
 

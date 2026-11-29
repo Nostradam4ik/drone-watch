@@ -26,6 +26,14 @@ simulator provides the sensors), while zones and alert settings are read from th
 The configuration is validated at start-up: an unknown sensor type, duplicate ids, a negative range, missing zones, or no radar
 (when there are not two bearing sensors either) produce a clear error instead of a silent failure.
 
+## Interface languages
+
+The dashboard and the sign-in page are available in English, French and Ukrainian. The first visit follows the browser
+language (English if it is none of the three); the switcher in the header is remembered in the browser, and detached panel
+windows follow it. Translation happens in the browser: the API and the database keep the original texts (for example, zone
+names in the incident log), so one server serves users in different languages. `POST /api/ai/ask` accepts
+`lang` (`en`, `fr`, `uk`; default `uk`) and the assistant answers in that language.
+
 ## HTTP and WebSocket API
 
 | Method | Path | Purpose |
@@ -55,8 +63,8 @@ For bearing sensors (RF, acoustic), `sensor_id`, `ts` and `azimuth_deg` are enou
 
 ## Incident replay
 
-The "▶ Відтворити" (replay) button on an alert card shows, on the same map, what every target did during the minute before the
-alert and the minute after it: a time slider, pause, ×1/×4, and Esc or "Закрити" (close) to return to the live view. Live
+The "▶ Replay" button on an alert card shows, on the same map, what every target did during the minute before the
+alert and the minute after it: a time slider, pause, ×1/×4, and Esc or "✕ Close" to return to the live view. Live
 alerts, notifications and sound stay active during playback. Replay is read-only (viewer role) and is not written to the audit log.
 
 The engine keeps a ring buffer of frames in memory (one every `step_s`, all confirmed targets: position, velocity, level,

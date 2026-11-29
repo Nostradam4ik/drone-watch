@@ -2,8 +2,6 @@
 
 [← Retour au README](../../README.fr.md) · [English](../en/map-and-coverage.md)
 
-L'interface du tableau de bord est en ukrainien. Quand un bouton est mentionné, son libellé à l'écran figure entre guillemets.
-
 ## Carte hors ligne
 
 Le tableau de bord affiche une vraie carte 3D autour du site (MapLibre). Le réglage `origin: {lat, lon}` indique où se trouve
@@ -32,9 +30,9 @@ Données : © les contributeurs d'OpenStreetMap (ODbL), build Protomaps. Polices
 
 ## Éditeur de disposition des capteurs (démo uniquement)
 
-En `mode: demo`, le bouton « ✎ Розставити » (placer les capteurs), à côté du titre des capteurs, ouvre l'éditeur : choisissez
+En `mode: demo`, le bouton « ✎ Placer », à côté du titre des capteurs, ouvre l'éditeur : choisissez
 un type et cliquez sur la carte pour ajouter un capteur ; faites-le glisser pour le déplacer ; `×` dans la liste le supprime ;
-« Скинути » (réinitialiser) rétablit les capteurs d'origine.
+« Rétablir par défaut » rétablit les capteurs d'origine.
 
 Les zones sont déduites des radars (le mode démo ne lit pas les zones de la configuration) : autour de chaque radar, une zone
 tampon (40 % de sa portée, « attention ») et une zone critique (1/6 de sa portée, « menace ») ; pour un radar de 1500 m, soit
