@@ -51,6 +51,7 @@ services:
       PG_REPLICATION_PASSWORD: ${PG_REPLICATION_PASSWORD:?задайте у .env}
       DW_OWNER_PASSWORD: ${DW_OWNER_PASSWORD:?задайте у .env}
       DW_APP_PASSWORD: ${DW_APP_PASSWORD:?задайте у .env}
+      DW_BACKUP_PASSWORD: ${DW_BACKUP_PASSWORD:-}
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ${CERTS_DIR:-./certs}:/certs:ro

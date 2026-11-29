@@ -54,6 +54,7 @@ bootstrap:
     - hostssl all postgres ${B_IP}/32 scram-sha-256
     - hostssl dronewatch dw_app 0.0.0.0/0 scram-sha-256
     - hostssl dronewatch dw_owner 0.0.0.0/0 scram-sha-256
+    - hostssl dronewatch dw_backup 0.0.0.0/0 scram-sha-256   # лише читання, для копій
   post_bootstrap: /opt/dw/post_bootstrap.sh
 
 postgresql:
