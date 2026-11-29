@@ -150,3 +150,48 @@ def test_gen_certs_covers_every_role_with_ip_sans():
         assert f'"{role}"' in t or f" {role} " in t, role
     assert "clientAuth" in t and "serverAuth" in t and "IP:" in t
     assert "ca.key" in t   # ключ CA лишається (для нових вузлів), але в окремому каталозі, що не комітиться
+
+
+# ---------- резервні копії ----------
+BACKUP = CL / "backup" / "docker-compose.backup.yml"
+
+
+def test_backup_role_is_read_only_and_optional():
+    s = text("patroni/post_bootstrap.sh")
+    assert "CREATE ROLE dw_backup LOGIN" in s and "GRANT pg_read_all_data TO dw_backup" in s
+    # не default_transaction_read_only: DSN з target_session_attrs=read-write відкидає таку сесію й копій не було б зовсім
+    # (знайшла репетиція). Та й захистом це не було: роль сама це вимикає. Захист це права.
+    assert not re.search(r"^\s*ALTER ROLE dw_backup", s, re.M)
+    assert 'if [ -n "${DW_BACKUP_PASSWORD:-}" ]' in s   # без пароля ролі немає зовсім
+    assert not re.search(r"GRANT (?!pg_read_all_data|CONNECT)[^;]* TO dw_backup", s)
+    assert "hostssl dronewatch dw_backup 0.0.0.0/0 scram-sha-256" in text("patroni/patroni.yml.tmpl")
+    env = load(NODE)["services"]["postgres"]["environment"]
+    assert env["DW_BACKUP_PASSWORD"] == "${DW_BACKUP_PASSWORD:-}"
+
+
+def test_backup_machine_holds_no_private_key_no_ports_and_keeps_plaintext_in_memory():
+    spec = load(BACKUP)["services"]
+    assert set(spec) == {"backup"}
+    svc = spec["backup"]
+    assert "ports" not in svc and svc.get("network_mode") != "host"
+    assert any(str(t).startswith("/tmp") for t in svc["tmpfs"])   # дамп і пробне відновлення не торкаються диска
+    assert svc["read_only"] is True and svc["cap_drop"] == ["ALL"]
+    env = svc["environment"]
+    assert env["BACKUP_RECIPIENT"].startswith("${BACKUP_RECIPIENT:?")
+    assert env["DRONEWATCH_PG_PASSWORD"].startswith("${DW_BACKUP_PASSWORD:?")
+    dsn = env["BACKUP_DSN"]
+    assert "dw_backup@" in dsn and "sslmode=verify-full" in dsn and "target_session_attrs=read-write" in dsn
+    assert not any(k in env for k in ("DW_OWNER_PASSWORD", "DW_APP_PASSWORD", "PG_SUPERUSER_PASSWORD"))
+    assert not any(".key" in str(v) for v in svc["volumes"])   # жодних приватних ключів
+    assert "check" in svc["healthcheck"]["test"]
+
+
+def test_restore_never_loads_the_dump_as_superuser():
+    """Дамп зі зламаного кластера містить чужий код. `--role=dw_owner` під postgres не захищає: код робить RESET ROLE.
+    Тому pg_restore і postgres-roles.sql входять під dw_owner, і в інструкції, і в репетиції."""
+    for text_ in (text("README.md"), (ROOT / "scripts" / "ha_backup_drill.sh").read_text(encoding="utf-8")):
+        assert "--role=" not in text_
+        joined = re.sub(r"\\\n\s*", " ", text_)   # склеюємо перенесені рядки команд
+        restores = [line for line in joined.splitlines() if re.search(r"\bpg_restore\b.*--exit-on-error", line)]
+        assert restores and all("pg_restore -U postgres" not in line and "$OWNER_CONN" in line for line in restores)
+        assert "user=dw_owner" in text_ and "sslmode=verify-full" in text_
