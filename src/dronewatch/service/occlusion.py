@@ -13,8 +13,9 @@
 import math
 import threading
 from collections import OrderedDict
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 from numpy.typing import NDArray
@@ -143,6 +144,16 @@ def _inside(ring: F32, px: NDArray[np.floating[Any]], py: NDArray[np.floating[An
     return inside
 
 
+class _Chunk(NamedTuple):
+    """Шматок променів: рядки це цілі, стовпці це кроки вздовж променя."""
+    sl: slice
+    t: NDArray[np.float64]              # частка шляху від датчика (0..1) для кожного кроку
+    ground: NDArray[np.float64]         # висота землі в точці кроку; NaN поза файлом рельєфу
+    roof: NDArray[np.floating[Any]]     # висота будинку над землею (0: нема)
+    base: NDArray[np.floating[Any]]     # нижня межа будинку над землею
+    foreign: NDArray[np.bool_]          # тут чужий будинок (не той, на якому стоїть датчик)
+
+
 class LineOfSight:
     """Чи бачить датчик ціль: промінь не має зайти під землю (рельєф) і в будинок (будинки). Потрібне хоч одне з двох."""
 
@@ -152,13 +163,11 @@ class LineOfSight:
         self.buildings = buildings
         self.terrain = terrain
 
-    def visible(self, sensor: NDArray[np.float64], cx: NDArray[np.float64], cy: NDArray[np.float64],
-                target_alt: float) -> NDArray[np.bool_]:
-        """Для кожної точки (cx, cy) на висоті target_alt над землею: чи бачить її датчик sensor = (x, y, висота над землею)."""
+    def _march(self, sensor: NDArray[np.float64], cx: NDArray[np.float64],
+               cy: NDArray[np.float64]) -> "tuple[float, NDArray[np.float64], Iterator[_Chunk]] | None":
+        """Обхід променів від датчика до точок (cx, cy) шматками. Повертає (висоту датчика над рівнем моря, висоту землі під
+        кожною ціллю: NaN поза файлом, ітератор шматків) або None, коли обіцяти не можна нічого."""
         n = len(cx)
-        out = np.ones(n, bool)
-        if n == 0:
-            return out
         sx, sy, sz = float(sensor[0]), float(sensor[1]), float(sensor[2]) if len(sensor) > 2 else 0.0
         terrain, bld = self.terrain, self.buildings
         gs, gt = 0.0, np.zeros(n)
@@ -166,8 +175,7 @@ class LineOfSight:
             gs = float(terrain.elevation(np.array([sx]), np.array([sy]))[0])
             gt = terrain.elevation(cx, cy)
             if math.isnan(gs):
-                return np.zeros(n, bool)   # датчик поза файлом рельєфу: висоту землі не знаємо, покриття не обіцяємо
-            out &= ~np.isnan(gt)
+                return None   # датчик поза файлом рельєфу: висоту землі не знаємо, покриття не обіцяємо
         h = m = ids = None
         gx0 = gy0 = 0.0
         own = np.array([-1], np.int32)
@@ -177,22 +185,63 @@ class LineOfSight:
                 h, m, ids, gx0, gy0 = bld.window((min(sx, float(cx.min())) - pad, min(sy, float(cy.min())) - pad,
                                                   max(sx, float(cx.max())) + pad, max(sy, float(cy.max())) + pad))
             except ValueError:
-                return np.zeros(n, bool)   # ділянка завелика для растра: краще не обіцяти покриття, ніж пообіцяти зайве
+                return None   # ділянка завелика для растра: краще не обіцяти покриття, ніж пообіцяти зайве
             own = np.array(bld.containing(sx, sy) or [-1], np.int32)
         steps = int(min(MAX_RAY_STEPS, math.ceil(float(np.hypot(cx - sx, cy - sy).max()) / RES) + 1))
         t = (np.arange(1, steps) / steps)[None, :]
-        for a in range(0, n, CHUNK):
-            sl = slice(a, a + CHUNK)
-            px, py = sx + (cx[sl, None] - sx) * t, sy + (cy[sl, None] - sy) * t
-            alt = (gs + sz) + (gt[sl, None] + target_alt - gs - sz) * t   # висота променя над рівнем моря
-            ground = terrain.elevation(px, py) if terrain is not None else 0.0
-            hit = np.zeros(px.shape, bool)
-            if terrain is not None:
-                hit |= np.isnan(ground) | (ground > alt)
-            if bld is not None and h is not None and m is not None and ids is not None:
-                gi = np.floor((px - gx0) / RES).astype(int)
-                gj = np.floor((py - gy0) / RES).astype(int)
-                hh = h[gi, gj]
-                hit |= (hh > 0) & (ground + hh > alt) & (ground + m[gi, gj] <= alt) & ~np.isin(ids[gi, gj], own)
-            out[sl] &= ~hit.any(axis=1)
+
+        def chunks() -> "Iterator[_Chunk]":
+            for a in range(0, n, CHUNK):
+                sl = slice(a, a + CHUNK)
+                px, py = sx + (cx[sl, None] - sx) * t, sy + (cy[sl, None] - sy) * t
+                ground = terrain.elevation(px, py) if terrain is not None else np.zeros(px.shape)
+                roof = base = np.zeros(px.shape, np.float32)
+                foreign = np.zeros(px.shape, bool)
+                if h is not None and m is not None and ids is not None:
+                    gi = np.floor((px - gx0) / RES).astype(int)
+                    gj = np.floor((py - gy0) / RES).astype(int)
+                    roof, base = h[gi, gj], m[gi, gj]
+                    foreign = (roof > 0) & ~np.isin(ids[gi, gj], own)
+                yield _Chunk(sl, t, ground, roof, base, foreign)
+
+        return gs + sz, gt, chunks()
+
+    def visible(self, sensor: NDArray[np.float64], cx: NDArray[np.float64], cy: NDArray[np.float64],
+                target_alt: float) -> NDArray[np.bool_]:
+        """Для кожної точки (cx, cy) на висоті target_alt над землею: чи бачить її датчик sensor = (x, y, висота над землею)."""
+        n = len(cx)
+        if n == 0:
+            return np.ones(0, bool)
+        march = self._march(sensor, cx, cy)
+        if march is None:
+            return np.zeros(n, bool)
+        eye, gt, chunks = march
+        out = ~np.isnan(gt)
+        for c in chunks:
+            alt = eye + (gt[c.sl, None] + target_alt - eye) * c.t   # висота променя над рівнем моря
+            hit = np.isnan(c.ground) | (c.ground > alt)
+            hit |= c.foreign & (c.ground + c.roof > alt) & (c.ground + c.base <= alt)
+            out[c.sl] &= ~hit.any(axis=1)
+        return out
+
+    def min_visible_alt(self, sensor: NDArray[np.float64], cx: NDArray[np.float64],
+                        cy: NDArray[np.float64]) -> NDArray[np.float64]:
+        """Для кожної точки: найменша висота цілі над землею, з якої (і вище) її бачить датчик; inf, якщо це невідомо.
+        Не перебір висот: промінь на частці шляху t проходить над перешкодою висотою top, коли
+        eye + (gt + alt - eye) * t >= top, тобто alt >= (top - eye) / t + eye - gt; відповідь це максимум по всьому шляху.
+        Нависаючі частини будинків (min_height) тут суцільні: під ними є щілина, але «з цієї висоти й вище» вона не дає."""
+        n = len(cx)
+        out = np.full(n, np.inf)
+        if n == 0:
+            return out
+        march = self._march(sensor, cx, cy)
+        if march is None:
+            return out
+        eye, gt, chunks = march
+        for c in chunks:
+            top = c.ground + np.where(c.foreign, c.roof, 0.0)
+            need = (top - eye) / c.t + eye - gt[c.sl, None]
+            unknown = np.isnan(c.ground).any(axis=1) | np.isnan(gt[c.sl])
+            worst = np.max(np.where(np.isnan(need), -np.inf, need), axis=1, initial=0.0)
+            out[c.sl] = np.where(unknown, np.inf, worst)
         return out
