@@ -29,7 +29,11 @@ from dronewatch.service.audit import AuditEntry, AuditError, AuditLog
 from dronewatch.service.auth import SensorAuth
 from dronewatch.service.catalog import DRONES, UNKNOWN_MODEL, describe
 from dronewatch.service.forecast import EDGE_FRACTION, LOST_KEEP_S, forecast, loss_reason, search_area
+from dronewatch.service.ha import FencedError, NotActiveError
 from dronewatch.service.replay import SIDE_CODE, ReplayOptions, ReplayRecorder
+from dronewatch.service.schema import ensure_schema
+from dronewatch.service.store import Db, GuardedDb, SqliteStore, Store, StoreError
+from dronewatch.service.terrain import GroundFrame, Terrain
 
 log = logging.getLogger("dronewatch.engine")
 Level = Literal["NONE", "WARNING", "CRITICAL"]
@@ -56,6 +60,9 @@ Measurement = tuple[str, Floats]               # (датчик, вимірюва
 
 VALID_REVIEW_STATUSES: tuple[str, ...] = ("new", "confirmed", "dismissed")
 MAX_REVIEW_NOTE = 500
+MAX_PENDING_AGE_S = 3600.0   # тривога без запису старша за це при підвищенні не дописується (на екрані вона давно була)
+DEDUP_WINDOW_S = 10.0   # той самий інцидент у лідера й резерву: та сама зона й рівень, час у межах стільки секунд
+MAX_PENDING = 200   # тривог, піднятих без чинної оренди, що чекають запису (найновіші)
 
 
 class Alert(TypedDict):
@@ -90,6 +97,7 @@ class IngestResult:
     accepted: int
     rejected: int
     unauthorized: int
+    relay: list[dict[str, Any]] = field(default_factory=list)   # події, що пройшли автентифікацію, БЕЗ ключа (для релея в резерв)
 
 
 @dataclass(slots=True)
@@ -101,6 +109,7 @@ class _Screened:
     invalid: int = 0
     dropped: int = 0
     denied: int = 0
+    relay: list[dict[str, Any]] = field(default_factory=list)
 
 
 def compass_to_math(deg: float) -> float:
@@ -128,12 +137,25 @@ class Zone:
         return {"name": self.name, "radius": self.radius, "level": self.level, "center": self.center.tolist()}
 
 
+def _open_db(target: "str | Store") -> Db:
+    """Відкриває сховище (шлях до файлу SQLite чи Store) і створює/мігрує таблиці рушія."""
+    store = SqliteStore(target) if isinstance(target, str) else target
+    db = store.connect()
+    try:
+        ensure_schema(db)
+    except BaseException:
+        db.close()
+        raise
+    return GuardedDb(store, db) if store.kind == "postgres" else db
+
+
 class Engine:
     def __init__(self, sensors: Iterable[Sensor], zones: list[Zone], db_path: str = ":memory:", scan_dt: float = 0.5,
                  min_age_s: float = 5.0, require_radar: bool = True, max_coast: int = 2, sensor_timeout_s: float = 5.0,
                  clock: Callable[[], float] = time.time, max_events_per_sensor: int = 150, max_tracks: int = 200,
                  auth: SensorAuth | None = None, origin: tuple[float, float] = DEFAULT_ORIGIN,
-                 replay: ReplayOptions | None = None) -> None:
+                 replay: ReplayOptions | None = None, standby: bool = False,
+                 terrain: Terrain | None = None, terrain_error: str | None = None) -> None:
         # min_age_s: тривога лише для треку, підтвердженого щонайменше стільки секунд (відсів короткоживучих хибних)
         # require_radar: у зоні радара тривога лише з радарним підтвердженням; max_coast: скільки сканів без детекцій трек ще «живий»
         self.min_age_s, self.require_radar, self.max_coast = min_age_s, require_radar, max_coast
@@ -146,7 +168,11 @@ class Engine:
         self.sensors: dict[str, Sensor] = {s.name: s for s in sensors}
         self.zones = zones
         self.scan_dt = scan_dt
-        self.tracker = Tracker(sensors, max_tracks=max_tracks)
+        self._terrain = terrain
+        self._terrain_load_error = terrain_error   # файл рельєфу задано, але він не прочитався (причину знає app)
+        self.terrain_error: str | None = None      # чому рельєф не враховано, хоч мав би; дашборд показує це банером
+        self.ground: GroundFrame | None = None   # None: земля пласка (файлу рельєфу немає чи він не покриває розстановку)
+        self.tracker = self._build_tracker(sensors)
         self.t0 = self.started = self.clock()
         self.layout_rev = 0   # зростає при кожній зміні розстановки: дашборд за ним помічає, що конфіг застарів
         self.since: dict[str, float] = {}   # sensor_id -> коли датчик додано (для тих, що додані після старту)
@@ -170,20 +196,131 @@ class Engine:
             ("events_in", "events_rejected", "events_unauthorized", "events_dropped", "heartbeats", "scans",
              "scan_errors", "tracks_capped", "bearings_truncated"), 0)
         self.calibration: dict[str, Any] = {"done": False, "note": "не виконано"}
-        self.db = sqlite3.connect(db_path, check_same_thread=False)
-        self.db.execute("""CREATE TABLE IF NOT EXISTS incidents (
-            id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, track_id INTEGER, level TEXT, zone TEXT,
-            x REAL, y REAL, z REAL, speed REAL, sensors TEXT)""")
-        have = {r[1] for r in self.db.execute("PRAGMA table_info(incidents)")}
-        for col, typ in (("model", "TEXT"), ("model_name", "TEXT"), ("side", "TEXT"), ("status", "TEXT"),
-                         ("reviewed_by", "TEXT"), ("reviewed_at", "REAL"), ("review_note", "TEXT")):
-            if col not in have:   # міграція старих журналів: нові колонки лишаються NULL у старих рядках (NULL status = new)
-                self.db.execute(f"ALTER TABLE incidents ADD COLUMN {col} {typ}")
-        self.db.execute("""CREATE TABLE IF NOT EXISTS incident_reviews (
-            id INTEGER PRIMARY KEY AUTOINCREMENT, incident_id INTEGER, status TEXT, by TEXT, ts REAL, note TEXT)""")
-        self.db.commit()
+        # HA: резерв працює на :memory:, тож його побічні ефекти нешкідливі; справжній файл відкриває activate()
+        self.active = not standby
+        self.epoch: int | None = None
+        self.pending: list[Alert] = []   # тривоги, підняті без чинної оренди: записуються при підвищенні (failover=1)
+        self.db = _open_db(":memory:" if standby else db_path)
+        self._replay_opts = replay
         self.replay = ReplayRecorder(self.db, replay) if replay is not None else None   # None: відтворення вимкнено
         self.audit = AuditLog(self.db, self.lock)   # той самий файл БД; append бере self.lock, тож під замком лише append_locked
+
+    # --- HA: роль резерв/лідер
+    def activate(self, target: "str | Store", epoch: int) -> None:
+        """Стає лідером: відкриває справжній файл БД, захоплює запобіжник epoch у самому файлі (FencedError, якщо там уже новіший),
+        дописує тривоги, підняті без оренди (failover=1). Той самий epoch удруге дозволений: лідер, що повернувся до Redis."""
+        db = _open_db(target)
+        try:
+            self._claim_epoch(db, epoch)
+        except BaseException:
+            db.close()
+            raise
+        with self.lock:
+            old = self.db
+            self.db, self.audit = db, AuditLog(db, self.lock)
+            if self.replay is not None:
+                self.replay.rebind(db)
+            self._flush_pending()
+            self.active, self.epoch = True, epoch
+            old.close()
+
+    @staticmethod
+    def _claim_epoch(db: Db, epoch: int) -> None:
+        """Записує epoch у файл/БД, якщо там не новіший (інакше FencedError зі збереженим)."""
+        if db.dialect == "postgres":
+            row = db.execute("INSERT INTO ha_epoch (id, epoch) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET epoch = excluded.epoch "
+                             "WHERE ha_epoch.epoch <= excluded.epoch RETURNING epoch", (epoch,)).fetchone()
+            if row is None:
+                stored = int(db.execute("SELECT epoch FROM ha_epoch WHERE id = 1").fetchone()[0])
+                db.rollback()
+                raise FencedError(f"у БД epoch {stored} новіший за {epoch}", stored=stored)
+            db.commit()
+            return
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT epoch FROM ha_epoch").fetchone()
+        if row is not None and row[0] > epoch:
+            db.rollback()
+            raise FencedError(f"у файлі БД epoch {row[0]} новіший за {epoch}", stored=int(row[0]))
+        db.execute("INSERT INTO ha_epoch (id, epoch) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET epoch = excluded.epoch", (epoch,))
+        db.commit()
+
+    def deactivate(self) -> None:
+        """Більше не лідер: назад на :memory:. Тривоги далі йдуть у pending і показуються, але нічого не пишеться у файл."""
+        with self.lock:
+            self._deactivate_locked()
+
+    def _deactivate_locked(self) -> None:
+        if not self.active and self.epoch is None:
+            return
+        old = self.db
+        self.db = _open_db(":memory:")
+        self.audit = AuditLog(self.db, self.lock)
+        if self.replay is not None:
+            self.replay.rebind(self.db)
+        self.active, self.epoch = False, None
+        old.close()
+
+    def fence(self) -> None:
+        """Перевірка перед записом: чинна ли ще наша епоха у файлі. NotActiveError, якщо ми не лідер; FencedError (і перехід у
+        резерв), якщо у файлі новіший epoch. Без HA (epoch None) нічого не робить."""
+        with self.lock:
+            self._fence_locked()
+            if self.epoch is not None and self.db.dialect == "postgres":
+                self.db.rollback()   # самостійна перевірка не тримає FOR SHARE: блокування знімається одразу
+
+    def _fence_locked(self) -> None:
+        if not self.active:
+            raise NotActiveError("немає чинної оренди: запис і дії оператора заборонені")
+        if self.epoch is None:
+            return
+        # PostgreSQL: FOR SHARE тримається до commit запису, що йде далі в тій самій транзакції. Перехоплення оренди підіймає
+        # ha_epoch (UPDATE) і чекає завершення такого запису, тож між перевіркою й записом старий лідер не встигне пробитись.
+        pg = self.db.dialect == "postgres"
+        row = self.db.execute("SELECT epoch FROM ha_epoch WHERE id = 1 FOR SHARE" if pg else "SELECT epoch FROM ha_epoch").fetchone()
+        if row is None or row[0] != self.epoch:
+            if pg:
+                self.db.rollback()
+            stored = int(row[0]) if row else 0
+            self._deactivate_locked()
+            raise FencedError(f"у файлі БД epoch {stored}, мій {self.epoch}: лідером став інший", stored=stored)
+
+    def _flush_pending(self) -> None:
+        """Під self.lock, self.db уже справжня. Дописує тривоги, підняті без оренди, але не ті, що попередній лідер уже записав
+        (резерв бачив ті самі події, тож його pending повний копій): тривога збігається з рядком журналу, якщо зона, рівень і час
+        (±DEDUP_WINDOW_S) ті самі; кожен рядок журналу «гасить» не більше однієї тривоги. Дуже старі відкидаються."""
+        now = self.clock()
+        fresh = [a for a in self.pending if now - a["ts"] <= MAX_PENDING_AGE_S]
+        if len(fresh) != len(self.pending):
+            log.warning("HA: %d тривог без запису старші за %.0f с, не дописую", len(self.pending) - len(fresh), MAX_PENDING_AGE_S)
+        known = self.db.execute("SELECT id, zone, level, ts FROM incidents WHERE ts >= ?",
+                                (min((a["ts"] for a in fresh), default=0.0) - DEDUP_WINDOW_S,)).fetchall()
+        written = 0
+        for a in sorted(fresh, key=lambda x: x["ts"]):
+            hit = next((r for r in known if r[1] == a["zone"] and r[2] == a["level"] and abs(r[3] - a["ts"]) <= DEDUP_WINDOW_S), None)
+            if hit is not None:
+                known.remove(hit)
+                a["id"] = hit[0]   # на екрані ця тривога звʼязується з уже наявним інцидентом
+            else:
+                a["id"] = self._insert_incident(a, failover=True)
+                written += 1
+        if written:
+            self.db.commit()
+            log.warning("HA: дописано %d тривог, піднятих без чинної оренди", written)
+        else:
+            self._end_txn()
+        self.pending.clear()
+
+    def _stash_pending(self, alerts: list[Alert]) -> None:
+        self.pending.extend(alerts)
+        if len(self.pending) > MAX_PENDING:
+            log.error("HA: тривог без запису понад %d, найстаріші відкинуто з журналу (на екрані вони є)", MAX_PENDING)
+            del self.pending[:-MAX_PENDING]
+
+    def _insert_incident(self, a: Alert, *, failover: bool = False) -> int:
+        return self.db.insert_id("INSERT INTO incidents (ts, track_id, level, zone, x, y, z, speed, sensors,"
+                                 " model, model_name, side, status, failover) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'new',?)",
+                                 (a["ts"], a["track_id"], a["level"], a["zone"], *a["pos"], a["speed"], ",".join(a["sensors"]),
+                                  a["model"], a["model_name"], a["side"], 1 if failover else None))
 
     # --- вхід
     def reset(self) -> None:
@@ -193,7 +330,7 @@ class Engine:
 
     def _reset_locked(self) -> None:
         # номери треків тягнемо далі: тривоги в списку й журналі не мають злитися з новою ціллю під тим самим номером
-        self.tracker = Tracker(list(self.sensors.values()), max_tracks=self.max_tracks, first_id=self.tracker.next_id)
+        self.tracker = self._build_tracker(list(self.sensors.values()), first_id=self.tracker.next_id)
         self.buffer.clear()
         self.buf_count.clear()
         self.ident_buffer.clear()
@@ -209,6 +346,39 @@ class Engine:
             except Exception:
                 log.exception("не вдалося дописати запис відтворення перед скиданням")
         self.t0 = self.clock()
+
+    def _build_tracker(self, sensors: list[Sensor], first_id: int = 1) -> Tracker:
+        """Трекер у спільній системі висот, якщо рельєф покриває (0, 0) і всі датчики; інакше пласка земля й ERROR у лозі:
+        змішувати підняті й непідняті датчики не можна."""
+        self.ground = None
+        self.terrain_error = self._terrain_load_error
+        if self._terrain is not None:
+            try:
+                ground = GroundFrame(self._terrain)
+                sensors = ground.lift(sensors)
+                self.ground = ground
+            except ValueError as e:
+                self.terrain_error = str(e)
+                log.error("рельєф у трекері вимкнено, земля вважається пласкою: %s", e)
+        return Tracker(sensors, max_tracks=self.max_tracks, first_id=first_id,
+                       ground=None if self.ground is None else self.ground.height)
+
+    # --- висоти: у трекері z від землі в (0, 0), назовні віддаємо висоту над землею під ціллю
+    def _agl(self, x: Floats) -> tuple[float, bool]:
+        """(висота над землею, чи відома земля під ціллю). Поза файлом рельєфу повертає z трекера й False."""
+        z = float(x[2])
+        if self.ground is None:
+            return z, True
+        ground = self.ground.height(float(x[0]), float(x[1]))
+        return (z, False) if math.isnan(ground) else (z - ground, True)
+
+    def _time_to_ground(self, x: Floats) -> float | None:
+        """Секунди до землі за поточної швидкості; None, якщо ціль не знижується або це невідомо."""
+        if x[5] >= -0.5:
+            return None
+        if self.ground is not None:
+            return self.ground.impact_time(x)
+        return float(x[2]) / -float(x[5]) if x[2] > 0 else None
 
     def set_sensors(self, sensors: Iterable[Sensor], zones: list[Zone] | None = None) -> None:
         """Нова розстановка датчиків (демо), за потреби разом із новими зонами. Старі треки й рівні тривог втрачають сенс,
@@ -236,25 +406,29 @@ class Engine:
         r = self.ingest_detailed(events)
         return r.accepted, r.rejected
 
-    def ingest_detailed(self, events: Iterable[Mapping[str, Any]]) -> IngestResult:
+    def ingest_detailed(self, events: Iterable[Mapping[str, Any]], *, trusted: bool = False) -> IngestResult:
         """Автентифікує, валідує події й кладе у буфер до наступного скану.
         Автентифікація тут, в одному місці, для всіх джерел (HTTP, MQTT): подія без чинного ключа свого датчика
         відкидається ДО будь-чого іншого й не зараховується навіть як heartbeat. Ключ лежить у event["key"] і в буфер не потрапляє.
         Відхилені = невалідні + відкинуті стелею + без ключа (окремо вони в stats).
-        Перевірка йде поза замком (`_screen`), у буфер і лічильники пакет потрапляє одним захопленням замка (`_commit`)."""
+        Перевірка йде поза замком (`_screen`), у буфер і лічильники пакет потрапляє одним захопленням замка (`_commit`).
+        trusted=True лише для подій, які вже автентифікував лідер (релей у резерв): ключ не перевіряється, решта перевірок та сама."""
         now = self.clock()
-        return self._commit(self._screen(events, now), now)
+        return self._commit(self._screen(events, now, trusted), now)
 
-    def _screen(self, events: Iterable[Mapping[str, Any]], now: float) -> _Screened:
+    def _screen(self, events: Iterable[Mapping[str, Any]], now: float, trusted: bool = False) -> _Screened:
         out = _Screened()
         taken: Counter[str] = Counter()   # підказка без замка: не валідуємо більше за стелю від одного датчика в пакеті
         for e in events:
             sid = e.get("sensor_id")
             if not isinstance(sid, str):   # з MQTT може прийти що завгодно, зокрема нехешований список: це не повинно валити ingest
                 out.invalid += 1
-            elif self.auth is not None and not self.auth.verify(sid, e.get("key")):
+                continue
+            if not trusted and self.auth is not None and not self.auth.verify(sid, e.get("key")):
                 out.denied += 1
-            elif e.get("heartbeat"):
+                continue
+            out.relay.append({k: v for k, v in e.items() if k != "key"})   # пройшла автентифікацію: можна дзеркалити в резерв
+            if e.get("heartbeat"):
                 if sid in self.sensors:
                     out.beats.append(sid)
                 else:
@@ -294,7 +468,8 @@ class Engine:
             self.stats["events_rejected"] += screened.invalid
             self.stats["events_dropped"] += dropped
             self.stats["events_unauthorized"] += screened.denied
-        return IngestResult(accepted + len(screened.beats), screened.invalid + dropped + screened.denied, screened.denied)
+        return IngestResult(accepted + len(screened.beats), screened.invalid + dropped + screened.denied, screened.denied,
+                            screened.relay)
 
     def _mark(self, sensor_id: str, now: float) -> None:
         """Датчик озвався. Викликати лише під self.lock."""
@@ -340,16 +515,31 @@ class Engine:
             for k, v in self.tracker.dropped.items():
                 self.stats[k] += v
             self.stats["scans"] += 1
+            self._retry_pending_locked()
             alerts = self._evaluate(t)
             self._record_replay(alerts)
             return alerts
+
+    def _retry_pending_locked(self) -> None:
+        """Лідер із чинною орендою, чиї тривоги не записались (сховище лежало): дописуємо, щойно воно відповідає."""
+        if not self.pending or not self.active:
+            return
+        try:
+            self._fence_locked()
+            self._flush_pending()
+        except (NotActiveError, FencedError):
+            pass   # нас відсікли: pending допишеться при наступному підвищенні
+        except StoreError:
+            pass   # досі лежить; відкат і лог зробило зʼєднання
 
     def _record_replay(self, alerts: list[Alert]) -> None:
         """Кадр для відтворення інцидентів (під self.lock). Збій запису лише в лог: трекінг від нього не залежить."""
         if self.replay is None:
             return
         try:
-            self.replay.on_scan(self.clock(), self._replay_frame, alerts, self._replay_setup)
+            self.replay.on_scan(self.clock(), self._replay_frame, alerts if self.active else [], self._replay_setup)
+        except StoreError:
+            pass   # сховище недоступне: це вже в логу один раз (GuardedDb), стек на кожен скан не потрібен
         except Exception:
             log.exception("запис для відтворення інцидентів не вдався")
 
@@ -360,10 +550,11 @@ class Engine:
         t = self.clock() - self.t0
         for tr in self.tracker.confirmed():
             zone = self._highest_zone(tr.x[:3])
-            rows.append([tr.id, round(float(tr.x[0]), 1), round(float(tr.x[1]), 1), round(float(tr.x[2]), 1),
+            agl, ground_known = self._agl(tr.x)
+            rows.append([tr.id, round(float(tr.x[0]), 1), round(float(tr.x[1]), 1), round(agl, 1),
                          round(float(tr.x[3]), 1), round(float(tr.x[4]), 1), LEVELS[zone.level] if zone else 0,
                          SIDE_CODE.get(self._identity(tr.id)["side"], "u"), int(tr.misses > self.max_coast),
-                         int(t - tr.kinds["radar"] <= ALT_RADAR_S), int(self.dive_scans.get(tr.id, 0) >= DIVE_SCANS)])
+                         int(ground_known and t - tr.kinds["radar"] <= ALT_RADAR_S), int(self.dive_scans.get(tr.id, 0) >= DIVE_SCANS)])
         rows.sort(key=lambda r: (-int(r[6]), int(r[0])))
         assert self.replay is not None
         return rows[: self.replay.opts.max_tracks_per_frame]
@@ -412,7 +603,11 @@ class Engine:
             mature = tr.confirmed_at is not None and t - tr.confirmed_at >= DIVE_MIN_AGE_S
             if t - tr.kinds["radar"] > DIVE_RADAR_S:   # висоту надійно міряє лише радар; з пеленгів вона блукає, і це не пікірування
                 mature = False
-            if mature and dropped and self._is_diving(float(tr.x[3]), float(tr.x[4]), float(tr.x[5]), float(tr.x[2])):
+            agl, ground_known = self._agl(tr.x)
+            if not ground_known:
+                agl = math.inf   # землі під ціллю не знаємо: попередження про пікірування через це не гасимо
+            # зниження (dropped, vz) рахується в спільній системі: рівний політ над пагорбом це не пікірування
+            if mature and dropped and self._is_diving(float(tr.x[3]), float(tr.x[4]), float(tr.x[5]), agl):
                 self.dive_scans[tr.id] = self.dive_scans.get(tr.id, 0) + 1
             else:
                 self.dive_scans.pop(tr.id, None)
@@ -424,10 +619,11 @@ class Engine:
     def _snapshot(self, tr: Track, t: float) -> dict[str, Any]:
         ident = self._identity(tr.id)
         zone = self._highest_zone(tr.x[:3])
-        return {"id": tr.id, "t": t, "x": float(tr.x[0]), "y": float(tr.x[1]), "z": float(tr.x[2]),
+        agl, ground_known = self._agl(tr.x)
+        return {"id": tr.id, "t": t, "x": float(tr.x[0]), "y": float(tr.x[1]), "z": agl, "ttg": self._time_to_ground(tr.x),
                 "vx": float(tr.x[3]), "vy": float(tr.x[4]), "vz": float(tr.x[5]),
                 "err": math.sqrt(max(float(tr.P[0, 0] + tr.P[1, 1]), 0.0)), "diving": self.dive_scans.get(tr.id, 0) >= DIVE_SCANS,
-                "alt_known": t - tr.kinds["radar"] <= ALT_RADAR_S, "misses": tr.misses, "radar_miss": tr.radar_miss,
+                "alt_known": ground_known and t - tr.kinds["radar"] <= ALT_RADAR_S, "misses": tr.misses, "radar_miss": tr.radar_miss,
                 "radar_miss_limit": RADAR_MISS_LIMIT, "max_misses": MAX_MISSES, "age": t - (tr.confirmed_at or t),
                 "model_name": ident["model_name"], "side": ident["side"], "level": zone.level if zone else "NONE"}
 
@@ -465,8 +661,8 @@ class Engine:
             entry = {"id": r["id"], "age": round(age, 1), "reason": r["reason"], "x": round(r["x"], 1), "y": round(r["y"], 1),
                      "z": round(r["z"], 1), "vx": round(r["vx"], 1), "vy": round(r["vy"], 1), "model_name": r["model_name"],
                      "side": r["side"], "level": r["level"], "err": round(r["err"], 1)}
-            if r["reason"] == "dive" and r["vz"] < -0.5 and r["z"] > 0:   # пікірувала: шукаємо там, де вона мала впасти
-                ttg = r["z"] / -r["vz"]
+            ttg = r["ttg"]
+            if r["reason"] == "dive" and ttg is not None:   # пікірувала: шукаємо там, де вона мала впасти
                 entry["search"] = {"fx": round(r["x"] + r["vx"] * ttg, 1), "fy": round(r["y"] + r["vy"] * ttg, 1),
                                    "r": round(max(r["err"], 15.0), 1)}
             else:
@@ -511,19 +707,25 @@ class Engine:
                 self.max_level[tr.id] = zone.level
                 ident = self._identity(tr.id)
                 new_alerts.append({"ts": self.clock(), "track_id": tr.id, "level": zone.level, "zone": zone.name,
-                                   "pos": [round(float(v), 1) for v in tr.x[:3]],
+                                   "pos": [round(float(v), 1) for v in (tr.x[0], tr.x[1], self._agl(tr.x)[0])],
                                    "speed": round(float(np.linalg.norm(tr.x[3:5])), 1),
                                    "sensors": sorted(k for k, ts in tr.kinds.items() if t - ts < 3.0),
                                    "model": ident["model"], "model_name": ident["model_name"], "side": ident["side"],
                                    "id": 0, "status": "new", "reviewed_by": None, "reviewed_at": None, "review_note": None})
-        for a in new_alerts:
-            cur = self.db.execute("INSERT INTO incidents (ts, track_id, level, zone, x, y, z, speed, sensors,"
-                                  " model, model_name, side, status) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'new')",
-                                  (a["ts"], a["track_id"], a["level"], a["zone"], *a["pos"], a["speed"], ",".join(a["sensors"]),
-                                   a["model"], a["model_name"], a["side"]))
-            a["id"] = cur.lastrowid or 0
         if new_alerts:
-            self.db.commit()
+            try:
+                self._fence_locked()   # без HA це no-op; з HA: чинна ли ще наша оренда (інакше тривога йде в pending)
+            except (NotActiveError, FencedError, StoreError):   # StoreError: сховище недоступне, тривога лишається в памʼяті й pending
+                self._stash_pending(new_alerts)
+            else:
+                try:
+                    for a in new_alerts:
+                        a["id"] = self._insert_incident(a)
+                    self.db.commit()
+                except StoreError:   # відкат уже зробило зʼєднання; commit міг дійти без відповіді: дедуплікація при дописуванні
+                    for a in new_alerts:
+                        a["id"] = 0
+                    self._stash_pending(new_alerts)
             self.alerts = (new_alerts[::-1] + self.alerts)[:200]
         alive = {tr.id for tr in self.tracker.tracks}
         for tid in list(self.max_level):
@@ -544,29 +746,45 @@ class Engine:
             raise ValueError(f"недопустимий статус: {status}")
         clean = (note or "").strip()[:MAX_REVIEW_NOTE] or None
         with self.lock:
-            if self.db.execute("SELECT 1 FROM incidents WHERE id=?", (incident_id,)).fetchone() is None:
-                return None
-            ts = self.clock()
-            try:
-                self.db.execute("INSERT INTO incident_reviews (incident_id, status, by, ts, note) VALUES (?,?,?,?,?)",
-                                (incident_id, status, by, ts, clean))
-                self.db.execute("UPDATE incidents SET status=?, reviewed_by=?, reviewed_at=?, review_note=? WHERE id=?",
-                                (status, by, ts, clean, incident_id))
-                if audit is not None:
-                    self.audit.append_locked(audit)
-                self.db.commit()
-            except Exception as e:   # не лише sqlite: будь-який збій запису журналу не має лишити напівтранзакцію на спільному зʼєднанні
-                if audit is None:
-                    raise
-                with contextlib.suppress(sqlite3.Error):
-                    self.db.rollback()
-                raise AuditError(f"рішення не записано, журнал дій недоступний: {e}") from e
-            for a in self.alerts:
-                if a["id"] == incident_id:
-                    a["status"], a["reviewed_by"], a["reviewed_at"], a["review_note"] = status, by, ts, clean
-            cur = self.db.execute("SELECT * FROM incidents WHERE id=?", (incident_id,))
-            cols = [c[0] for c in cur.description]
-            return dict(zip(cols, cur.fetchone(), strict=True))
+            self._fence_locked()
+            try:   # finally знімає FOR SHARE на ha_epoch на КОЖНОМУ виході: інакше перехоплення оренди зависло б
+                if self.db.execute("SELECT 1 FROM incidents WHERE id=?", (incident_id,)).fetchone() is None:
+                    return None
+                ts = self.clock()
+                try:
+                    self.db.execute("INSERT INTO incident_reviews (incident_id, status, by, ts, note) VALUES (?,?,?,?,?)",
+                                    (incident_id, status, by, ts, clean))
+                    self.db.execute("UPDATE incidents SET status=?, reviewed_by=?, reviewed_at=?, review_note=? WHERE id=?",
+                                    (status, by, ts, clean, incident_id))
+                    if audit is not None:
+                        self.audit.append_locked(audit)
+                    self.db.commit()
+                except Exception as e:   # не лише sqlite: збій запису журналу не має лишити напівтранзакцію на спільному зʼєднанні
+                    if audit is None:
+                        raise
+                    with contextlib.suppress(sqlite3.Error, StoreError):
+                        self.db.rollback()
+                    raise AuditError(f"рішення не записано, журнал дій недоступний: {e}") from e
+                for a in self.alerts:
+                    if a["id"] == incident_id:
+                        a["status"], a["reviewed_by"], a["reviewed_at"], a["review_note"] = status, by, ts, clean
+                cur = self.db.execute("SELECT * FROM incidents WHERE id=?", (incident_id,))
+                cols = [c[0] for c in cur.description]
+                return dict(zip(cols, cur.fetchone(), strict=True))
+            finally:
+                self._end_txn()
+
+    @property
+    def db_healthy(self) -> bool:
+        """False, коли сховище (PostgreSQL) зараз недоступне; SQLite і пам'ять завжди True."""
+        return bool(getattr(self.db, "healthy", True))
+
+    def _end_txn(self) -> None:
+        """PostgreSQL: закриває транзакцію, що лишилась відкритою (читання після commit, вихід без запису): знімає FOR SHARE і знімок.
+        SQLite: нічого (його поведінка не змінюється)."""
+        if self.db.dialect == "postgres":
+            with contextlib.suppress(StoreError):
+                self.db.rollback()
 
     def incident_stats(self, since_ts: float | None = None) -> list[dict[str, Any]]:
         """Кількість інцидентів за зоною й статусом (NULL = new); since_ts відсікає старіші."""
@@ -574,6 +792,7 @@ class Engine:
             rows = self.db.execute("SELECT zone, COALESCE(status,'new'), count(*) FROM incidents WHERE ts >= ? "
                                    "GROUP BY zone, COALESCE(status,'new') ORDER BY zone, 2",
                                    (since_ts if since_ts is not None else float("-inf"),)).fetchall()
+            self._end_txn()
         return [{"zone": z, "status": st, "count": n} for z, st, n in rows]
 
     # --- вихід
@@ -611,10 +830,12 @@ class Engine:
         for tr in self.tracker.confirmed():
             ident = self._identity(tr.id)
             # висоту міряє лише радар; трек із самих пеленгів має припущені tracker.ASSUMED_ALT, а не виміряні метри
-            alt_known = t - tr.kinds["radar"] <= ALT_RADAR_S
+            agl, ground_known = self._agl(tr.x)
+            alt_known = ground_known and t - tr.kinds["radar"] <= ALT_RADAR_S
+            ttg = self._time_to_ground(tr.x) if alt_known else None
             zone = self._highest_zone(tr.x[:3])   # рівень не залежить від side: мітка «свій» приходить з неавтентифікованого RF
             tracks.append({
-                "id": tr.id, "x": round(float(tr.x[0]), 1), "y": round(float(tr.x[1]), 1), "z": round(float(tr.x[2]), 1),
+                "id": tr.id, "x": round(float(tr.x[0]), 1), "y": round(float(tr.x[1]), 1), "z": round(agl, 1),
                 "vx": round(float(tr.x[3]), 1), "vy": round(float(tr.x[4]), 1),
                 "speed": round(float(np.linalg.norm(tr.x[3:5])), 1),
                 "err": round(float(math.sqrt(max(tr.P[0, 0] + tr.P[1, 1], 0))), 1),
@@ -624,7 +845,7 @@ class Engine:
                 "vz": round(float(tr.x[5]), 1),
                 "diving": self.dive_scans.get(tr.id, 0) >= DIVE_SCANS,
                 # скільки секунд до землі за поточної швидкості зниження (лише коли ціль знижується)
-                "ttg": round(float(tr.x[2]) / -float(tr.x[5]), 1) if alt_known and tr.x[5] < -0.5 and tr.x[2] > 0 else None,
+                "ttg": None if ttg is None else round(ttg, 1),
                 "alt_known": alt_known,
                 "forecast": forecast(tr.x, tr.P),
                 **ident,
@@ -632,7 +853,8 @@ class Engine:
         out: dict[str, Any] = {
             "t": round(t, 1), "tracks": tracks, "stats": dict(self.stats), "calibration": self.calibration,
             "sensors": list(self._sensor_status().values()), "layout_rev": self.layout_rev,
-            "tentative": sum(1 for tr in self.tracker.tracks if tr.state == "TENTATIVE"), "lost": self._lost_state(t)}
+            "tentative": sum(1 for tr in self.tracker.tracks if tr.state == "TENTATIVE"), "lost": self._lost_state(t),
+            "terrain_error": self.terrain_error}
         if truth is not None:
             out["truth"] = {k: [round(float(v), 1) for v in p[:3]] for k, p in truth.items()}
         return out
@@ -655,4 +877,5 @@ class Engine:
             "zones": [z.as_dict() for z in self.zones],
             "origin": {"lat": self.origin[0], "lon": self.origin[1]},
             "scan_dt": self.scan_dt,
+            "terrain": self.ground is not None,   # чи враховує трекер рельєф у висотах
         }

@@ -1,5 +1,7 @@
 // ---------- звук для ворожих цілей ----------
 // Браузер не дає грати звук, доки людина не клікнула по сторінці, тому AudioContext створюється при першому жесті.
+import { t } from "./i18n.js";
+
 let soundOn = true, audio = null, lastAlarm = 0;
 try { soundOn = localStorage.getItem("dw-sound") !== "off"; } catch (err) { /* без сховища звук просто увімкнено */ }
 function ensureAudio() {
@@ -9,7 +11,7 @@ function ensureAudio() {
 }
 function updateSoundBtn() {
   const b = document.getElementById("sound"), locked = soundOn && !(audio && audio.state === "running");
-  b.textContent = "♪ звук: " + (!soundOn ? "вимк." : locked ? "клікніть, щоб дозволити" : "увімк.");
+  b.textContent = t("sound.label", { state: !soundOn ? t("sound.off") : locked ? t("sound.locked") : t("sound.on") });
   b.style.color = soundOn && !locked ? "var(--ok)" : "";
 }
 function tone(freq, at, dur, gain = 0.08, type = "square") {
@@ -33,15 +35,15 @@ function alarm(kind) {
 }
 const announced = { dive: new Set(), critical: new Set(), warning: new Set() };
 export function soundCheck(msg, silent) {
-  const ids = new Set(msg.tracks.map(t => t.id));
+  const ids = new Set(msg.tracks.map(trk => trk.id));
   for (const set of Object.values(announced)) for (const id of set) if (!ids.has(id)) set.delete(id);
   let loudest = null;   // за один кадр звучить лише найважливіше: пікірування > загроза > увага
-  for (const t of msg.tracks) {
-    if (t.coasting || t.side !== "enemy") { announced.dive.delete(t.id); continue; }
-    if (t.diving) { if (!announced.dive.has(t.id)) { announced.dive.add(t.id); loudest = "dive"; } } else announced.dive.delete(t.id);
-    const kind = t.level === "CRITICAL" ? "critical" : t.level === "WARNING" ? "warning" : null;
-    if (kind && !announced[kind].has(t.id)) {
-      announced[kind].add(t.id); if (kind === "warning") announced.critical.delete(t.id);
+  for (const trk of msg.tracks) {
+    if (trk.coasting || trk.side !== "enemy") { announced.dive.delete(trk.id); continue; }
+    if (trk.diving) { if (!announced.dive.has(trk.id)) { announced.dive.add(trk.id); loudest = "dive"; } } else announced.dive.delete(trk.id);
+    const kind = trk.level === "CRITICAL" ? "critical" : trk.level === "WARNING" ? "warning" : null;
+    if (kind && !announced[kind].has(trk.id)) {
+      announced[kind].add(trk.id); if (kind === "warning") announced.critical.delete(trk.id);
       if (loudest !== "dive" && (loudest !== "critical" || kind === "critical")) loudest = loudest === "critical" ? "critical" : kind;
     }
   }

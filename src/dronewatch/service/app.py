@@ -9,11 +9,12 @@ import logging
 import math
 import os
 import re
+import socket
 import sqlite3
 import time
 import uuid
 import zlib
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, closing
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -26,7 +27,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel, ConfigDict, Field
 
 from dronewatch.fusion.models import Sensor
-from dronewatch.service import config, coverage, dashboard_redis, dashboard_web, layout
+from dronewatch.service import config, coverage, dashboard_redis, dashboard_web, ha, layout
 from dronewatch.service.ai import agent
 from dronewatch.service.ai.errors import AiUnavailable
 from dronewatch.service.ai.llm import MistralClient
@@ -57,9 +58,12 @@ from dronewatch.service.dashboard_web import (
 )
 from dronewatch.service.demo import DemoSource, make_sensors
 from dronewatch.service.engine import Alert, Engine, SensorStatus, Zone
+from dronewatch.service.ha import HaState
 from dronewatch.service.mqtt_in import MqttIngest
-from dronewatch.service.occlusion import Buildings, LineOfSight
+from dronewatch.service.occlusion import Buildings, LineOfSight, load_trees
+from dronewatch.service.pg_lease import PgLeaseStore
 from dronewatch.service.replay import ReplayOptions, read_replay
+from dronewatch.service.store import SqliteStore, Store, StoreError, open_store, probe
 from dronewatch.service.terrain import Terrain
 
 log = logging.getLogger("dronewatch")
@@ -115,6 +119,7 @@ class Runtime:
     engine: Engine
     demo: bool = False
     db_path: str = field(default_factory=default_db_path)
+    store: Store | None = None   # сховище інцидентів; None: файл SQLite за db_path (одна копія, тести)
     demo_src: DemoSource | None = None
     mqtt: MqttIngest | None = None
     clients: dict[WebSocket, str | None] = field(default_factory=dict)   # вебсокет -> токен сесії (None, коли входу немає)
@@ -126,7 +131,12 @@ class Runtime:
     map_online: bool = False       # дозвіл на онлайн-тайли (лише коли власного файлу немає)
     los: LineOfSight | None = None   # рельєф і будинки для лінії видимості в покритті (None: файлів немає чи вони зіпсовані)
     target_alt: float = coverage.TARGET_ALT_M
+    trees: Buildings | None = None   # дерева для перевірки «а якщо затуляють»; у звичайне покриття й трекер не входять
+    ha: HaState | None = None   # HA (резерв/лідер); None: одна копія, поведінка як раніше
     audit_status: VerifyResult | None = None   # результат перевірки ланцюжка журналу дій при старті (None: не перевірялось)
+
+    def get_store(self) -> Store:
+        return self.store if self.store is not None else SqliteStore(self.db_path)
 
 
 def get_runtime(conn: HTTPConnection) -> Runtime:
@@ -142,7 +152,8 @@ OperatorDep = Annotated[Identity, Depends(require_role("operator"))]
 AdminDep = Annotated[Identity, Depends(require_role("admin"))]
 
 
-def build_engine(cfg: config.Config, sensors: list[Sensor], db_path: str, zones: list[Zone] | None = None) -> Engine:
+def build_engine(cfg: config.Config, sensors: list[Sensor], db_path: str, zones: list[Zone] | None = None,
+                 standby: bool = False, terrain: Terrain | None = None, terrain_error: str | None = None) -> Engine:
     required = cfg.mode == "live" and cfg.auth.mode == "required"
     auth = SensorAuth({s.id: s.key_sha256 for s in cfg.sensors if s.key_sha256}) if required else None
     if cfg.mode == "live" and auth is None:
@@ -154,7 +165,7 @@ def build_engine(cfg: config.Config, sensors: list[Sensor], db_path: str, zones:
                   max_events_per_sensor=cfg.max_events_per_sensor_scan, max_tracks=cfg.max_tracks, auth=auth,
                   origin=(cfg.origin.lat, cfg.origin.lon),
                   replay=ReplayOptions(cfg.replay.before_s, cfg.replay.after_s, cfg.replay.step_s, cfg.replay.retention_days)
-                  if cfg.replay.enabled else None)
+                  if cfg.replay.enabled else None, standby=standby, terrain=terrain, terrain_error=terrain_error)
 
 
 def build_mqtt(cfg: config.Config, engine: Engine) -> MqttIngest | None:
@@ -207,21 +218,77 @@ def load_line_of_sight(cfg: config.Config) -> LineOfSight | None:
     return LineOfSight(**parts)
 
 
+def load_tree_file(cfg: config.Config) -> Buildings | None:
+    """Дерева для окремої галочки покриття. Немає файлу чи зіпсований: None, і відповідь на ?trees=true каже trees: false."""
+    path = Path(cfg.map.trees)
+    if not path.is_file():
+        return None
+    try:
+        return load_trees(path, (cfg.origin.lat, cfg.origin.lon), cfg.map.tree_height_m)
+    except Exception:
+        log.exception("дерева: не вдалося прочитати %s, галочка дерев не працюватиме", path)
+        return None
+
+
+def coverage_sight(rt: Runtime, with_trees: bool) -> LineOfSight | None:
+    """Лінія видимості для одного запиту покриття: звичайна, а на прохання ще й з деревами."""
+    if not with_trees or rt.trees is None:
+        return rt.los
+    return LineOfSight(rt.los.buildings if rt.los else None, rt.los.terrain if rt.los else None, rt.trees)
+
+
 def build_runtime(cfg: config.Config) -> Runtime:
     """Збирає робочий стан із конфігу. Нічого не запускає: це робить lifespan."""
     demo = cfg.mode == "demo"
     sensors = make_sensors() if demo else config.build_sensors(cfg)   # demo: датчики симулятора, інакше з конфігу
     db_path = default_db_path()
+    store = open_store(cfg.storage, db_path)
+    if store.kind == "postgres":
+        probe(store)   # PostgreSQL недоступний (чи нема драйвера) при старті HA: сервіс не стартує, а не працює без сховища мовчки
     map_file = Path(cfg.map.pmtiles)
-    engine = build_engine(cfg, sensors, db_path, layout.derive_zones(sensors) if demo else None)   # demo: зони з радарів, а не з конфігу
+    los = load_line_of_sight(cfg)
+    terrain = None if demo or los is None else los.terrain   # demo: симулятор живе на пласкій землі
+    terrain_error = None
+    if not demo and terrain is None and Path(cfg.map.dem).is_file():
+        terrain_error = "файл рельєфу не прочитався (подробиці в лозі сервісу)"   # без шляху й тексту винятку: це бачать глядачі
+    engine = build_engine(cfg, sensors, db_path, layout.derive_zones(sensors) if demo else None,   # demo: зони з радарів, а не з конфігу
+                          standby=cfg.ha.enabled,
+                          terrain=terrain, terrain_error=terrain_error)
     if demo:
         engine.calibration = {"done": True, "note": "еталонний політ + компенсація затримок"}
     else:
         engine.calibration = config.calibration_note(cfg)
-    return Runtime(engine=engine, demo=demo, db_path=db_path, demo_src=DemoSource(sensors) if demo else None,
-                   mqtt=build_mqtt(cfg, engine), ai=build_ai(cfg),
-                   map_file=map_file if map_file.is_file() else None, map_online=cfg.map.online_tiles,
-                   los=load_line_of_sight(cfg), target_alt=cfg.map.target_alt_m)
+    rt = Runtime(engine=engine, demo=demo, db_path=db_path, store=store, demo_src=DemoSource(sensors) if demo else None,
+                 mqtt=build_mqtt(cfg, engine), ai=build_ai(cfg),
+                 map_file=map_file if map_file.is_file() else None, map_online=cfg.map.online_tiles,
+                 los=los, target_alt=cfg.map.target_alt_m, trees=load_tree_file(cfg))
+    rt.ha = build_ha(cfg, rt)
+    return rt
+
+
+def build_ha(cfg: config.Config, rt: Runtime) -> ha.HaState | None:
+    """HA: оренда лідера в Redis. Redis недоступний при старті: сервіс не стартує (fail-closed, як для сесій).
+    Підвищення відкриває справжній БД і перевіряє ланцюжок журналу; пониження повертає рушій у пам'ять."""
+    if not cfg.ha.enabled:
+        return None
+    url = os.environ.get("DRONEWATCH_HA_REDIS_URL") or cfg.ha.redis_url
+    client = redis_client(cfg, url)
+    # HA_INSTANCE_ID потрібен, коли копії ділять hostname (наприклад, один мережевий простір у docker-compose)
+    owner = os.environ.get("HA_INSTANCE_ID") or (socket.gethostname() if cfg.ha.instance_id == "auto" else cfg.ha.instance_id)
+
+    def promote(epoch: int) -> None:
+        rt.engine.activate(rt.get_store(), epoch)
+        rt.audit_status = check_audit_chain(rt)
+
+    lease: ha.LeaseStore = PgLeaseStore(rt.get_store()) if cfg.ha.lease_store == "postgres" else ha.RedisLeaseStore(client)
+    elector = ha.Elector(lease, owner, cfg.ha.lease_ttl_s, on_promote=promote,
+                         on_demote=lambda role: rt.engine.deactivate())
+    def relayed(events: list[dict[str, Any]]) -> None:
+        if elector.role is ha.Role.STANDBY:   # власні публікації лідер отримує назад: другий раз їх рахувати не можна
+            rt.engine.ingest_detailed(events, trusted=True)
+
+    log.warning("HA: копія %s, резерв; оренда %.0f с", owner, cfg.ha.lease_ttl_s)
+    return ha.HaState(elector, owner, relay=ha.RedisEventRelay(client), on_relay=relayed)
 
 
 def check_audit_chain(rt: Runtime) -> VerifyResult | None:
@@ -247,6 +314,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     cfg = config.load(os.environ.get("CONFIG", BASE / "config.yaml"))
     runtime = build_runtime(cfg)
     runtime.audit_status = check_audit_chain(runtime)
+    if runtime.ha:
+        runtime.ha.start()
     if runtime.mqtt:
         runtime.mqtt.start()
     app.state.runtime = runtime
@@ -257,6 +326,18 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     runtime.scan_task.cancel()
     if runtime.mqtt:
         runtime.mqtt.stop()
+    if runtime.ha:
+        runtime.ha.shutdown()
+
+
+def redis_client(cfg: config.Config, url: str | None) -> Any:
+    """Секція `redis` (Sentinel) має перевагу над окремим URL; без неї звичайний Redis за URL (TLS або localhost)."""
+    if cfg.redis is not None:
+        return dashboard_redis.connect_sentinel(cfg.redis.endpoints(), cfg.redis.master_name,
+                                                os.environ.get("DRONEWATCH_REDIS_PASSWORD"), cfg.redis.ca_cert)
+    assert url   # config._check і build_dashboard_access вимагають URL без секції redis
+    check_redis_url(url)
+    return dashboard_redis.connect(url)
 
 
 def build_dashboard_access(cfg: config.Config) -> DashboardAccess:
@@ -273,10 +354,9 @@ def build_dashboard_access(cfg: config.Config) -> DashboardAccess:
     users = Users({u.name: UserEntry(u.password_hash, u.role) for u in cfg.dashboard.users})
     if cfg.dashboard.session_store == "redis":
         url = os.environ.get("DRONEWATCH_REDIS_URL") or cfg.dashboard.redis_url   # пароль краще в середовищі, не в конфігу
-        if not url:
-            raise ValueError("dashboard.session_store: redis потребує dashboard.redis_url або DRONEWATCH_REDIS_URL")
-        check_redis_url(url)
-        client = dashboard_redis.connect(url)   # недоступний Redis: сервіс не стартує (SessionStoreError)
+        if not url and cfg.redis is None:
+            raise ValueError("dashboard.session_store: redis потребує dashboard.redis_url, DRONEWATCH_REDIS_URL або секцію redis")
+        client = redis_client(cfg, url)   # недоступний Redis: сервіс не стартує (SessionStoreError)
         log.info("сесії та ліміт входів спільні через Redis")
         return DashboardAccess(users, dashboard_redis.RedisSessionStore(client, cfg.dashboard.session_ttl_s),
                                dashboard_redis.RedisLoginLimiter(client))
@@ -285,6 +365,23 @@ def build_dashboard_access(cfg: config.Config) -> DashboardAccess:
 
 app = FastAPI(title="Drone Watch", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)   # схема API не публічна
 app.include_router(dashboard_web.router)
+HA_OPEN_PATHS = frozenset({"/readyz", "/api/health"})   # лише вони відповідають і резерву: балансувальнику й моніторингу
+HA_CHANGING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+
+@app.middleware("http")
+async def ha_gate(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
+    """Резерв нічого не віддає людям (його треки мають інші номери, ніж у лідера); лідер без оренди (DEGRADED) віддає перегляд і
+    приймає події датчиків, але змін не робить. Без HA ворота нічого не змінюють. Це другий рубіж: перший `/readyz` у балансувальника."""
+    rt: Runtime | None = getattr(request.app.state, "runtime", None)
+    if rt is not None and rt.ha is not None and request.url.path not in HA_OPEN_PATHS:
+        role = rt.ha.elector.role
+        if role is ha.Role.STANDBY or (role is ha.Role.DEGRADED and request.method in HA_CHANGING_METHODS
+                                        and request.url.path != "/api/events"):
+            return JSONResponse({"detail": "Ця копія зараз резерв чи без оренди лідера"}, status_code=503, headers={"Retry-After": "3"})
+    return await call_next(request)
+
+
 app.middleware("http")(dashboard_web.add_security_headers)
 app.add_middleware(dashboard_web.BodyLimitMiddleware)   # зовнішній шар: завелике тіло відсікається до будь-якого розбору
 
@@ -293,6 +390,19 @@ app.add_middleware(dashboard_web.BodyLimitMiddleware)   # зовнішній ш�
 async def session_store_error(request: Request, exc: SessionStoreError) -> JSONResponse:
     """Спільне сховище сесій недоступне: 503 (fail-closed), без подробиць."""
     return JSONResponse({"detail": "Сховище сесій недоступне"}, status_code=503, headers={"Retry-After": "5"})
+
+
+@app.exception_handler(ha.NotActiveError)
+@app.exception_handler(ha.FencedError)
+async def ha_not_leader(request: Request, exc: Exception) -> JSONResponse:
+    """Немає чинної оренди (чи її перехопив інший): змін не робимо, 503 без подробиць."""
+    return JSONResponse({"detail": "Немає чинної оренди лідера"}, status_code=503, headers={"Retry-After": "3"})
+
+
+@app.exception_handler(StoreError)
+async def store_error(request: Request, exc: StoreError) -> JSONResponse:
+    """Сховище (PostgreSQL) недоступне: 503 без подробиць (у тексті драйвера може бути адреса сервера)."""
+    return JSONResponse({"detail": "Сховище недоступне"}, status_code=503, headers={"Retry-After": "5"})
 
 
 @app.exception_handler(RequestValidationError)
@@ -435,7 +545,8 @@ def vendor(name: str) -> Response:   # бібліотеки віддаємо с�
 # Код і стилі самого дашборда. JS це ES-модулі: index.html підключає лише main.js, решту він тягне через import (сервер віддає
 # тільки файли з цього списку, тож новий модуль треба додати сюди).
 APP_FILES = {"dashboard.css": "text/css", **{f"{n}.js": "text/javascript" for n in
-             ("core", "map", "viewer3d", "dossier", "panels", "sound", "editor", "audit", "replay", "layout", "main")}}
+             ("core", "map", "viewer3d", "dossier", "panels", "sound", "editor", "audit", "replay", "layout", "main",
+              "i18n", "lang_en", "lang_fr", "lang_uk")}}
 
 
 @app.get("/static/app/{name}", include_in_schema=False)
@@ -528,17 +639,18 @@ async def put_layout(ident: AdminDep, request: Request, body: layout.Layout, rt:
 
 
 @app.get("/api/coverage", dependencies=[Depends(require_role("viewer"))])
-def get_coverage(rt: RuntimeDep) -> dict[str, Any]:
+def get_coverage(rt: RuntimeDep, floor: bool = False, trees: bool = False) -> dict[str, Any]:
     """Покриття буферної зони поточними датчиками рушія (будь-який режим): те, що дашборд підсвічує за замовчуванням."""
-    return coverage.coverage(list(rt.engine.sensors.values()), rt.engine.zones, rt.los, rt.target_alt)
+    return coverage.coverage(list(rt.engine.sensors.values()), rt.engine.zones, coverage_sight(rt, trees), rt.target_alt, floor)
 
 
 @app.post("/api/coverage", dependencies=[Depends(json_post_guard)])
-async def post_coverage(_: AdminDep, body: layout.Layout, rt: RuntimeDep) -> dict[str, Any]:
+async def post_coverage(_: AdminDep, body: layout.Layout, rt: RuntimeDep, floor: bool = False,
+                        trees: bool = False) -> dict[str, Any]:
     """Що покриває ця розстановка в буферній зоні (клітинки з класом). Нічого не змінює: лише рахує для підсвітки в редакторі.
     Лише для admin (інструмент редактора), але в журнал не пишеться: стану не змінює, а редактор кличе його щокілька сотень мс
     під час перетягування, і журнал (та SQLite-коміти в циклі подій) потонули б у попередніх переглядах."""
-    return coverage.coverage(layout.build(body), None, rt.los, rt.target_alt)
+    return coverage.coverage(layout.build(body), None, coverage_sight(rt, trees), rt.target_alt, floor)
 
 
 @app.delete("/api/layout", dependencies=[Depends(same_origin_guard)])
@@ -563,9 +675,23 @@ def health(user: Annotated[str | None, Depends(current_user)], rt: RuntimeDep) -
             "scan": {"errors": sh.errors, "consecutive_errors": sh.consecutive, "last_error": sh.last_error,
                      "last_ok_age_s": round(now - sh.last_ok, 1) if sh.last_ok is not None else None},
             "mqtt": rt.mqtt.status() if rt.mqtt else None,
+            "storage": {"ok": rt.engine.db_healthy, "backend": rt.get_store().kind},
             "audit": ({"ok": rt.audit_status.ok, "rows": rt.audit_status.rows, "broken_at": rt.audit_status.broken_at}
                       if rt.audit_status else None)}   # результат старту, не перевірка зараз: verify() тримає замок рушія
+    if rt.ha is not None:
+        body["ha"] = {"role": rt.ha.elector.role.value, "epoch": rt.ha.elector.epoch, "instance": rt.ha.instance_id}
     return body if scanning else JSONResponse(body, status_code=503)
+
+
+@app.get("/readyz", include_in_schema=False)
+def readyz(rt: RuntimeDep) -> JSONResponse:
+    """Для балансувальника: 200 лише там, де люди бачать систему. Без HA завжди готові; резерв 503; DEGRADED 200 (інакше при
+    падінні Redis не лишилось би жодної копії, що показує тривоги)."""
+    if rt.ha is None:
+        return JSONResponse({"ready": True, "role": "single"})
+    role = rt.ha.elector.role
+    ready = role is not ha.Role.STANDBY
+    return JSONResponse({"ready": ready, "role": role.value}, status_code=200 if ready else 503)
 
 
 @app.get("/api/sensors", dependencies=[Depends(require_role("viewer"))])
@@ -585,27 +711,33 @@ def post_events(events: Annotated[list[Detection], Body(max_length=MAX_HTTP_BATC
     """Ключ датчика в заголовку X-API-Key (не в тілі: тіла частіше потрапляють у логи). Ключ належить одному датчику:
     події інших датчиків у цьому ж запиті відхиляються. 401, якщо жодної події не прийнято через ключ."""
     r = rt.engine.ingest_detailed([{**e.model_dump(), "key": x_api_key} for e in events])
+    if rt.ha is not None and rt.ha.relay is not None and r.relay:
+        rt.ha.relay.publish(r.relay)   # резерв бачить ті самі події (без ключів); збій Redis подій не губить і відповідь не міняє
     if r.unauthorized and not r.accepted:
         return JSONResponse({"detail": "відсутній або хибний ключ датчика (заголовок X-API-Key)"}, status_code=401,
                             headers={"WWW-Authenticate": "ApiKey"})
     return {"accepted": r.accepted, "rejected": r.rejected, "unauthorized": r.unauthorized}
 
 
-def read_incidents(db_path: str, limit: int = 100, status: str | None = None) -> list[dict[str, Any]]:
-    # окреме з'єднання на запит, і його треба закривати (раніше воно витікало); LIMIT -1 у SQLite = «без ліміту», тож clamp знизу
-    # status=new відповідає й NULL (рядки, записані до появи рішень оператора)
+def read_incidents(src: str | Store, limit: int = 100, status: str | None = None) -> list[dict[str, Any]]:
+    """`src`: шлях до файлу SQLite або Store. З'єднання окреме на запит і закривається; LIMIT -1 у SQLite = «без ліміту», тож clamp
+    знизу. status=new відповідає й NULL (рядки, записані до появи рішень оператора). PostgreSQL: лише читання."""
     where, args = ("WHERE COALESCE(status,'new') = ?", (status,)) if status else ("", ())
-    with closing(sqlite3.connect(db_path)) as db:
-        db.row_factory = sqlite3.Row
-        rows = db.execute(f"SELECT * FROM incidents {where} ORDER BY id DESC LIMIT ?",
-                          (*args, max(1, min(limit, 1000)))).fetchall()
-        return [dict(r) for r in rows]
+    store = SqliteStore(src) if isinstance(src, str) else src
+    with closing(store.connect(readonly=store.kind == "postgres")) as db:
+        cur = db.execute(f"SELECT * FROM incidents {where} ORDER BY id DESC LIMIT ?", (*args, max(1, min(limit, 1000))))
+        cols = [c[0] for c in cur.description]
+        return [dict(zip(cols, r, strict=True)) for r in cur.fetchall()]
 
 
 @app.get("/api/incidents", dependencies=[Depends(require_role("viewer"))])
 def incidents(rt: RuntimeDep, limit: int = 100,
               status: Literal["new", "confirmed", "dismissed"] | None = None) -> list[dict[str, Any]]:
-    return read_incidents(rt.db_path, limit, status)
+    try:
+        return read_incidents(rt.get_store(), limit, status)
+    except StoreError as e:
+        log.error("журнал інцидентів недоступний: %s", e)   # без тексту драйвера: у ньому може бути адреса сервера
+        raise HTTPException(503, "Сховище інцидентів недоступне") from None
 
 
 @app.get("/api/incidents/{incident_id}/replay", dependencies=[Depends(require_role("viewer"))])
@@ -613,7 +745,10 @@ def incident_replay(incident_id: int, rt: RuntimeDep) -> dict[str, Any]:
     """Кадри цілей навколо тривоги (див. replay.py) для відтворення на карті. Лише читання. 404: інциденту чи запису немає
     (старі інциденти, вимкнений запис, прибрані за терміном)."""
     try:
-        found = read_replay(rt.db_path, incident_id)
+        found = read_replay(rt.get_store(), incident_id)
+    except StoreError as e:
+        log.error("відтворення інциденту %s: сховище недоступне: %s", incident_id, e)
+        raise HTTPException(503, "Сховище інцидентів недоступне") from None
     except (ValueError, sqlite3.Error, zlib.error) as e:   # зіпсований запис: не віддаємо напіввідновлене
         log.error("відтворення інциденту %s не прочитано: %s", incident_id, e)
         raise HTTPException(500, "Запис відтворення пошкоджено") from e
@@ -644,6 +779,7 @@ def review_incident(incident_id: int, body: ReviewRequest, ident: OperatorDep, r
 
 class AskRequest(BaseModel):
     question: str = Field(min_length=1, max_length=500)
+    lang: agent.Lang = "uk"   # мова відповіді (мова дашборда); лише з переліку, тож у системний запит нічого стороннього не потрапляє
 
 
 class AskResponse(BaseModel):
@@ -664,7 +800,8 @@ def ask_ai(ident: OperatorDep, body: AskRequest, rt: RuntimeDep) -> AskResponse 
         raise HTTPException(429, "Забагато запитів до AI-асистента, спробуйте пізніше",
                             headers={"Retry-After": str(math.ceil(wait))})
     try:
-        result = agent.ask(body.question, llm=rt.ai.llm, rt=rt, index=rt.ai.index, max_iterations=rt.ai.max_iterations)
+        result = agent.ask(body.question, llm=rt.ai.llm, rt=rt, index=rt.ai.index, max_iterations=rt.ai.max_iterations,
+                           lang=body.lang)
     except AiUnavailable as e:   # лог без ключа/секретів — текст помилки формує сам AI-шар (llm.py/rag.py)
         log.warning("AI: /api/ai/ask не вдався: %s", e)
         return JSONResponse({"detail": "AI-асистент вимкнено або недоступний"}, status_code=503)
@@ -684,6 +821,9 @@ def get_audit(ident: AdminDep, request: Request, rt: RuntimeDep, limit: int = 10
 async def ws(websocket: WebSocket) -> None:
     rt: Runtime | None = getattr(websocket.app.state, "runtime", None)
     access: DashboardAccess = getattr(websocket.app.state, "access", None) or DashboardAccess()
+    if rt is not None and rt.ha is not None and rt.ha.elector.role is ha.Role.STANDBY:
+        await websocket.close(code=1013)   # резерв людям нічого не віддає
+        return
     try:
         ident = await asyncio.to_thread(access.identity, websocket)
     except SessionStoreError:

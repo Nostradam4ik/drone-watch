@@ -1,76 +1,78 @@
 // ---------- досьє цілі ----------
 // Радар міряє лише положення й рух. Тип і приналежність дає RF-ідентифікація (протокол дрона), а без неї лишається
 // явно позначена оцінка за швидкістю й висотою, а не вигадана класифікація.
-import { KIND_UA, LEVEL_UA, S, SIDE, esc, mdLite } from "./core.js";
+import { serverText, t } from "./i18n.js";
+import { KIND_TEXT, LEVEL_TEXT, S, SIDE, esc, mdLite } from "./core.js";
 import { pushData, toLL } from "./map.js";
 import { ensureViewer, setDroneModel, startViewer, stopViewer } from "./viewer3d.js";
 
-function guessClass(t) {
-  if (t.speed >= 22) return "швидкісний профіль (можливо, FPV або крилатий)";
-  if (t.speed <= 6) return "повільний/завислий профіль (мультикоптер?)";
-  return "типовий мультикоптерний профіль";
+function guessClass(track) {
+  if (track.speed >= 22) return t("dossier.fast");
+  if (track.speed <= 6) return t("dossier.slow");
+  return t("dossier.typical");
 }
-const COMPASS = ["Пн", "ПнСх", "Сх", "ПдСх", "Пд", "ПдЗх", "Зх", "ПнЗх"];
-function heading(t) {
-  if (t.speed < 1) return "—";
-  const deg = (Math.round(Math.atan2(t.vx, t.vy) * 180 / Math.PI) + 360) % 360;
+const COMPASS = [t("compass.n"), t("compass.ne"), t("compass.e"), t("compass.se"), t("compass.s"), t("compass.sw"), t("compass.w"), t("compass.nw")];
+function heading(track) {
+  if (track.speed < 1) return "—";
+  const deg = (Math.round(Math.atan2(track.vx, track.vy) * 180 / Math.PI) + 360) % 360;
   return deg + "° " + COMPASS[Math.round(deg / 45) % 8];
 }
 
 let detailsOpen = false;   // чи розгорнуто «докладніше»: памʼятаємо між оновленнями (вікно перемальовується щоскану)
-function dossierParts(t) {
-  const side = SIDE[t.side] || SIDE.unknown, ll = toLL(t.x, t.y);
-  const ident = t.identity_conflict
-    ? `<div class="hint">RF-датчики називають різні моделі для цієї цілі: приналежність не визначено, потрібна перевірка оператором.</div>`
-    : t.identified_by
-    ? `<div class="hint">Тип і приналежність: RF-ідентифікація протоколу${S.cfg.demo ? " (симуляція: модель задає емулятор)" : ""}. Радар сам «свій/ворог» не визначає.</div>`
-    : `<div class="hint">${esc(guessClass(t))}. Оцінка за швидкістю, не розпізнавання: RF-ідентифікації немає.</div>`;
-  const dive = t.diving ? `<div class="dive">⬇ ПІКІРУЄ: до землі ~${t.ttg} с. Прогнозна точка падіння позначена на карті.</div>` : "";
-  const head = `<div class="ttl"><span>ЦІЛЬ #${t.id}</span><b style="color:${side.color}">${side.label}</b></div>` + dive +
-    `<div class="model">${esc(t.model_name || (t.identity_conflict ? "суперечливі дані RF" : "тип не визначено"))}</div>` +
-    (t.drone_kind ? `<div class="sub">${esc(t.drone_kind)} · ${esc(t.country)}</div>` : "");
-  const body = `<dl><dt>швидкість</dt><dd><b>${t.speed} м/с</b> · ${Math.round(t.speed * 3.6)} км/год</dd>` +
-    `<dt>висота</dt><dd>${t.alt_known === false ? "невідома: без радара висоту не виміряно" : Math.round(t.z) + " м"}</dd>` +
-    (t.alt_known === false ? "" : `<dt>верт. швидкість</dt><dd class="${t.diving ? "CRITICAL" : ""}">${t.vz > 0 ? "+" : ""}${t.vz} м/с${t.ttg ? " · до землі " + t.ttg + " с" : ""}</dd>`) +
-    `<dt>курс</dt><dd>${heading(t)}</dd>` +
-    `<dt>рівень</dt><dd class="${t.level}">${LEVEL_UA[t.level]}</dd>` +
-    `<dt>підтвердили</dt><dd>${esc(t.kinds.map(k => KIND_UA[k] || k).join(", ") || "—")}</dd></dl>` +
-    `<details${detailsOpen ? " open" : ""}><summary>докладніше</summary><dl>` +
-    `<dt>координати</dt><dd>${ll[1].toFixed(5)}, ${ll[0].toFixed(5)}</dd>` +
-    `<dt>похибка</dt><dd>±${t.err} м</dd>` +
-    `<dt>довіра треку</dt><dd>${t.score}</dd></dl></details>` + ident;
+function dossierParts(track) {
+  const side = SIDE[track.side] || SIDE.unknown, ll = toLL(track.x, track.y);
+  const ident = track.identity_conflict
+    ? `<div class="hint">${esc(t("dossier.conflict"))}</div>`
+    : track.identified_by
+    ? `<div class="hint">${esc(t("dossier.identified", { demo: S.cfg.demo ? t("dossier.demo_note") : "" }))}</div>`
+    : `<div class="hint">${esc(t("dossier.estimate", { guess: guessClass(track) }))}</div>`;
+  const dive = track.diving ? `<div class="dive">${esc(t("dossier.dive", { detail: track.ttg ? t("dossier.dive_known", { n: track.ttg }) : t("dossier.dive_unknown") }))}</div>` : "";
+  const head = `<div class="ttl"><span>${esc(t("dossier.target", { id: track.id }))}</span><b style="color:${side.color}">${esc(side.label)}</b></div>` + dive +
+    `<div class="model">${esc(serverText(track.model_name) || (track.identity_conflict ? t("dossier.rf_conflict") : t("dossier.no_type")))}</div>` +
+    (track.drone_kind ? `<div class="sub">${esc(serverText(track.drone_kind))} · ${esc(serverText(track.country))}</div>` : "");
+  const row = (key, value, cls = "") => `<dt>${esc(t(key))}</dt><dd${cls ? ` class="${cls}"` : ""}>${value}</dd>`;
+  const body = "<dl>" + row("dossier.speed", `<b>${track.speed} ${t("unit.ms")}</b> · ${Math.round(track.speed * 3.6)} ${t("unit.kmh")}`) +
+    row("dossier.altitude", track.alt_known === false ? esc(t("dossier.alt_unknown")) : Math.round(track.z) + " " + t("unit.m")) +
+    (track.alt_known === false ? "" : row("dossier.vspeed", `${track.vz > 0 ? "+" : ""}${track.vz} ${t("unit.ms")}${track.ttg ? esc(t("dossier.to_ground", { n: track.ttg })) : ""}`, track.diving ? "CRITICAL" : "")) +
+    row("dossier.course", heading(track)) +
+    row("dossier.level", LEVEL_TEXT[track.level], track.level) +
+    row("dossier.confirmed_by", esc(track.kinds.map(k => KIND_TEXT[k] || k).join(", ") || "—")) + "</dl>" +
+    `<details${detailsOpen ? " open" : ""}><summary>${esc(t("dossier.more"))}</summary><dl>` +
+    row("dossier.coords", `${ll[1].toFixed(5)}, ${ll[0].toFixed(5)}`) +
+    row("dossier.error", `±${track.err} ${t("unit.m")}`) +
+    row("dossier.score", String(track.score)) + "</dl></details>" + ident;
   return { head, body };
 }
 
 // Досьє — спливаюче вікно, привʼязане до цілі: летить разом із нею. Його каркас будується один раз (інакше щоразу
 // знищувався б canvas із 3D-моделлю), оновлюються лише текстові частини.
-function fillDossier(p, t) {
-  const parts = dossierParts(t);
+function fillDossier(p, track) {
+  const parts = dossierParts(track);
   p._head.innerHTML = parts.head;
   p._body.innerHTML = parts.body;
   const det = p._body.querySelector("details");
   if (det) det.addEventListener("toggle", () => { detailsOpen = det.open; });
-  const side = SIDE[t.side] || SIDE.unknown, ghost = !t.shape;
+  const side = SIDE[track.side] || SIDE.unknown, ghost = !track.shape;
   const v = ensureViewer(p._view);
   p._view.hidden = !v;
   if (v) {
-    setDroneModel(v, t.shape || "quad", side.color, ghost);
-    p._cap.textContent = ghost ? "модель невідома · умовний силует" : "силует класу, не точна копія · тягніть";
+    setDroneModel(v, track.shape || "quad", side.color, ghost);
+    p._cap.textContent = ghost ? t("viewer.unknown_model") : t("viewer.class_shape");
     startViewer();
   }
 }
 
 // Досьє високе (3D-модель + дані) і відкривається НАД ціллю: якщо ціль надто високо чи скраю, зсуваємо карту,
 // щоб вікно не обрізалось краєм екрана.
-function ensureFits(p, t) {
+function ensureFits(p, track) {
   if (S.popup !== p) return;
   const el = p.getElement(), box = S.map.getContainer();
   const W = box.clientWidth, H = box.clientHeight, h = el.offsetHeight + 34, half = el.offsetWidth / 2 + 12;
   if (h + 20 > H) return;   // карта замала для такого вікна: нічого не вдієш
-  const pt = S.map.project(toLL(t.x, t.y));
+  const pt = S.map.project(toLL(track.x, track.y));
   const dx = Math.max(half, Math.min(W - half, pt.x)), dy = Math.max(h + 20, Math.min(H - 40, pt.y));
   if (Math.abs(dx - pt.x) < 2 && Math.abs(dy - pt.y) < 2) return;
-  S.map.easeTo({ center: toLL(t.x, t.y), offset: [dx - W / 2, dy - H / 2], duration: 450 });
+  S.map.easeTo({ center: toLL(track.x, track.y), offset: [dx - W / 2, dy - H / 2], duration: 450 });
 }
 
 export function updateDossier() {
@@ -78,8 +80,8 @@ export function updateDossier() {
     if (S.popup) { const p = S.popup; S.popup = null; stopViewer(); p.remove(); }
     return;
   }
-  const t = S.state && S.state.tracks.find(tt => tt.id === S.selected);
-  if (!t || !S.map) {
+  const track = S.state && S.state.tracks.find(tt => tt.id === S.selected);
+  if (!track || !S.map) {
     if (S.popup) { const p = S.popup; S.popup = null; stopViewer(); p.remove(); }
     return;
   }
@@ -90,13 +92,13 @@ export function updateDossier() {
     p._head = el.querySelector(".dhead"); p._view = el.querySelector(".viewer"); p._cap = el.querySelector(".vcap"); p._body = el.querySelector(".dbody");
     p.on("close", () => { if (S.popup === p) { S.popup = null; stopViewer(); S.selected = null; refreshSelection(); } });
     S.popup = p;
-    p.setLngLat(toLL(t.x, t.y)).setDOMContent(el).addTo(S.map);
-    fillDossier(p, t);
-    requestAnimationFrame(() => ensureFits(p, t));
+    p.setLngLat(toLL(track.x, track.y)).setDOMContent(el).addTo(S.map);
+    fillDossier(p, track);
+    requestAnimationFrame(() => ensureFits(p, track));
     return;
   }
-  S.popup.setLngLat(toLL(t.x, t.y));
-  fillDossier(S.popup, t);
+  S.popup.setLngLat(toLL(track.x, track.y));
+  fillDossier(S.popup, track);
 }
 
 function refreshSelection() {
@@ -121,7 +123,7 @@ export async function revealAnswer(el, text) {
 export function toast(a) {
   const el = document.createElement("div");
   el.className = "toast " + a.level;
-  el.textContent = a.text || ((a.level === "CRITICAL" ? "ЗАГРОЗА: " : "Увага: ") + "ціль #" + a.track_id + " — " + a.zone);
+  el.textContent = a.text || (a.level === "CRITICAL" ? t("toast.critical", { id: a.track_id, zone: serverText(a.zone) }) : t("toast.warning", { id: a.track_id, zone: serverText(a.zone) }));
   document.getElementById("toast").appendChild(el);
   setTimeout(() => el.remove(), 6000);
 }
