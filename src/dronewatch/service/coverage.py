@@ -15,6 +15,8 @@ MIN_CROSS = math.radians(20)   # під яким кутом мають пере�
 MAX_CELLS = 6000               # стеля клітинок у відповіді: розмір клітинки росте, поки зони не вміщуються
 MAX_GRID = 1_500_000           # стеля сітки навколо всіх зон (охоплювальний прямокутник)
 TARGET_ALT_M = 30.0            # на якій висоті над землею рахуємо видимість цілі: типова висота польоту дрона
+FLOOR_BINS_M = (10, 30, 60, 120)   # межі груп для карти «з якої висоти видно»; ті самі кольори в editor.js
+FLOOR_CEIL_M = 500             # поріг, вищий за це, показуємо як «не видно»: дрон так високо тут уже не питання
 
 
 def _grid_size(zones: list[Any]) -> float:
@@ -30,13 +32,23 @@ def _grid_size(zones: list[Any]) -> float:
     return size
 
 
-def _los_info(los: LineOfSight | None) -> dict[str, bool]:
+def _los_info(los: LineOfSight | None) -> dict[str, Any]:
+    trees = None if los is None else los.trees
     return {"los": los is not None, "buildings": los is not None and los.buildings is not None,
-            "terrain": los is not None and los.terrain is not None}
+            "terrain": los is not None and los.terrain is not None, "trees": trees is not None,
+            "tree_height_m": None if trees is None else trees.assumed_height}
+
+
+def _floor_info(lowest: Any) -> dict[str, Any]:
+    """Пороги по клітинках і частки груп: до 10, 30, 60, 120 м, вище, не видно."""
+    meters = [math.ceil(v - 1e-6) if v <= FLOOR_CEIL_M else None for v in lowest]
+    bins = [len(FLOOR_BINS_M) + 1 if m is None else sum(m > edge for edge in FLOOR_BINS_M) for m in meters]
+    share = [round(bins.count(k) / len(bins) * 100, 1) if bins else 0.0 for k in range(len(FLOOR_BINS_M) + 2)]
+    return {"floor": meters, "floor_stats": share}
 
 
 def coverage(sensors: list[Sensor], zones: list[Zone] | None = None, los: LineOfSight | None = None,
-             target_alt: float = TARGET_ALT_M) -> dict[str, Any]:
+             target_alt: float = TARGET_ALT_M, floor: bool = False) -> dict[str, Any]:
     """Клас кожної клітинки буферних зон (зони виводяться з радарів, див. layout.derive_zones):
     strong: радар І (тріангуляція пеленгами або другий радар) І RF, тобто позиція з висотою, запасний канал і ідентифікація;
     good: є радар (позиція й висота); weak: покриває лише пеленговий датчик чи пара без надійного перетину (грубо, без висоти);
@@ -44,11 +56,15 @@ def coverage(sensors: list[Sensor], zones: list[Zone] | None = None, los: LineOf
     zones: зони рушія (бойовий режим бере їх із конфігу); без них зони виводяться з радарів, як у редакторі розстановки.
     los: рельєф і/або будинки; тоді радар і RF бачать ціль на висоті target_alt над землею лише якщо промінь не заходить під землю
     й не впирається в будинок (акустика не затуляється: звук огинає будинки). Без них лінія видимості не рахується, і відповідь
-    каже про це: los false, а buildings/terrain показують, що саме враховано."""
+    каже про це: los false, а buildings/terrain показують, що саме враховано.
+    floor: ще й для кожної клітинки найменша висота цілі над землею (м, вгору до цілого), з якої її бачить хоч один радар чи RF
+    (None: ні з якої до FLOOR_CEIL_M). Акустика не рахується: вона не затуляється й сховала б усі дірки. Вертикальний сектор
+    радара не моделюється."""
     zones = [z for z in (derive_zones(sensors) if zones is None else zones) if z.level == "WARNING"]
     if not zones:
         empty = dict.fromkeys(CLASS_NAMES, 0.0) | {"total": 0, "ident": 0.0}
-        return {"cell": 0.0, "cells": [], **_los_info(los), "target_alt_m": target_alt, "stats": empty}
+        none = {"floor": [], "floor_stats": [0.0] * (len(FLOOR_BINS_M) + 2)} if floor else {}
+        return {"cell": 0.0, "cells": [], **_los_info(los), "target_alt_m": target_alt, "stats": empty, **none}
     size = _grid_size(zones)
     x0 = math.floor(min(z.center[0] - z.radius for z in zones) / size)
     x1 = math.ceil(max(z.center[0] + z.radius for z in zones) / size)
@@ -64,6 +80,7 @@ def coverage(sensors: list[Sensor], zones: list[Zone] | None = None, los: LineOf
 
     radars = np.zeros(n, int)
     rf = np.zeros(n, bool)
+    lowest = np.full(n, np.inf)
     bearings: list[tuple[Any, Any]] = []   # (покриває?, напрямок на датчик) для кожного пеленгового датчика
     for s in sensors:
         dx, dy = s.pos[0] - cx, s.pos[1] - cy
@@ -73,6 +90,10 @@ def coverage(sensors: list[Sensor], zones: list[Zone] | None = None, los: LineOf
         if s.fov < 2 * np.pi - 1e-9:   # секторний датчик бачить лише в межах свого кута огляду
             off = np.abs((np.arctan2(-dy, -dx) - s.heading + np.pi) % (2 * np.pi) - np.pi)
             seen &= off <= s.fov / 2
+        if floor and s.label in ("radar", "rf") and seen.any():   # до відсіву за target_alt: поріг від нього не залежить
+            reach = np.flatnonzero(seen)
+            alt = np.zeros(len(reach)) if los is None else los.min_visible_alt(s.pos, cx[reach], cy[reach])
+            lowest[reach] = np.minimum(lowest[reach], alt)
         if los is not None and s.label in ("radar", "rf") and seen.any():
             idx = np.flatnonzero(seen)
             seen[idx] = los.visible(s.pos, cx[idx], cy[idx], target_alt)
@@ -98,4 +119,4 @@ def coverage(sensors: list[Sensor], zones: list[Zone] | None = None, los: LineOf
     stats["total"] = n
     stats["ident"] = round(float(np.mean(rf)) * 100, 1) if n else 0.0   # частка зони, де RF може визначити модель дрона
     return {"cell": size, "cells": [[int(a), int(b), int(c)] for a, b, c in zip(ix, iy, cls, strict=True)],
-            **_los_info(los), "target_alt_m": target_alt, "stats": stats}
+            **_los_info(los), "target_alt_m": target_alt, "stats": stats, **(_floor_info(lowest) if floor else {})}

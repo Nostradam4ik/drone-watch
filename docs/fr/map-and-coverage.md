@@ -1,0 +1,171 @@
+# Carte et couverture
+
+[← Retour au README](../../README.fr.md) · [English](../en/map-and-coverage.md)
+
+## Carte hors ligne
+
+Le tableau de bord affiche une vraie carte 3D autour du site (MapLibre). Le réglage `origin: {lat, lon}` indique où se trouve
+sur la Terre le point (0, 0) des coordonnées des capteurs (`position` est en mètres : est, nord). Par défaut : la tour Eiffel,
+à Paris.
+
+La carte tient dans **un seul fichier à vous** au lieu de venir d'un serveur tiers : un serveur de tuiles externe voit quelle
+zone l'opérateur observe, et la carte disparaît sans Internet. Générez le fichier une fois, là où Internet est disponible :
+
+```sh
+pip install -e ".[map]"
+dronewatch-mapbuild --lat 48.8584 --lon 2.2945 --radius-km 12 --out data/map/paris.pmtiles   # ~60 Mo, 3 minutes
+```
+
+Le service trouve seul `data/map/paris.pmtiles` (le chemin est `map.pmtiles` ; docker-compose monte `./data/map` dans le
+conteneur). `/api/config` indique le mode de carte :
+
+- **offline** : votre propre fichier, aucune requête externe (le service sert la carte, les libellés et les polices ; le
+  fichier de carte exige une connexion) ;
+- **online** : pas de fichier, mais `map.online_tiles: true` est activé volontairement : les tuiles viennent alors
+  d'OpenFreeMap, qui voit la zone ;
+- **none** (par défaut sans fichier) : pas de fond de carte, seulement les zones, les capteurs et les cibles.
+
+Données : © les contributeurs d'OpenStreetMap (ODbL), build Protomaps. Polices : Noto Sans, Space Grotesk, JetBrains Mono
+(SIL OFL).
+
+## Éditeur de disposition des capteurs (démo uniquement)
+
+En `mode: demo`, le bouton « ✎ Placer », à côté du titre des capteurs, ouvre l'éditeur : choisissez
+un type et cliquez sur la carte pour ajouter un capteur ; faites-le glisser pour le déplacer ; `×` dans la liste le supprime ;
+« Rétablir par défaut » rétablit les capteurs d'origine.
+
+Les zones sont déduites des radars (le mode démo ne lit pas les zones de la configuration) : autour de chaque radar, une zone
+tampon (40 % de sa portée, « attention ») et une zone critique (1/6 de sa portée, « menace ») ; pour un radar de 1500 m, soit
+600 et 250 m. Ajoutez, déplacez ou supprimez un radar et ses zones suivent. Sans radar (capteurs de relèvement seuls), des
+zones de 600 et 250 m sont placées autour du centre des capteurs.
+
+Les capteurs de la palette sont idéaux : sans biais ni retard. Chaque modification est une nouvelle disposition complète
+(`PUT /api/layout` ; `DELETE /api/layout` rétablit celle d'origine) : le serveur la valide (12 capteurs au plus, à moins de
+5 km du centre, au moins un radar ou deux capteurs de relèvement), relance la simulation et ouvre une nouvelle session de
+pistage. En `mode: live`, l'éditeur est indisponible (409) : les capteurs réels ont des clés et des ACL sur le broker et sont
+définis dans la configuration.
+
+Avec Docker, `docker compose --profile sandbox up -d --build` lance une démo sur https://localhost:8001 (profil `sandbox`,
+configuration `deploy/config.demo.yaml`, sans utilisateurs, donc en lecture seule) à côté du service réel sur le port 8000.
+Sans Docker : `python -m uvicorn dronewatch.service.app:app --port 8001`.
+
+## Couverture de la zone tampon
+
+La zone tampon est toujours colorée selon la couverture, en mode démo comme en mode réel (`GET /api/coverage` pour les capteurs
+actuels, `POST` pour une disposition en cours de déplacement dans l'éditeur ; calcul côté serveur ; désactivable par une case
+dans la légende) :
+
+| Classe | Signification |
+|---|---|
+| complète | radar + triangulation par relèvements ou second radar + identification RF |
+| bonne | un radar : position et altitude |
+| faible | capteurs de relèvement seuls : approximatif, sans altitude |
+| aveugle | personne ne voit |
+
+Les relèvements sont jugés fiables quand ils se croisent à 20° ou plus ; des capteurs alignés avec la cible ne donnent que
+« bonne ». Le panneau latéral affiche la part de chaque classe et la part où le RF peut identifier le modèle du drone.
+
+## À partir de quelle hauteur un drone est vu
+
+Une case dans la légende recolore la même zone : pour chaque cellule, la hauteur minimale **au-dessus du sol** à partir de
+laquelle (et au-dessus) au moins un radar ou un capteur RF voit le drone, par tranches : jusqu'à 10, 30, 60, 120 m, au-delà,
+et « non vu » (jusqu'à 500 m). On voit ainsi où un drone pourrait voler bas sans être remarqué. Le calcul est exact le long de
+chaque rayon et n'est fait que sur demande (`/api/coverage?floor=true`).
+
+L'acoustique n'est pas comptée (rien ne la masque), le champ de vision vertical du radar n'est pas modélisé, le RF ne donne
+qu'une direction, et les parties de bâtiments en surplomb sont considérées comme pleines. Sans fichiers de bâtiments et de
+relief, la vue ne montre que la portée et le secteur, et le tableau de bord le dit.
+
+## Et si les arbres masquaient la vue
+
+Une case distincte, décochée par défaut (`/api/coverage?trees=true`), recalcule la couverture et les hauteurs comme si les
+arbres et les bois étaient opaques. Le fichier est généré à partir de la même carte hors ligne :
+
+```sh
+dronewatch-trees --pmtiles data/map/paris.pmtiles --out data/map/trees.npz   # ~8 Mo pour Paris
+```
+
+C'est un **pire cas fondé sur des hypothèses, pas des données d'obstacles**. La carte ne connaît que l'emplacement des arbres
+et le contour des bois. Hypothèses : même hauteur `map.tree_height_m` (12 m) pour tous, un arbre isolé occupe environ 5×5 m,
+les bois sont pleins (clairières ignorées). Un signal peut traverser en partie le feuillage, ce que le modèle ignore. Les
+broussailles ne sont pas comptées, ni les arbres à moins de 10 m d'un capteur (un bois masque tout de même au-delà, même si le
+capteur s'y trouve). Le résultat réel se situe en général entre la carte sans arbres et la carte avec, mais des arbres plus
+hauts que l'hypothèse pourraient masquer davantage. Le pisteur et les alertes ignorent les arbres. Sans le fichier, le tableau
+de bord indique que les arbres NE sont PAS pris en compte.
+
+## Bâtiments
+
+Avec un fichier de contours des bâtiments, le radar et le RF ne voient une cible que si aucun bâtiment plus haut ne se trouve
+entre eux et elle (à la hauteur `map.target_alt_m`, 30 m par défaut) ; les cellules derrière des bâtiments deviennent plus
+faibles ou aveugles. Le fichier est tiré de la même carte hors ligne, sans nouveau téléchargement :
+
+```sh
+dronewatch-buildings --pmtiles data/map/paris.pmtiles --out data/map/buildings.npz   # ~40 Mo, une demi-minute
+```
+
+La hauteur du capteur au-dessus du sol est la troisième coordonnée de `position: [est, nord, hauteur]` (champ `height` dans
+l'éditeur) ; un radar sur un toit ou un mât voit par-dessus les bâtiments plus bas.
+
+Limites du modèle : les cours intérieures sont ignorées, les arbres ne comptent que via la case optionnelle ci-dessus ;
+OpenStreetMap ne connaît pas la hauteur de la plupart des bâtiments, qui reçoivent 10 m par hypothèse (indiqué dans le résumé
+de l'outil) : c'est une estimation, pas une garantie ; les capteurs acoustiques ne sont pas masqués (le son contourne les
+bâtiments). Sans le fichier, la couverture ignore les bâtiments, la réponse contient `los: false` en l'absence d'autres données
+d'obstacles, et l'éditeur le signale. Cela ne concerne que la couverture : la règle du pisteur « le radar aurait dû le voir »
+ne dépend pas des bâtiments.
+
+## Relief
+
+Un fichier séparé des altitudes du sol, lui aussi généré une fois (Internet n'est nécessaire que pour le téléchargement) :
+
+```sh
+dronewatch-dem --lat 48.8584 --lon 2.2945 --radius-km 12 --out data/map/dem.npz   # ~2,5 Mo, quelques secondes
+```
+
+Source : tuiles publiques Terrarium (AWS Open Data, collection Mapzen : SRTM NASA/USGS, GMTED2010, modèles nationaux), environ
+25 m par pixel au zoom 12 ; le service (`map.dem`) lit le fichier avec numpy seul. Avec lui, un rayon qui passerait sous le sol
+est bloqué : une colline masque ce qui se trouve derrière, et un radar au sommet voit en contrebas. Les bâtiments reposent sur
+le sol (hauteur du toit = sol + hauteur du bâtiment). Les hauteurs du capteur et de la cible sont mesurées depuis le sol à leur
+emplacement. La précision altimétrique est d'environ ±5 à 10 m (en ville, SRTM capte aussi les toits) ; la courbure terrestre
+est ignorée (environ 0,3 m sur 2 km). **Hors du fichier, la hauteur est inconnue et la visibilité y est considérée comme
+bloquée** (mieux vaut ne pas promettre de couverture que d'en promettre trop) : un capteur hors du fichier ne couvre rien. Le
+rayon du fichier doit englober les zones et les capteurs. À Paris, ville plate, l'effet est faible (environ 100 m de dénivelé
+sur 12 km) ; en collines et en montagne, il est déterminant.
+
+### Le relief dans le pisteur
+
+Mode réel uniquement (le simulateur de démo vit sur un sol plat). Le même `map.dem` ramène dans un seul référentiel d'altitude
+des capteurs posés sur des sols différents. L'altitude d'une cible sur le tableau de bord, dans les alertes et les rejeux est la
+hauteur **au-dessus du sol sous la cible** ; le temps avant impact et le point d'impact sont calculés jusqu'à l'intersection
+avec la pente ; un piqué est détecté d'après la descente réelle, si bien qu'un vol en palier au-dessus d'une colline n'en est
+pas un. Là où le fichier ne couvre pas, l'altitude est affichée comme inconnue.
+
+Si le fichier ne couvre pas le point (0, 0) ou l'un des capteurs, ou s'il est illisible, le pisteur considère tout le sol comme
+plat, journalise une `ERROR`, et le tableau de bord affiche un bandeau rouge avec la raison (`terrain_error` dans la trame
+d'état ; `/api/config` → `terrain: false`). Sans aucun fichier, pas de bandeau : c'est le modèle plat ordinaire. `position[2]`
+est la hauteur du capteur au-dessus du sol qui le porte : n'y mettez pas d'altitude absolue, le fichier l'ajoute. Cela n'a été
+vérifié que sur un relief artificiel dans les tests, pas sur des enregistrements réels.
+
+## Modèles de radars réels
+
+Le groupe « modèles réels » de la palette contient des radars aux caractéristiques publiées : Robin Radar IRIS, Echodyne
+EchoGuard, Blighter A422 (180°) et A402 (90°). Leurs fiches techniques sont conservées localement dans `docs/datasheets/`
+(exclu de git : les PDF ne sont pas versionnés, les sources sont listées dans `sources`).
+
+Règle du catalogue (`SENSOR_TYPES`, champ `real`, vérifiée par `tests/test_catalog.py`) : chaque paramètre de simulation
+(portée, secteur, précision, probabilité de détection, fausses alarmes) est soit confirmé par la fiche technique (`known`), soit
+marqué comme hypothèse (`assumed`), et le tableau de bord l'affiche à côté des sources. Ce que la fiche indique sans que la
+simulation le modélise (site, fréquence de rafraîchissement, classification) va dans `extra`. Pour les modèles réels,
+`max_range` est la portée de détection d'un petit drone selon la fiche (quand elle existe), et non la portée technique du radar.
+C'est souvent une borne basse (« plus de 1 km »), la valeur réelle peut donc différer. Pour ajouter un modèle, placez sa fiche
+dans `docs/datasheets/` (localement) et ne saisissez que ce qu'elle contient.
+
+## Secteur de vision
+
+Un capteur peut regarder un secteur plutôt que tout autour : `heading` (degrés de compas, nord = 0) et largeur `fov_deg`. Hors
+du secteur, il ne voit rien, ni en simulation ni dans la couverture, et le pisteur n'attend pas de confirmation de sa part. Dans
+l'éditeur, un capteur à secteur porte une poignée blanche sur son axe de visée : faites-la glisser pour le tourner. La palette
+propose un « radar sectoriel 120° » générique (paramètres du radar moyen ; aucun modèle précis). En `mode: live`, le secteur se
+règle avec `heading_deg` et `fov_deg` à côté du capteur (360 par défaut, tout autour) ; l'émulateur les lit dans `/api/config`.
+
+Types : radar longue portée (3000 m, précision grossière), moyen (1500 m), courte portée (800 m, précis), détecteur RF,
+acoustique.

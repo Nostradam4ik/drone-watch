@@ -25,6 +25,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 PASSWORD = "browser-test-password-1"
+UK = "uk-UA"   # більшість тестів перевіряють українські підписи; EN і FR перевіряються окремо в кінці файлу
 ROLES = ("viewer", "operator", "admin")
 pytestmark = pytest.mark.browser
 
@@ -176,7 +177,7 @@ def dash_as(server: dict[str, Any], browser: Any) -> Iterator[Any]:
     ctxs: list[Any] = []
 
     def make(role: str) -> Dashboard:
-        ctx = browser.new_context(reduced_motion="reduce", viewport={"width": 1400, "height": 900})
+        ctx = browser.new_context(reduced_motion="reduce", viewport={"width": 1400, "height": 900}, locale=UK)
         ctxs.append(ctx)
         page = ctx.new_page()
         errors = watch_errors(page)
@@ -205,7 +206,7 @@ def dash(dash_as: Any) -> Iterator[Dashboard]:
 
 # ---------- живий сервер ----------
 def test_page_loads_and_shows_live_tracks_from_the_real_websocket(server, browser):
-    ctx = browser.new_context()
+    ctx = browser.new_context(locale=UK)
     page = ctx.new_page()
     errors = watch_errors(page)
     assert sign_in(page, server["base"], "admin") == 200
@@ -221,7 +222,7 @@ def test_page_loads_and_shows_live_tracks_from_the_real_websocket(server, browse
 
 
 def test_sensor_height_is_edited_and_saved_with_the_layout(server, browser):
-    ctx = browser.new_context()
+    ctx = browser.new_context(locale=UK)
     page = ctx.new_page()
     errors = watch_errors(page)
     assert sign_in(page, server["base"], "admin") == 200
@@ -250,7 +251,7 @@ def test_sensor_height_is_edited_and_saved_with_the_layout(server, browser):
 
 
 def test_static_app_files_load_without_404(server, browser):
-    ctx = browser.new_context()
+    ctx = browser.new_context(locale=UK)
     page = ctx.new_page()
     failed: list[str] = []
     assert sign_in(page, server["base"], "admin") == 200
@@ -312,6 +313,98 @@ def test_lost_radar_shows_degraded_banner(dash):
     expect(dash.page.locator("#tab-sensors")).to_have_class("warn")   # placeholder
     tab(dash.page, "sensors")
     expect(dash.page.locator("#sensors .sensor.LOST").first).to_contain_text("42 с")
+
+
+def test_broken_terrain_shows_a_banner_until_it_is_fixed(dash):
+    banner = dash.page.locator("#terrain-warn")
+    dash.push(dash.state(terrain_error=None))
+    expect(banner).to_be_hidden()
+    dash.push(dash.state(terrain_error="датчик <b>rf1</b> поза файлом рельєфу"))
+    expect(banner).to_be_visible()
+    expect(banner).to_contain_text("Рельєф не враховано")
+    expect(banner).to_contain_text("датчик <b>rf1</b>")   # лише текст, не розмітка
+    dash.push(dash.state(terrain_error=None))
+    expect(banner).to_be_hidden()
+
+
+def test_visibility_floor_view_replaces_coverage_classes_and_says_what_it_ignores(dash):
+    asked: list[str] = []
+
+    def answer(route):
+        asked.append(route.request.url)
+        body = {"cell": 60.0, "cells": [[0, 0, 2], [1, 0, 0]], "los": True, "buildings": True, "terrain": False, "target_alt_m": 30.0,
+                "stats": {"blind": 50.0, "weak": 0.0, "good": 50.0, "strong": 0.0, "total": 2, "ident": 0.0}}
+        if "floor=true" in route.request.url:
+            body |= {"floor": [8, None], "floor_stats": [50.0, 0.0, 0.0, 0.0, 0.0, 50.0]}
+        route.fulfill(json=body)
+
+    dash.page.route("**/api/coverage*", answer)
+    dash.page.locator("#legend-toggle").click()
+    stats = dash.page.locator("#cov-stats")
+    dash.page.locator("#cov-floor").check()
+    expect(stats).to_contain_text("до 10 м")
+    expect(stats).to_contain_text("не видно")
+    expect(stats).to_contain_text("Акустика не врахована")
+    expect(stats).to_contain_text("будинків")
+    expect(stats).not_to_contain_text("сліпа зона")
+    assert "floor=true" in asked[-1]
+    dash.page.locator("#cov-floor").uncheck()
+    expect(stats).to_contain_text("сліпа зона")
+    assert "floor" not in asked[-1]
+
+
+def test_slow_coverage_answer_is_not_buried_by_newer_identical_requests(dash):
+    """Кадри стану приходять кожні 0,5 с. Поки відповідь про покриття ще летить, такий самий запит не повторюється: інакше
+    кожна відповідь ставала «застарілою», і на повільному сервері чи мережі підсвітка не зʼявлялась ніколи."""
+    held: list[Any] = []
+    dash.page.route("**/api/coverage*", lambda route: held.append(route))   # відповідь не віддаємо, доки самі не вирішимо
+    dash.page.locator("#legend-toggle").click()
+    dash.page.locator("#cov-floor").check()
+    for _ in range(8):
+        dash.push(dash.state())
+        dash.page.wait_for_timeout(250)
+    asked = [r for r in held if "floor=true" in r.request.url]   # перед галочкою міг летіти ще запит звичайного покриття
+    assert len(asked) == 1, f"однакових запитів, поки перший ще летить: {len(asked)}"
+    asked[0].fulfill(json={"cell": 60.0, "cells": [[0, 0, 2]], "los": True, "buildings": True, "terrain": True, "target_alt_m": 30.0,
+                          "stats": {"blind": 0.0, "weak": 0.0, "good": 100.0, "strong": 0.0, "total": 1, "ident": 0.0},
+                          "floor": [8], "floor_stats": [100.0, 0.0, 0.0, 0.0, 0.0, 0.0]})
+    expect(dash.page.locator("#cov-stats")).to_contain_text("до 10 м")
+
+
+def test_trees_checkbox_asks_for_a_worst_case_and_never_pretends_trees_were_counted(dash):
+    asked: list[str] = []
+    have_file = {"yes": True}
+
+    def answer(route):
+        url = route.request.url
+        asked.append(url)
+        used = "trees=true" in url and have_file["yes"]
+        body = {"cell": 60.0, "cells": [[0, 0, 2]], "los": True, "buildings": True, "terrain": True, "target_alt_m": 30.0,
+                "trees": used, "tree_height_m": 12.0 if used else None,
+                "stats": {"blind": 0.0, "weak": 0.0, "good": 100.0, "strong": 0.0, "total": 1, "ident": 0.0}}
+        if "floor=true" in url:
+            body |= {"floor": [8], "floor_stats": [100.0, 0.0, 0.0, 0.0, 0.0, 0.0]}
+        route.fulfill(json=body)
+
+    dash.page.route("**/api/coverage*", answer)
+    dash.page.locator("#legend-toggle").click()
+    stats, trees = dash.page.locator("#cov-stats"), dash.page.locator("#cov-trees")
+    expect(trees).not_to_be_checked()   # за замовчуванням вимкнено: це припущення, а не дані
+    trees.check()
+    expect(stats).to_contain_text("Гірший випадок")
+    expect(stats).to_contain_text("12 м: це припущення")
+    assert "trees=true" in asked[-1] and "floor" not in asked[-1]
+    dash.page.locator("#cov-floor").check()   # обидві галочки разом
+    expect(stats).to_contain_text("до 10 м")
+    expect(stats).to_contain_text("12 м: це припущення")
+    expect(stats).not_to_contain_text("Дерева, дроти")
+    assert "floor=true" in asked[-1] and "trees=true" in asked[-1]
+    trees.uncheck()
+    expect(stats).to_contain_text("Дерева, дроти й мости не враховані")
+    expect(stats).not_to_contain_text("припущення")
+    have_file["yes"] = False
+    trees.check()
+    expect(stats).to_contain_text("Дерева НЕ враховано")
 
 
 def test_legend_toggles(dash):
@@ -423,7 +516,7 @@ def test_ai_answer_is_rendered_as_safe_markdown_with_tool_chips(dash):
     expect(answer).to_contain_text("<b>x</b>")   # HTML від моделі лишається текстом
     expect(answer.locator(".tool-chip")).to_have_text("get_incident_stats")
     expect(dash.page.locator("#ai-log .ai-q")).to_have_text("що в зоні A?")
-    assert asked == [{"question": "що в зоні A?"}]
+    assert asked == [{"question": "що в зоні A?", "lang": "uk"}]
 
 
 def test_ai_unavailable_is_reported(dash):
@@ -682,7 +775,7 @@ def test_selected_tab_is_remembered_and_lost_sensor_marks_its_tab(dash):
 
 # ---------- плавний рух цілей ----------
 def test_targets_glide_between_scan_frames(server, browser):
-    ctx = browser.new_context()   # без reduced_motion: саме він вимикає згладжування
+    ctx = browser.new_context(locale=UK)   # без reduced_motion: саме він вимикає згладжування
     page = ctx.new_page()
     errors = watch_errors(page)
     assert sign_in(page, server["base"], "viewer") == 200
@@ -737,3 +830,177 @@ def test_untrusted_lost_text_is_escaped_and_forecast_toggle_exists(dash):
     assert dash.page.evaluate("window.__pwned") is None
     dash.page.locator("#legend-toggle").click()
     expect(dash.page.locator("#fc-on")).to_be_checked()   # прогноз за замовчуванням увімкнено
+
+
+# ---------- мови: EN, FR, UK ----------
+# усе, що людина може прочитати: видимий і прихований у цю мить текст, підказки, підписи для читачів екрана, поля
+ALL_TEXT = """() => {
+  const out = [document.title];
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) if (!walker.currentNode.parentElement.closest("script, style")) out.push(walker.currentNode.textContent);
+  for (const el of document.querySelectorAll("[title], [aria-label], [placeholder]"))
+    for (const a of ["title", "aria-label", "placeholder"]) if (el.hasAttribute(a)) out.push(el.getAttribute(a));
+  return out.map(s => s.trim()).filter(s => /[Ѐ-ӿ]/.test(s));
+}"""
+
+
+def open_in(server: dict[str, Any], browser: Any, locale: str, role: str = "operator") -> tuple[Any, Dashboard]:
+    """Дашборд у браузері з такою мовою; WebSocket підмінено, кадри шле тест."""
+    ctx = browser.new_context(reduced_motion="reduce", viewport={"width": 1400, "height": 900}, locale=locale)
+    page = ctx.new_page()
+    errors = watch_errors(page)
+    assert sign_in(page, server["base"], role) == 200
+    d = Dashboard(page, server["cfg"])
+    d.errors = errors
+
+    def on_ws(ws: WebSocketRoute) -> None:
+        d.ws = ws
+    ctx.route_web_socket("**/ws", on_ws)
+    page.goto(server["base"] + "/")
+    expect(page.locator("#conn")).to_have_class("chip live")
+    return ctx, d
+
+
+def server_made_frame(d: Dashboard) -> dict[str, Any]:
+    """Кадр, у якому все, що сервер присилає українською, справжнє: моделі дронів з каталогу, назви зон, калібрування."""
+    from dronewatch.service.catalog import DRONES
+    geran, lancet = DRONES["geran-2"], DRONES["lancet-3"]
+    dive = track(7, "CRITICAL", "enemy", model="geran-2", model_name=geran["name"], country=geran["country"],
+                 drone_kind=geran["kind"], diving=True, vz=-12.0, ttg=5.0, forecast=[{"t": 5, "x": 1, "y": 1, "r": 9}] * 3)
+    unknown = track(8, "WARNING", "unknown", model=None, model_name=None, country=None, drone_kind=None, identified_by=None,
+                    alt_known=False, identity_conflict=False)
+    sensors = [{"id": s["id"], "label": s["label"], "state": "LOST" if s["kind"] == "radar" else "OK", "age_s": 9.0}
+               for s in d.cfg["sensors"]]
+    lost = [{"id": 3, "age": 4.0, "reason": "dive", "x": 0, "y": 0, "z": 10, "vx": 1, "vy": 1, "model_name": lancet["name"],
+             "side": "enemy", "level": "WARNING", "err": 5, "search": {"fx": 10, "fy": 10, "r": 20}}]
+    alerts = [alert(1, 7, zone="Критична зона radar1", model_name=geran["name"], side="enemy"),
+              alert(2, 8, level="WARNING", zone="Буферна зона", status="confirmed", reviewed_by="operator", reviewed_at=1795352400.0,
+                    model=None, model_name=None)]
+    frame = d.state([dive, unknown], alerts, sensors, lost=lost, terrain_error="датчик rf1 поза файлом рельєфу",
+                    mqtt={"host": "broker", "tls": False, "connected": True, "idle_s": 30})
+    frame["calibration"] = {"done": True, "note": "еталонний політ + компенсація затримок"}
+    frame["stats"] |= {"events_unauthorized": 3, "events_dropped": 5, "tracks_capped": 1}
+    return frame
+
+
+@pytest.mark.parametrize(("locale", "lang", "expected"), [
+    ("en-US", "en", ["connected", "THREAT", "HOSTILE", "Critical zone radar1", "Geran-2", "Terrain is NOT applied: sensor rf1 is outside",
+                     "Contact lost", "reference flight", "probably crashed"]),
+    ("fr-FR", "fr", ["connecté", "MENACE", "HOSTILE", "Zone critique radar1", "Geran-2", "Relief NON pris en compte : le capteur rf1",
+                     "Contact perdu", "vol de référence", "probablement tombée"]),
+])
+def test_nothing_in_ukrainian_is_left_on_screen_in_english_and_french(server, browser, locale, lang, expected):
+    ctx, d = open_in(server, browser, locale)
+    page = d.page
+    frame = server_made_frame(d)
+    d.push(frame)
+    expect(page.locator("#alerts .alert").first).to_be_visible()
+    page.locator("#legend-toggle").click()
+    tab(page, "sensors")
+    page.locator("#sensors .sensor").first.click()   # розгортає опис датчика
+    page.evaluate("document.querySelectorAll('details').forEach(el => el.open = true)")
+    tab(page, "tracks")
+    page.locator("#tbody tr").first.click()   # досьє цілі
+    expect(page.locator(".dossier .ttl")).to_be_visible()
+    d.push(frame)
+    page.wait_for_timeout(700)
+    assert page.evaluate("document.documentElement.lang") == lang
+    body = page.evaluate("document.body.textContent + ' ' + [...document.querySelectorAll('[title]')].map(e => e.title).join(' ')")
+    assert [e for e in expected if e.lower() not in body.lower()] == []
+    assert page.evaluate(ALL_TEXT) == []
+    ctx.close()
+    assert not d.errors, "\n".join(d.errors)
+
+
+@pytest.mark.parametrize("locale", ["en-US", "fr-FR"])
+def test_the_real_demo_with_the_sensor_editor_open_has_no_ukrainian(server, browser, locale):
+    """Справжній сервер і симуляція: палітра, реальні моделі радарів з їхніми поясненнями, каталог, покриття."""
+    ctx = browser.new_context(locale=locale, reduced_motion="reduce", viewport={"width": 1400, "height": 900})
+    page = ctx.new_page()
+    errors = watch_errors(page)
+    assert sign_in(page, server["base"], "admin") == 200
+    page.goto(server["base"] + "/")
+    expect(page.locator("#tbody tr").first).to_be_visible(timeout=30_000)
+    page.locator("#legend-toggle").click()
+    expect(page.locator("#cov-stats div").first).to_be_visible(timeout=30_000)
+    assert page.evaluate(ALL_TEXT) == []
+    page.locator("#cov-floor").check()
+    page.locator("#cov-trees").check()
+    page.wait_for_timeout(1000)
+    assert page.evaluate(ALL_TEXT) == []
+    page.locator("#legend-toggle").click()
+    tab(page, "sensors")
+    page.locator("#edit-sensors").click()
+    real = page.locator("#palette button[data-tool].real")
+    assert real.count() >= 4
+    for i in range(real.count()):
+        real.nth(i).click()   # підказка під палітрою: опис і дані виробника
+        assert page.evaluate(ALL_TEXT) == []
+    page.evaluate("document.querySelectorAll('details').forEach(el => el.open = true)")
+    page.wait_for_timeout(1000)
+    assert page.evaluate(ALL_TEXT) == []
+    page.locator("#edit-sensors").click()
+    ctx.close()
+    assert not errors, "\n".join(errors)
+
+
+@pytest.mark.parametrize(("locale", "lang"), [("fr-CA", "fr"), ("uk-UA", "uk"), ("de-DE", "en"), ("en-GB", "en")])
+def test_first_visit_follows_the_browser_language(server, browser, locale, lang):
+    ctx, d = open_in(server, browser, locale)
+    assert d.page.evaluate("document.documentElement.lang") == lang
+    expect(d.page.locator("#lang")).to_have_value(lang)
+    ctx.close()
+
+
+def test_the_switcher_is_remembered_and_reaches_the_detached_window(server, browser):
+    ctx, d = open_in(server, browser, "en-US")
+    page = d.page
+    expect(page.locator("#conn")).to_have_text("connected")
+    panel = ctx.new_page()
+    panel.goto(server["base"] + "/panel/alerts")
+    expect(panel.locator("h2.hd-alerts")).to_contain_text("Alerts")
+    page.locator("#lang").select_option("fr")
+    expect(page.locator("#conn")).to_have_text("connecté")
+    expect(panel.locator("h2.hd-alerts")).to_contain_text("Alertes")   # відкріплене вікно переходить на ту саму мову
+    page.reload()
+    expect(page.locator("#conn")).to_have_text("connecté")
+    page.locator("#lang").select_option("uk")
+    expect(page.locator("#conn")).to_have_text("на звʼязку")
+    ctx.close()
+
+
+def test_login_page_speaks_the_chosen_language(server, browser):
+    ctx = browser.new_context(locale="fr-FR")
+    page = ctx.new_page()
+    page.goto(server["base"] + "/login")
+    expect(page.locator("#submit")).to_have_text("Se connecter")
+    assert page.evaluate(ALL_TEXT) == []
+    page.locator("input[name=username]").fill("nobody")
+    page.locator("input[name=password]").fill("wrong-password-123")
+    page.locator("#submit").click()
+    expect(page.locator("#err")).to_have_text("Identifiant ou mot de passe incorrect")
+    page.locator("#lang").select_option("en")
+    expect(page.locator("#submit")).to_have_text("Sign in")
+    ctx.close()
+
+
+def test_zone_names_and_layout_errors_made_by_the_server_are_translated(server, browser):
+    """Шаблони звіряються зі справжніми текстами сервера: зміниться формулювання там, і тест це побачить."""
+    from dronewatch.fusion.sim import make_sensor
+    from dronewatch.service import layout
+    texts = [z.name for z in layout.derive_zones([make_sensor("radar-mid", "R1", 0, 0)])]
+    texts += [z.name for z in layout.derive_zones([make_sensor("rf", "RF1", 0, 0)])]
+    for bad in [{"sensors": []}, {"sensors": [{"id": "a", "type": "tank", "x": 0, "y": 0}]},
+                {"sensors": [{"id": "a", "type": "radar-mid", "x": 0, "y": 0}] * 2}]:
+        try:
+            layout.Layout(**bad)
+        except ValueError as e:
+            texts.append(e.errors()[0]["msg"].removeprefix("Value error, "))
+    assert len(texts) == 7   # 4 назви зон і 3 відмови
+    ctx, d = open_in(server, browser, "en-US")
+    out = d.page.evaluate("""async texts => { const m = await import("/static/app/i18n.js"); return texts.map(m.serverText); }""", texts)
+    assert [o for o in out if any("Ѐ" <= ch <= "ӿ" for ch in o)] == [], out
+    assert out[:3] == ["Buffer zone R1", "Critical zone R1", "Buffer zone"]
+    keep = d.page.evaluate("""async () => (await import("/static/app/i18n.js")).serverText("Склад номер 3")""")
+    assert keep == "Склад номер 3"   # власну назву зони з конфігу не чіпаємо
+    ctx.close()

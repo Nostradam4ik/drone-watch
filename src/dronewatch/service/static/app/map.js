@@ -1,5 +1,6 @@
 // ---------- карта ----------
 // Система координат датчиків — метри (схід, північ) від точки (0, 0). cfg.origin каже, де ця точка лежить на Землі.
+import { serverText, t } from "./i18n.js";
 import { COLORS, LOST_SHORT, S, SIDE, sensorState, trails } from "./core.js";
 import { select } from "./dossier.js";
 import { addSensor, scheduleCoverage, setupSensorEditing } from "./editor.js";
@@ -16,7 +17,7 @@ function circleRing(cx, cy, r, n = 72) {
 }
 export const fc = features => ({ type: "FeatureCollection", features });
 export const feat = (geometry, properties) => ({ type: "Feature", geometry, properties });
-export const shortName = t => (t.model_name || "").split(" (")[0];
+export const shortName = track => (serverText(track.model_name) || "").split(" (")[0];
 
 const GLYPHS = "/static/fonts/{fontstack}/{range}.pbf";   // шрифти підписів лежать у нас: жодних запитів назовні
 const STYLE_URL = "https://tiles.openfreemap.org/styles/dark";   // ЛИШЕ з map.online_tiles: true; видає стороннім серверу, що ви розглядаєте
@@ -165,8 +166,8 @@ export function pushZones() {
   if (!S.map || !S.cfg || !S.map.getSource("zones")) return;
   S.map.getSource("zones").setData(fc(S.cfg.zones.flatMap(z => {
     const c = COLORS[z.level];
-    return [feat({ type: "Polygon", coordinates: [circleRing(z.center[0], z.center[1], z.radius)] }, { color: c, name: z.name }),
-            feat({ type: "Point", coordinates: toLL(z.center[0], z.center[1] + z.radius) }, { color: c, name: z.name })];
+    return [feat({ type: "Polygon", coordinates: [circleRing(z.center[0], z.center[1], z.radius)] }, { color: c, name: serverText(z.name) }),
+            feat({ type: "Point", coordinates: toLL(z.center[0], z.center[1] + z.radius) }, { color: c, name: serverText(z.name) })];
   })));
 }
 
@@ -178,7 +179,7 @@ export function pushSensors() {
     const c = lost ? "#ff3863" : color, bearing = s.kind === "bearing";
     return [feat({ type: "Polygon", coordinates: [isSector(s) ? sectorRing(s) : circleRing(s.pos[0], s.pos[1], s.max_range)] }, { color: c, bearing }),
             feat({ type: "Point", coordinates: toLL(s.pos[0], s.pos[1] + s.max_range) },   // підпис на північній точці кола: що це за коло
-              { color: c, name: s.id + " · видно до " + s.max_range + " м" + (bearing ? " (лише напрямок)" : "") })];
+              { color: c, name: t("map.range", { id: s.id, r: s.max_range }) + (bearing ? t("map.bearing_only") : "") })];
   })));
   S.map.getSource("handles").setData(fc(S.editing ? items.filter(({ s }) => isSector(s)).map(({ s, color }) => {
     const a = s.heading_deg * Math.PI / 180, d = s.max_range * 0.35;   // ручка на осі огляду; тягнеш, і датчик повертається
@@ -186,7 +187,7 @@ export function pushSensors() {
   }) : []));
   S.map.getSource("sensors").setData(fc(items.map(({ s, lost, color }) => feat({ type: "Point", coordinates: toLL(s.pos[0], s.pos[1]) },
     { color: lost ? "#ff3863" : color, sid: s.id,
-      name: s.id + " · " + s.max_range + " м" + (isSector(s) ? " · " + s.fov_deg + "°" : "") + (lost ? " — НЕМАЄ ЗВʼЯЗКУ" : "") }))));
+      name: s.id + " · " + s.max_range + " " + t("unit.m") + (isSector(s) ? " · " + s.fov_deg + "°" : "") + (lost ? t("map.sensor_lost") : "") }))));
   scheduleCoverage();
 }
 
@@ -209,16 +210,16 @@ function shown(a, now) {   // де ціль намальована в момен
 }
 
 function setTargets(tracks, now) {
-  const dt = scanDt(), ids = new Set(tracks.map(t => t.id));
+  const dt = scanDt(), ids = new Set(tracks.map(trk => trk.id));
   for (const id of [...anim.keys()]) if (!ids.has(id)) anim.delete(id);
-  for (const t of tracks) {
-    const old = anim.get(t.id), tx = t.x + t.vx * dt, ty = t.y + t.vy * dt;
-    let fx = t.x, fy = t.y;   // нова ціль стартує з виміряної позиції
+  for (const trk of tracks) {
+    const old = anim.get(trk.id), tx = trk.x + trk.vx * dt, ty = trk.y + trk.vy * dt;
+    let fx = trk.x, fy = trk.y;   // нова ціль стартує з виміряної позиції
     if (old) {
       [fx, fy] = shown(old, now);
-      if (Math.hypot(fx - t.x, fy - t.y) > SNAP_M) { fx = t.x; fy = t.y; }   // стрибок (скидання, нова розстановка): не «пливемо» через пів карти
+      if (Math.hypot(fx - trk.x, fy - trk.y) > SNAP_M) { fx = trk.x; fy = trk.y; }   // стрибок (скидання, нова розстановка): не «пливемо» через пів карти
     }
-    anim.set(t.id, { fx, fy, tx, ty, vx: t.vx, vy: t.vy, t0: now });
+    anim.set(trk.id, { fx, fy, tx, ty, vx: trk.vx, vy: trk.vy, t0: now });
   }
 }
 
@@ -227,7 +228,7 @@ export function displayTracks(now) {
   const src = S.state ? S.state.tracks : [];
   if (S.replay || reduced()) return src;
   if (S.state !== animFor) { animFor = S.state; setTargets(src, now); }
-  return src.map(t => { const a = anim.get(t.id); if (!a) return t; const [x, y] = shown(a, now); return { ...t, x, y }; });
+  return src.map(trk => { const a = anim.get(trk.id); if (!a) return trk; const [x, y] = shown(a, now); return { ...trk, x, y }; });
 }
 
 function startAnimLoop() {
@@ -251,8 +252,8 @@ export function pushData() {
   const tracks = S.state ? S.state.tracks : [];
   const set = (id, features) => S.map.getSource(id).setData(fc(features));
   drawLost();
-  set("trails", tracks.map(t => feat({ type: "LineString", coordinates: (trails.get(t.id) || []).map(p => toLL(p[0], p[1])) },
-    { color: (SIDE[t.side] || SIDE.unknown).color, opacity: t.coasting ? 0.25 : 0.65 })).filter(f => f.geometry.coordinates.length > 1));
+  set("trails", tracks.map(trk => feat({ type: "LineString", coordinates: (trails.get(trk.id) || []).map(p => toLL(p[0], p[1])) },
+    { color: (SIDE[trk.side] || SIDE.unknown).color, opacity: trk.coasting ? 0.25 : 0.65 })).filter(f => f.geometry.coordinates.length > 1));
   const showTruth = document.getElementById("truth").checked && S.state && S.state.truth;
   set("truth", showTruth ? Object.values(S.state.truth).map(p => feat({ type: "Point", coordinates: toLL(p[0], p[1]) }, {})) : []);
 }
@@ -262,26 +263,26 @@ function drawTracks(now) {
   if (!S.map || !S.map.getSource("tracks")) return;
   const set = (id, features) => S.map.getSource(id).setData(fc(features));
   const tracks = displayTracks(now);
-  set("tracks", tracks.map(t => feat({ type: "Point", coordinates: toLL(t.x, t.y) }, {
-    id: t.id, prio: t.id === S.selected ? 0 : t.diving ? 1 : t.level === "CRITICAL" ? 2 : t.level === "WARNING" ? 3 : 4,
-    color: (SIDE[t.side] || SIDE.unknown).color, opacity: t.coasting ? 0.4 : 1, selected: t.id === S.selected,
-    halo: t.diving ? COLORS.CRITICAL : COLORS[t.level], haloW: t.diving ? 4.5 : t.level === "CRITICAL" ? 3.5 : t.level === "WARNING" ? 2 : 0,
-    label: "#" + t.id + (t.coasting ? " ?" : "") + (t.model_name ? " · " + shortName(t) : "") + (t.alt_known === false ? "" : " · " + Math.round(t.z) + " м") + (t.diving ? " ↓" : "")   // "↓" (U+2193) є у збережених діапазонах шрифту; "⬇" ні, а помилка гліфа ламає весь шар підписів,
+  set("tracks", tracks.map(trk => feat({ type: "Point", coordinates: toLL(trk.x, trk.y) }, {
+    id: trk.id, prio: trk.id === S.selected ? 0 : trk.diving ? 1 : trk.level === "CRITICAL" ? 2 : trk.level === "WARNING" ? 3 : 4,
+    color: (SIDE[trk.side] || SIDE.unknown).color, opacity: trk.coasting ? 0.4 : 1, selected: trk.id === S.selected,
+    halo: trk.diving ? COLORS.CRITICAL : COLORS[trk.level], haloW: trk.diving ? 4.5 : trk.level === "CRITICAL" ? 3.5 : trk.level === "WARNING" ? 2 : 0,
+    label: "#" + trk.id + (trk.coasting ? " ?" : "") + (trk.model_name ? " · " + shortName(trk) : "") + (trk.alt_known === false ? "" : " · " + Math.round(trk.z) + " " + t("unit.m")) + (trk.diving ? " ↓" : "")   // "↓" (U+2193) є у збережених діапазонах шрифту; "⬇" ні, а помилка гліфа ламає весь шар підписів,
   })));
-  set("stalks", tracks.filter(t => !t.coasting && t.alt_known !== false && t.z > 1).flatMap(t => {
-    const color = (SIDE[t.side] || SIDE.unknown).color, ring = half => [[-half, -half], [half, -half], [half, half], [-half, half], [-half, -half]]
-      .map(([dx, dy]) => toLL(t.x + dx, t.y + dy));
-    return [feat({ type: "Polygon", coordinates: [ring(1.2)] }, { part: "stalk", color, top: t.z, base: 0 }),
-            feat({ type: "Polygon", coordinates: [ring(5)] }, { part: "head", color, top: t.z + 3, base: Math.max(t.z - 3, 0) })];
+  set("stalks", tracks.filter(trk => !trk.coasting && trk.alt_known !== false && trk.z > 1).flatMap(trk => {
+    const color = (SIDE[trk.side] || SIDE.unknown).color, ring = half => [[-half, -half], [half, -half], [half, half], [-half, half], [-half, -half]]
+      .map(([dx, dy]) => toLL(trk.x + dx, trk.y + dy));
+    return [feat({ type: "Polygon", coordinates: [ring(1.2)] }, { part: "stalk", color, top: trk.z, base: 0 }),
+            feat({ type: "Polygon", coordinates: [ring(5)] }, { part: "head", color, top: trk.z + 3, base: Math.max(trk.z - 3, 0) })];
   }));
-  set("impact", tracks.filter(t => t.diving && t.ttg).flatMap(t => {
-    const ix = t.x + t.vx * t.ttg, iy = t.y + t.vy * t.ttg;   // де ціль впаде, якщо збереже курс і швидкість зниження
-    return [feat({ type: "LineString", coordinates: [toLL(t.x, t.y), toLL(ix, iy)] }, {}),
-            feat({ type: "Point", coordinates: toLL(ix, iy) }, { text: "падіння ~" + Math.round(t.ttg) + " с" })];
+  set("impact", tracks.filter(trk => trk.diving && trk.ttg).flatMap(trk => {
+    const ix = trk.x + trk.vx * trk.ttg, iy = trk.y + trk.vy * trk.ttg;   // де ціль впаде, якщо збереже курс і швидкість зниження
+    return [feat({ type: "LineString", coordinates: [toLL(trk.x, trk.y), toLL(ix, iy)] }, {}),
+            feat({ type: "Point", coordinates: toLL(ix, iy) }, { text: t("map.impact", { n: Math.round(trk.ttg) }) })];
   }));
   drawForecast(tracks, set);
-  set("vectors", tracks.map(t => feat({ type: "LineString", coordinates: [toLL(t.x, t.y), toLL(t.x + t.vx * 5, t.y + t.vy * 5)] },   // де буде за 5 с
-    { color: (SIDE[t.side] || SIDE.unknown).color })));
+  set("vectors", tracks.map(trk => feat({ type: "LineString", coordinates: [toLL(trk.x, trk.y), toLL(trk.x + trk.vx * 5, trk.y + trk.vy * 5)] },   // де буде за 5 с
+    { color: (SIDE[trk.side] || SIDE.unknown).color })));
 }
 
 document.getElementById("fc-on").addEventListener("change", () => pushData());
@@ -293,13 +294,13 @@ const LOST_COLOR = { enemy: "#ff7a93", friend: "#33e6c2", unknown: "#b9c6cf" };
 function drawForecast(tracks, set) {
   const on = document.getElementById("fc-on");
   if (!on || !on.checked || S.replay) { set("forecast", []); return; }
-  set("forecast", tracks.filter(t => !t.coasting && t.forecast).flatMap(t => {
-    const sel = t.id === S.selected, threat = t.side !== "friend" && t.level !== "NONE";
+  set("forecast", tracks.filter(trk => !trk.coasting && trk.forecast).flatMap(trk => {
+    const sel = trk.id === S.selected, threat = trk.side !== "friend" && trk.level !== "NONE";
     if (!sel && !threat) return [];
-    const color = (SIDE[t.side] || SIDE.unknown).color, pts = sel ? t.forecast : [t.forecast[1]];
-    return [feat({ type: "LineString", coordinates: [toLL(t.x, t.y), ...pts.map(p => toLL(p.x, p.y))] }, { color }),
+    const color = (SIDE[trk.side] || SIDE.unknown).color, pts = sel ? trk.forecast : [trk.forecast[1]];
+    return [feat({ type: "LineString", coordinates: [toLL(trk.x, trk.y), ...pts.map(p => toLL(p.x, p.y))] }, { color }),
       ...pts.flatMap(p => [feat({ type: "Polygon", coordinates: [circleRing(p.x, p.y, p.r)] }, { color, fill: sel ? 0.07 : 0.045 }),
-        ...(sel ? [feat({ type: "Point", coordinates: toLL(p.x, p.y) }, { color, text: p.t + " с · ±" + Math.round(p.r) + " м" })] : [])])];
+        ...(sel ? [feat({ type: "Point", coordinates: toLL(p.x, p.y) }, { color, text: p.t + " " + t("unit.s") + " · ±" + Math.round(p.r) + " " + t("unit.m") })] : [])])];
   }));
 }
 
@@ -311,7 +312,7 @@ function drawLost() {
     return [feat({ type: "Polygon", coordinates: [circleRing(s.fx, s.fy, s.r)] }, { color, fade }),
       feat({ type: "LineString", coordinates: [toLL(r.x, r.y), toLL(s.fx, s.fy)] }, { color, fade }),
       feat({ type: "Point", coordinates: toLL(r.x, r.y) }, { color, fade, part: "last", text: "" }),
-      feat({ type: "Point", coordinates: toLL(s.fx, s.fy) }, { color, fade, part: "area", text: "#" + r.id + " × " + Math.round(r.age) + " с · " + (LOST_SHORT[r.reason] || "зникла") })];
+      feat({ type: "Point", coordinates: toLL(s.fx, s.fy) }, { color, fade, part: "area", text: "#" + r.id + " × " + Math.round(r.age) + " " + t("unit.s") + " · " + (LOST_SHORT[r.reason] || t("lost.generic")) })];
   })));
 }
 
@@ -331,7 +332,7 @@ function setupRotateMode() {
   wrap.className = "maplibregl-ctrl maplibregl-ctrl-group";
   const btn = document.createElement("button");
   btn.type = "button"; btn.className = "rotbtn"; btn.textContent = "⟲";
-  btn.title = "Режим обертання: ліва кнопка миші обертає й нахиляє карту"; btn.setAttribute("aria-pressed", "false");
+  btn.title = t("map.rotate"); btn.setAttribute("aria-pressed", "false");
   wrap.appendChild(btn);
   S.map.addControl({ onAdd: () => wrap, onRemove: () => wrap.remove() }, "bottom-right");
   btn.addEventListener("click", () => {
@@ -354,16 +355,16 @@ function setupRotateMode() {
 }
 
 export function initMap() {
-  if (typeof maplibregl === "undefined") { mapTag("карту не завантажено (немає WebGL чи бібліотеки)"); return; }
+  if (typeof maplibregl === "undefined") { mapTag(t("map.no_webgl")); return; }
   try {
     const mode = (S.cfg.map && S.cfg.map.mode) || "none";
     if (mode === "offline") {
-      if (typeof pmtiles === "undefined") throw new Error("немає бібліотеки pmtiles");
+      if (typeof pmtiles === "undefined") throw new Error(t("map.no_pmtiles"));
       maplibregl.addProtocol("pmtiles", new pmtiles.Protocol().tile);
     }
     S.map = new maplibregl.Map({ container: "map", style: mode === "offline" ? offlineStyle() : BLANK_STYLE, center: toLL(0, 0), zoom: 14.6, pitch: 58, bearing: -18,
       maxPitch: 80, attributionControl: { compact: true } });
-  } catch (err) { mapTag("карту не завантажено: " + err.message); return; }
+  } catch (err) { mapTag(t("map.failed", { reason: err.message })); return; }
   S.map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), "bottom-right");
   setupRotateMode();
   S.map.on("style.load", addOverlays);
@@ -380,11 +381,11 @@ export function initMap() {
   S.map.on("mouseleave", "tracks-hit", () => { S.map.getCanvas().style.cursor = ""; });
   const mode = (S.cfg.map && S.cfg.map.mode) || "none";
   if (mode === "online") {   // свідомо ввімкнено в конфігу: запити тайлів видають стороннім серверу, яку ділянку розглядає оператор
-    mapTag("карта з зовнішніх тайлів (S.map.online_tiles): ділянку видно стороннім");
+    mapTag(t("map.external"));
     fetch(STYLE_URL).then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
       .then(style => S.map.setStyle(hudStyle(style), { diff: false }))   // без diff: інакше охоронні шари зникають, а style.load не повторюється
-      .catch(err => mapTag("тайли карти недоступні (" + err.message + "): охоронні шари працюють без підкладки"));
+      .catch(err => mapTag(t("map.tiles_down", { reason: err.message })));
   } else if (mode === "none") {
-    mapTag("підкладки карти немає: створіть файл командою dronewatch-mapbuild (зовнішні тайли вимкнено)");
+    mapTag(t("map.no_base"));
   }
 }

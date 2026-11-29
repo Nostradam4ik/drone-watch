@@ -2,13 +2,14 @@
 // Відкріплена панель це та сама сторінка за адресою /panel/<назва>: код малювання один, вхід і ролі ті самі. Вікна не мають
 // спільної памʼяті, тож «виділити ціль на карті» і «відтворити інцидент» панель просить у головного вікна через BroadcastChannel
 // (лише в межах одного походження й браузера). Головне вікно перевіряє кожне повідомлення: це числа, а не довільні дані.
+import { t } from "./i18n.js";
 import { S, PANEL } from "./core.js";
 import { toast } from "./dossier.js";
 
 const KEY = "dw-aside-w", DEFAULT_W = 348, MIN_W = 280;
 const chan = typeof BroadcastChannel === "function" ? new BroadcastChannel("dronewatch-panels") : null;
 
-export const PANELS = { alerts: "Тривоги", tracks: "Активні треки" };
+export const PANELS = { alerts: t("panel.alerts"), tracks: t("panel.tracks") };
 export function sendToMain(msg) { if (chan) chan.postMessage(msg); }
 export function listenPanels(handler) {
   if (chan) chan.onmessage = e => { const d = e.data; if (d && typeof d === "object") handler(d); };
@@ -55,7 +56,7 @@ function initDetach() {
     const name = btn.dataset.detach;
     // Те саме імʼя вікна: повторний клік виводить уже відкріплену панель наперед, а не плодить копії
     const w = window.open("/panel/" + name, "dw-panel-" + name, "popup=yes,width=460,height=780");
-    if (!w) toast({ level: "WARNING", text: "Браузер заблокував вікно: дозвольте спливаючі вікна для цієї адреси" });
+    if (!w) toast({ level: "WARNING", text: t("detach.blocked") });
     else w.focus();
   });
 }
