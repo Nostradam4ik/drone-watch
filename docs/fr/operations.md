@@ -4,6 +4,7 @@
 
 - [Journal d'audit](#journal-daudit)
 - [Haute disponibilité](#haute-disponibilité)
+- [Sauvegardes PostgreSQL](#sauvegardes-postgresql)
 - [Évaluer la qualité du pistage](#évaluer-la-qualité-du-pistage)
 - [Afflux d'événements et sûreté des threads](#afflux-dévénements-et-sûreté-des-threads)
 - [Assistant IA de l'opérateur](#assistant-ia-de-lopérateur)
@@ -143,6 +144,71 @@ broker : deux processus produiraient des bruits différents sous un même `senso
 
 Étapes complètes : [guide du cluster HA](../../deploy/ha-cluster/README.md) (en ukrainien). Il a été répété sur une seule machine,
 pas sur de vrais serveurs.
+
+## Sauvegardes PostgreSQL
+
+Pour le déploiement à deux nœuds. La réplication n'est pas une sauvegarde : un enregistrement supprimé ou corrompu est répété
+sur le réplica. `dronewatch-backup` tourne sur une **machine distincte, hors du cluster** (ni un nœud de données, ni le témoin,
+qui par conception ne détient aucune donnée), une fois par jour par défaut.
+
+Une sauvegarde ne compte que si tout ceci réussit :
+
+1. `pg_dump` depuis le primaire actuel ;
+2. une **restauration d'essai** dans un PostgreSQL jetable à l'intérieur du conteneur de sauvegarde ;
+3. la chaîne de hachage du journal d'audit est intacte ;
+4. la nouvelle copie **prolonge** la dernière copie valide : les anciennes entrées d'audit ne sont ni réécrites ni manquantes,
+   et les tables des incidents et des décisions n'ont pas rétréci ;
+5. le chiffrement avec [age](https://github.com/FiloSottile/age).
+
+Si le contrôle 3 ou 4 échoue, l'état est conservé dans un fichier `*-suspect.dump.age`, l'exécution échoue et les anciennes
+copies valides ne sont pas supprimées. Les exécutions suivantes restent comparées à la dernière copie valide : l'alarme ne
+s'éteint donc pas d'elle-même. **Considérez-la comme une possible falsification** jusqu'à preuve du contraire. Seulement quand la
+cause est connue et légitime (par exemple, la base a été restaurée depuis une copie plus ancienne), acceptez-la une fois avec
+`--accept-history-change`. Une chaîne de hachage rompue ne peut pas être acceptée ainsi.
+
+**Sécurité**
+- La machine de sauvegarde ne détient que la clé **publique** : elle ne peut pas lire ses propres copies. Gardez la clé privée
+  hors ligne, à deux endroits : **sans elle, les copies sont impossibles à restaurer.**
+- Le dump en clair et les données restaurées ne vivent qu'en mémoire (tmpfs). Le conteneur est en lecture seule, abandonne
+  toutes ses capacités et n'ouvre aucun port.
+- Le rôle `dw_backup` n'a qu'un accès en lecture.
+- Un dump est considéré comme **non fiable** : après une intrusion, il peut contenir du code étranger. La restauration d'essai et
+  ses contrôles se connectent avec un rôle jetable sans aucun privilège. Pour la même raison, une vraie restauration charge le
+  dump en étant connecté comme propriétaire du schéma, jamais comme superutilisateur PostgreSQL (`pg_restore --role` ne suffit
+  pas).
+
+**Mise en place**
+
+1. Sur une machine de confiance, pas la machine de sauvegarde : `age-keygen -o dw-backup.key` ; la clé publique (`age1...`) va sur
+   la machine de sauvegarde.
+2. Définissez `DW_BACKUP_PASSWORD` sur les nœuds de données **avant le premier démarrage du cluster**, pour que le rôle soit créé.
+   Sur un cluster existant, le rôle et sa règle d'accès doivent être ajoutés à la main.
+3. Reliez la machine de sauvegarde au réseau privé et donnez-lui le certificat de la CA du cluster (jamais la clé de la CA). Dans
+   `deploy/ha-cluster/backup/.env`, définissez `A_IP`, `B_IP`, `DW_BACKUP_PASSWORD` et `BACKUP_RECIPIENT`.
+4. Depuis `deploy/ha-cluster/backup` : `docker compose -f docker-compose.backup.yml --env-file .env up -d --build`.
+
+**Supervision.** Le conteneur passe à **unhealthy** quand il n'y a pas de copie valide récente (périmée, suspecte ou endommagée).
+Le même contrôle à la main : `dronewatch-backup check --out /backups`. Aucune notification n'est envoyée : branchez votre propre
+supervision sur l'état du conteneur.
+
+**Restauration.** Suivez la procédure pas à pas du [guide du cluster HA](../../deploy/ha-cluster/README.md) (en ukrainien ; les
+commandes ne dépendent pas de la langue). L'ancienne base est renommée, pas supprimée. Après une intrusion, utilisez une copie
+faite **avant** celle-ci. Tous les quelques mois, restaurez une copie récente sur un système de test avec votre clé hors ligne :
+la restauration d'essai quotidienne prouve que le dump est sain, pas que votre clé privée est toujours là.
+
+**Répétition** sur une seule machine : `sh deploy/ha-cluster/sim/sim.sh up`, puis `sh scripts/ha_backup_drill.sh` (sauvegarde,
+droits du rôle de sauvegarde, restauration du cluster depuis cette copie, sauvegarde suivante). Elle ne tourne pas en CI. **Rien
+de tout cela n'a été essayé sur de vrais serveurs.**
+
+**Limites**
+- Ce sont des instantanés planifiés, sans archivage continu des WAL : après une panne, tout ce qui a été écrit depuis la dernière
+  copie est perdu (jusqu'à un jour par défaut ; `BACKUP_INTERVAL_S` réduit ce délai).
+- Les copies restent sur la machine de sauvegarde. Organisez vous-même une seconde copie ailleurs ; les fichiers sont déjà
+  chiffrés.
+- Une modification du contenu des lignes d'incidents qui ne change pas leur nombre n'est pas détectée par la comparaison des
+  copies.
+- Les copies suspectes ne sont pas supprimées automatiquement : surveillez l'espace disque si une alarme dure.
+- Le contenu d'un dump n'est pas filtré par une liste d'autorisation.
 
 ## Évaluer la qualité du pistage
 

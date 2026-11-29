@@ -29,6 +29,8 @@ et déclenche des alertes que l'opérateur confirme ou rejette.
 
 **Exploitation**
 - Décision de l'opérateur sur chaque alerte, rejeu des incidents (une minute avant et après), état des capteurs.
+- [Sauvegardes PostgreSQL](docs/fr/operations.md#sauvegardes-postgresql) chiffrées : chacune est restaurée à l'essai et
+  comparée au journal d'audit précédent.
 - Secours à chaud sur un nœud, ou deux nœuds de données plus un témoin avec PostgreSQL (Patroni) et Redis Sentinel.
 - Un assistant optionnel qui répond aux questions sur les données en direct et les incidents passés (RAG sur Qdrant, appels
   d'outils sur Mistral).
@@ -70,7 +72,7 @@ Les bâtiments, le relief et les arbres sont des fichiers séparés : voir [cart
 | [Carte et couverture](docs/fr/map-and-coverage.md) | carte hors ligne, éditeur de disposition des capteurs, couverture, hauteur de visibilité, arbres, bâtiments, relief, radars réels |
 | [Configuration et API](docs/fr/api.md) | configuration YAML, API HTTP et WebSocket, format des événements, rejeu des incidents, état des capteurs |
 | [Sécurité](docs/fr/security.md) | clés des capteurs, ACL MQTT, TLS, HTTPS, connexion au tableau de bord et rôles |
-| [Exploitation](docs/fr/operations.md) | journal d'audit, haute disponibilité, évaluation du pistage, limites de charge, assistant IA |
+| [Exploitation](docs/fr/operations.md) | journal d'audit, haute disponibilité, sauvegardes, évaluation du pistage, limites de charge, assistant IA |
 | [Déploiement du cluster HA](deploy/ha-cluster/README.md) | deux nœuds de données et un témoin (en ukrainien) |
 
 ## Développement
@@ -108,7 +110,7 @@ figurer dans `APP_FILES` (`app.py`), sinon le serveur ne le sert pas ; un test l
   **aucune précision sur du matériel réel n'est revendiquée**.
 - La visibilité liée au relief, aux bâtiments et aux arbres n'a pas été vérifiée sur un site réel. La hauteur des arbres est
   une hypothèse.
-- Le cluster à deux nœuds a été répété sur une seule machine, pas sur de vrais serveurs.
+- Le cluster à deux nœuds et ses sauvegardes ont été répétés sur une seule machine, pas sur de vrais serveurs.
 - Les noms de drones affichés dans la démo sont des profils de simulation.
 - Les mots de passe et clés de `docker-compose.yml` et `deploy/` sont des **secrets de démonstration publics**. Remplacez-les
   pour tout usage au-delà d'une démo locale.
