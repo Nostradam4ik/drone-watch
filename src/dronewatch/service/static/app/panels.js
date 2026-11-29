@@ -200,6 +200,8 @@ export function renderSensors(list) {
   const badge = document.getElementById("sens");
   badge.textContent = t("head.sensors", { ok, all: list.length });
   badge.className = "chip " + (lost.length ? "off" : ok === list.length ? "live" : "");
+  // радара нема взагалі (не відмовив, а не стоїть): попередження постійне. Про відмову радара каже банер нижче
+  document.getElementById("noradar").hidden = !list.length || list.some(s => s.label === "radar");
   const banner = document.getElementById("degraded");
   banner.hidden = !lost.length;
   if (lost.length) {

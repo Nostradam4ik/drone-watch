@@ -105,6 +105,15 @@ When a radar fails, the rule "a target inside radar coverage must have radar con
 RF and acoustic sensors is not removed. Position then comes from bearings only, so the error grows from a few metres to tens of
 metres (visible in the track error column). When the radar returns, the rules are switched on again.
 
+**Do not trust the picture without a radar when there are several targets.** In simulation, with bearing sensors only and one
+target, the track was missing 4 % of the time and the position error (RMSE) was 55 m. With three targets or a swarm of eight
+(two or three bearing sensors, including the case of a failed radar), targets were missed 25-41 % of the time, 23-41 % of
+frames contained a false track, and in the eight-target swarm with three RF detectors tracks changed identity about 37 times
+in 110 s. A track counted as matching a target within 150 m. These figures come from 30 runs per scenario with sensor layouts
+and trajectories made up for the test: another site will give other numbers, and nothing was checked on real sensors. The
+dashboard banner shown for a lost radar says that tracks can be false, missing or change numbers. A layout with no radar at
+all keeps a permanent warning with the same advice.
+
 **Heartbeat.** Without it, "the sky is empty" and "the sensor is dead" look the same. So every sensor should send
 `{"sensor_id": "radar1", "heartbeat": true}` on every scan (HTTP or MQTT), even when it sees nothing. A sensor without a
 heartbeat also works, but may appear `LOST` in a quiet period, and a scan in which the radar said nothing at all does not count
