@@ -217,7 +217,7 @@ def test_everything_is_closed_without_a_session():
     c, rt, _ = made
     r = c.get("/")
     assert r.status_code == 303 and r.headers["location"] == "/login"
-    assert c.get("/login").status_code == 200 and "Увійти" in c.get("/login").text
+    assert c.get("/login").status_code == 200 and 'data-i18n="login.submit"' in c.get("/login").text
     for path in ("/api/state", "/api/config", "/api/sensors", "/api/incidents", "/api/me"):
         r = c.get(path)
         assert r.status_code == 401, path

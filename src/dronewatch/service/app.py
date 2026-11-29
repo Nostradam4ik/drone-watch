@@ -60,7 +60,7 @@ from dronewatch.service.demo import DemoSource, make_sensors
 from dronewatch.service.engine import Alert, Engine, SensorStatus, Zone
 from dronewatch.service.ha import HaState
 from dronewatch.service.mqtt_in import MqttIngest
-from dronewatch.service.occlusion import Buildings, LineOfSight
+from dronewatch.service.occlusion import Buildings, LineOfSight, load_trees
 from dronewatch.service.pg_lease import PgLeaseStore
 from dronewatch.service.replay import ReplayOptions, read_replay
 from dronewatch.service.store import SqliteStore, Store, StoreError, open_store, probe
@@ -131,6 +131,7 @@ class Runtime:
     map_online: bool = False       # дозвіл на онлайн-тайли (лише коли власного файлу немає)
     los: LineOfSight | None = None   # рельєф і будинки для лінії видимості в покритті (None: файлів немає чи вони зіпсовані)
     target_alt: float = coverage.TARGET_ALT_M
+    trees: Buildings | None = None   # дерева для перевірки «а якщо затуляють»; у звичайне покриття й трекер не входять
     ha: HaState | None = None   # HA (резерв/лідер); None: одна копія, поведінка як раніше
     audit_status: VerifyResult | None = None   # результат перевірки ланцюжка журналу дій при старті (None: не перевірялось)
 
@@ -152,7 +153,7 @@ AdminDep = Annotated[Identity, Depends(require_role("admin"))]
 
 
 def build_engine(cfg: config.Config, sensors: list[Sensor], db_path: str, zones: list[Zone] | None = None,
-                 standby: bool = False) -> Engine:
+                 standby: bool = False, terrain: Terrain | None = None, terrain_error: str | None = None) -> Engine:
     required = cfg.mode == "live" and cfg.auth.mode == "required"
     auth = SensorAuth({s.id: s.key_sha256 for s in cfg.sensors if s.key_sha256}) if required else None
     if cfg.mode == "live" and auth is None:
@@ -164,7 +165,7 @@ def build_engine(cfg: config.Config, sensors: list[Sensor], db_path: str, zones:
                   max_events_per_sensor=cfg.max_events_per_sensor_scan, max_tracks=cfg.max_tracks, auth=auth,
                   origin=(cfg.origin.lat, cfg.origin.lon),
                   replay=ReplayOptions(cfg.replay.before_s, cfg.replay.after_s, cfg.replay.step_s, cfg.replay.retention_days)
-                  if cfg.replay.enabled else None, standby=standby)
+                  if cfg.replay.enabled else None, standby=standby, terrain=terrain, terrain_error=terrain_error)
 
 
 def build_mqtt(cfg: config.Config, engine: Engine) -> MqttIngest | None:
@@ -217,6 +218,25 @@ def load_line_of_sight(cfg: config.Config) -> LineOfSight | None:
     return LineOfSight(**parts)
 
 
+def load_tree_file(cfg: config.Config) -> Buildings | None:
+    """Дерева для окремої галочки покриття. Немає файлу чи зіпсований: None, і відповідь на ?trees=true каже trees: false."""
+    path = Path(cfg.map.trees)
+    if not path.is_file():
+        return None
+    try:
+        return load_trees(path, (cfg.origin.lat, cfg.origin.lon), cfg.map.tree_height_m)
+    except Exception:
+        log.exception("дерева: не вдалося прочитати %s, галочка дерев не працюватиме", path)
+        return None
+
+
+def coverage_sight(rt: Runtime, with_trees: bool) -> LineOfSight | None:
+    """Лінія видимості для одного запиту покриття: звичайна, а на прохання ще й з деревами."""
+    if not with_trees or rt.trees is None:
+        return rt.los
+    return LineOfSight(rt.los.buildings if rt.los else None, rt.los.terrain if rt.los else None, rt.trees)
+
+
 def build_runtime(cfg: config.Config) -> Runtime:
     """Збирає робочий стан із конфігу. Нічого не запускає: це робить lifespan."""
     demo = cfg.mode == "demo"
@@ -226,8 +246,14 @@ def build_runtime(cfg: config.Config) -> Runtime:
     if store.kind == "postgres":
         probe(store)   # PostgreSQL недоступний (чи нема драйвера) при старті HA: сервіс не стартує, а не працює без сховища мовчки
     map_file = Path(cfg.map.pmtiles)
+    los = load_line_of_sight(cfg)
+    terrain = None if demo or los is None else los.terrain   # demo: симулятор живе на пласкій землі
+    terrain_error = None
+    if not demo and terrain is None and Path(cfg.map.dem).is_file():
+        terrain_error = "файл рельєфу не прочитався (подробиці в лозі сервісу)"   # без шляху й тексту винятку: це бачать глядачі
     engine = build_engine(cfg, sensors, db_path, layout.derive_zones(sensors) if demo else None,   # demo: зони з радарів, а не з конфігу
-                          standby=cfg.ha.enabled)
+                          standby=cfg.ha.enabled,
+                          terrain=terrain, terrain_error=terrain_error)
     if demo:
         engine.calibration = {"done": True, "note": "еталонний політ + компенсація затримок"}
     else:
@@ -235,7 +261,7 @@ def build_runtime(cfg: config.Config) -> Runtime:
     rt = Runtime(engine=engine, demo=demo, db_path=db_path, store=store, demo_src=DemoSource(sensors) if demo else None,
                  mqtt=build_mqtt(cfg, engine), ai=build_ai(cfg),
                  map_file=map_file if map_file.is_file() else None, map_online=cfg.map.online_tiles,
-                 los=load_line_of_sight(cfg), target_alt=cfg.map.target_alt_m)
+                 los=los, target_alt=cfg.map.target_alt_m, trees=load_tree_file(cfg))
     rt.ha = build_ha(cfg, rt)
     return rt
 
@@ -519,7 +545,8 @@ def vendor(name: str) -> Response:   # бібліотеки віддаємо с�
 # Код і стилі самого дашборда. JS це ES-модулі: index.html підключає лише main.js, решту він тягне через import (сервер віддає
 # тільки файли з цього списку, тож новий модуль треба додати сюди).
 APP_FILES = {"dashboard.css": "text/css", **{f"{n}.js": "text/javascript" for n in
-             ("core", "map", "viewer3d", "dossier", "panels", "sound", "editor", "audit", "replay", "layout", "main")}}
+             ("core", "map", "viewer3d", "dossier", "panels", "sound", "editor", "audit", "replay", "layout", "main",
+              "i18n", "lang_en", "lang_fr", "lang_uk")}}
 
 
 @app.get("/static/app/{name}", include_in_schema=False)
@@ -612,17 +639,18 @@ async def put_layout(ident: AdminDep, request: Request, body: layout.Layout, rt:
 
 
 @app.get("/api/coverage", dependencies=[Depends(require_role("viewer"))])
-def get_coverage(rt: RuntimeDep) -> dict[str, Any]:
+def get_coverage(rt: RuntimeDep, floor: bool = False, trees: bool = False) -> dict[str, Any]:
     """Покриття буферної зони поточними датчиками рушія (будь-який режим): те, що дашборд підсвічує за замовчуванням."""
-    return coverage.coverage(list(rt.engine.sensors.values()), rt.engine.zones, rt.los, rt.target_alt)
+    return coverage.coverage(list(rt.engine.sensors.values()), rt.engine.zones, coverage_sight(rt, trees), rt.target_alt, floor)
 
 
 @app.post("/api/coverage", dependencies=[Depends(json_post_guard)])
-async def post_coverage(_: AdminDep, body: layout.Layout, rt: RuntimeDep) -> dict[str, Any]:
+async def post_coverage(_: AdminDep, body: layout.Layout, rt: RuntimeDep, floor: bool = False,
+                        trees: bool = False) -> dict[str, Any]:
     """Що покриває ця розстановка в буферній зоні (клітинки з класом). Нічого не змінює: лише рахує для підсвітки в редакторі.
     Лише для admin (інструмент редактора), але в журнал не пишеться: стану не змінює, а редактор кличе його щокілька сотень мс
     під час перетягування, і журнал (та SQLite-коміти в циклі подій) потонули б у попередніх переглядах."""
-    return coverage.coverage(layout.build(body), None, rt.los, rt.target_alt)
+    return coverage.coverage(layout.build(body), None, coverage_sight(rt, trees), rt.target_alt, floor)
 
 
 @app.delete("/api/layout", dependencies=[Depends(same_origin_guard)])
@@ -751,6 +779,7 @@ def review_incident(incident_id: int, body: ReviewRequest, ident: OperatorDep, r
 
 class AskRequest(BaseModel):
     question: str = Field(min_length=1, max_length=500)
+    lang: agent.Lang = "uk"   # мова відповіді (мова дашборда); лише з переліку, тож у системний запит нічого стороннього не потрапляє
 
 
 class AskResponse(BaseModel):
@@ -771,7 +800,8 @@ def ask_ai(ident: OperatorDep, body: AskRequest, rt: RuntimeDep) -> AskResponse 
         raise HTTPException(429, "Забагато запитів до AI-асистента, спробуйте пізніше",
                             headers={"Retry-After": str(math.ceil(wait))})
     try:
-        result = agent.ask(body.question, llm=rt.ai.llm, rt=rt, index=rt.ai.index, max_iterations=rt.ai.max_iterations)
+        result = agent.ask(body.question, llm=rt.ai.llm, rt=rt, index=rt.ai.index, max_iterations=rt.ai.max_iterations,
+                           lang=body.lang)
     except AiUnavailable as e:   # лог без ключа/секретів — текст помилки формує сам AI-шар (llm.py/rag.py)
         log.warning("AI: /api/ai/ask не вдався: %s", e)
         return JSONResponse({"detail": "AI-асистент вимкнено або недоступний"}, status_code=503)

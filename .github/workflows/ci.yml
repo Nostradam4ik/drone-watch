@@ -78,9 +78,18 @@ jobs:
           cache-dependency-path: pyproject.toml
       - name: Встановлення пакета з драйвером PostgreSQL і Redis
         run: pip install -e ".[dev,postgres,redis]"
+      - name: age і клієнт PostgreSQL 16 для тестів резервних копій
+        # pg_dump мусить бути тієї ж версії, що сервер (і образ копій): новіший пише в дамп те, чого сервер 16 не знає
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends age postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y   # офіційний репозиторій PostgreSQL: у дистрибутиві версії 16 може не бути
+          sudo apt-get install -y --no-install-recommends postgresql-client-16
+          echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
       - name: Тести (PostgreSQL-тести тут не пропускаються)
         env:
           DRONEWATCH_TEST_PG_DSN: postgresql://postgres:ci@127.0.0.1:5432/postgres
+          DW_REQUIRE_BACKUP: "1"   # без pg_dump чи age тести копій падають, а не пропускаються
         run: pytest -p no:cacheprovider
 
   ha-cluster:
@@ -100,6 +109,8 @@ jobs:
       - uses: actions/checkout@v7
       - name: Образ сервісу
         run: docker build -f docker/service.Dockerfile -t dronewatch-service .
+      - name: Образ резервних копій
+        run: docker build -f deploy/ha-cluster/backup/Dockerfile -t dw-backup:16 .
       - name: Образ емулятора
         run: docker build -f docker/emulator.Dockerfile -t dronewatch-emulator .
       - name: Сервіс стартує без TLS-змінних лише в fail-closed режимі

@@ -1,6 +1,6 @@
 """Трекер: EKF + gating за Махаланобісом + Hungarian + життєвий цикл M/N."""
 from collections import defaultdict, deque
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Literal
 
 import numpy as np
@@ -101,10 +101,12 @@ class Track:
 
 
 class Tracker:
-    def __init__(self, sensors: Iterable[Sensor], online_bias: bool = False, max_tracks: int = MAX_TRACKS, first_id: int = 1) -> None:
+    def __init__(self, sensors: Iterable[Sensor], online_bias: bool = False, max_tracks: int = MAX_TRACKS, first_id: int = 1,
+                 ground: Callable[[float, float], float] | None = None) -> None:
         """first_id: з якого номера почати треки. Рушій після скидання передає сюди next_id старого трекера, щоб номери
         не повторювались: тривоги й журнал посилаються на номер цілі."""
         self.next_id = first_id
+        self.ground = ground   # висота землі в системі трекера (NaN: невідома); None: земля пласка, на нулі
         self.online_bias = online_bias
         self.max_tracks = max_tracks
         self.dropped = {"tracks_capped": 0, "bearings_truncated": 0}  # що відкинуто через стелі в останньому скані
@@ -140,7 +142,9 @@ class Tracker:
             return None
         xy = s1.pos[:2] + k[0] * d1
         P = np.diag([60 ** 2, 60 ** 2, ALT_SIGMA ** 2] + [15 ** 2] * 3)
-        return self._new_track(np.array([xy[0], xy[1], ASSUMED_ALT, 0, 0, 0], float), P, t)
+        ground = 0.0 if self.ground is None else self.ground(float(xy[0]), float(xy[1]))
+        alt = ASSUMED_ALT + (ground if np.isfinite(ground) else 0.0)
+        return self._new_track(np.array([xy[0], xy[1], alt, 0, 0, 0], float), P, t)
 
     def _cover_radars(self, tr: Track) -> list[Sensor]:
         """Справні радари, у зоні покриття яких зараз трек. Відмовлений радар (self.down) цілі «не бачить» нормально,

@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="uk">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Вхід · Drone Watch</title>
+<title data-i18n="login.title">Sign in · Drone Watch</title>
 <link rel="stylesheet" href="/static/webfonts/fonts.css">
 <style>
   :root {
@@ -29,20 +29,23 @@
   button:hover:not(:disabled) { filter: brightness(1.08); }
   button:disabled { opacity: .5; cursor: wait; }
   #err { min-height: 1.4em; color: var(--crit); font-size: 12px; }
+  select { justify-self: center; background: var(--ink); color: var(--muted); border: 1px solid var(--line); border-radius: 3px; padding: 4px 8px; font: 11.5px var(--face-data); }
 </style>
 </head>
 <body>
 <form id="form">
-  <div class="brand"><span class="blip"></span><div><h1>DRONE WATCH</h1><p>Вхід для оператора</p></div></div>
-  <label>Логін <input name="username" autocomplete="username" required maxlength="64" autofocus></label>
-  <label>Пароль <input name="password" type="password" autocomplete="current-password" required maxlength="256"></label>
-  <button id="submit">Увійти</button>
+  <div class="brand"><span class="blip"></span><div><h1>DRONE WATCH</h1><p data-i18n="login.subtitle">Operator sign-in</p></div></div>
+  <label><span data-i18n="login.username">Username</span> <input name="username" autocomplete="username" required maxlength="64" autofocus></label>
+  <label><span data-i18n="login.password">Password</span> <input name="password" type="password" autocomplete="current-password" required maxlength="256"></label>
+  <button id="submit" data-i18n="login.submit">Sign in</button>
   <div id="err" role="alert" aria-live="polite"></div>
+  <select id="lang" aria-label="Language" data-i18n-aria="lang.label"><option value="en">English</option><option value="fr">Français</option><option value="uk">UA</option></select>
 </form>
-<script>
+<script type="module">
+import { t } from "/static/app/i18n.js";
 const form = document.getElementById("form"), err = document.getElementById("err"), submit = document.getElementById("submit");
 
-const MESSAGES = { 401: "Хибний логін або пароль", 415: "Помилка запиту", 403: "Запит відхилено" };
+const MESSAGES = { 401: t("login.bad"), 415: t("login.bad_request"), 403: t("login.refused") };
 
 form.addEventListener("submit", async event => {
   event.preventDefault();
@@ -56,11 +59,11 @@ form.addEventListener("submit", async event => {
     });
     if (response.ok) { location.replace("/"); return; }
     err.textContent = response.status === 429
-      ? `Забагато невдалих спроб. Спробуйте за ${response.headers.get("Retry-After") || "кілька"} с`
-      : MESSAGES[response.status] || `Помилка сервера (${response.status})`;
+      ? t("login.locked", { n: response.headers.get("Retry-After") || t("login.few") })
+      : MESSAGES[response.status] || t("login.server_error", { status: response.status });
     form.elements.password.select();
   } catch {
-    err.textContent = "Немає звʼязку із сервісом";
+    err.textContent = t("login.unreachable");
   } finally {
     submit.disabled = false;
   }

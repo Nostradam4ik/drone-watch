@@ -46,3 +46,4 @@ deploy/ha-cluster/sim/certs/
 deploy/ha-cluster/sim/.env
 deploy/ha-cluster/sim/config.sim.yaml
 deploy/ha-cluster/sim/mosquitto.passwd
+deploy/ha-cluster/sim/backup-drill/

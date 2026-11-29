@@ -33,6 +33,7 @@ from dronewatch.service.ha import FencedError, NotActiveError
 from dronewatch.service.replay import SIDE_CODE, ReplayOptions, ReplayRecorder
 from dronewatch.service.schema import ensure_schema
 from dronewatch.service.store import Db, GuardedDb, SqliteStore, Store, StoreError
+from dronewatch.service.terrain import GroundFrame, Terrain
 
 log = logging.getLogger("dronewatch.engine")
 Level = Literal["NONE", "WARNING", "CRITICAL"]
@@ -153,7 +154,8 @@ class Engine:
                  min_age_s: float = 5.0, require_radar: bool = True, max_coast: int = 2, sensor_timeout_s: float = 5.0,
                  clock: Callable[[], float] = time.time, max_events_per_sensor: int = 150, max_tracks: int = 200,
                  auth: SensorAuth | None = None, origin: tuple[float, float] = DEFAULT_ORIGIN,
-                 replay: ReplayOptions | None = None, standby: bool = False) -> None:
+                 replay: ReplayOptions | None = None, standby: bool = False,
+                 terrain: Terrain | None = None, terrain_error: str | None = None) -> None:
         # min_age_s: тривога лише для треку, підтвердженого щонайменше стільки секунд (відсів короткоживучих хибних)
         # require_radar: у зоні радара тривога лише з радарним підтвердженням; max_coast: скільки сканів без детекцій трек ще «живий»
         self.min_age_s, self.require_radar, self.max_coast = min_age_s, require_radar, max_coast
@@ -166,7 +168,11 @@ class Engine:
         self.sensors: dict[str, Sensor] = {s.name: s for s in sensors}
         self.zones = zones
         self.scan_dt = scan_dt
-        self.tracker = Tracker(sensors, max_tracks=max_tracks)
+        self._terrain = terrain
+        self._terrain_load_error = terrain_error   # файл рельєфу задано, але він не прочитався (причину знає app)
+        self.terrain_error: str | None = None      # чому рельєф не враховано, хоч мав би; дашборд показує це банером
+        self.ground: GroundFrame | None = None   # None: земля пласка (файлу рельєфу немає чи він не покриває розстановку)
+        self.tracker = self._build_tracker(sensors)
         self.t0 = self.started = self.clock()
         self.layout_rev = 0   # зростає при кожній зміні розстановки: дашборд за ним помічає, що конфіг застарів
         self.since: dict[str, float] = {}   # sensor_id -> коли датчик додано (для тих, що додані після старту)
@@ -324,7 +330,7 @@ class Engine:
 
     def _reset_locked(self) -> None:
         # номери треків тягнемо далі: тривоги в списку й журналі не мають злитися з новою ціллю під тим самим номером
-        self.tracker = Tracker(list(self.sensors.values()), max_tracks=self.max_tracks, first_id=self.tracker.next_id)
+        self.tracker = self._build_tracker(list(self.sensors.values()), first_id=self.tracker.next_id)
         self.buffer.clear()
         self.buf_count.clear()
         self.ident_buffer.clear()
@@ -340,6 +346,39 @@ class Engine:
             except Exception:
                 log.exception("не вдалося дописати запис відтворення перед скиданням")
         self.t0 = self.clock()
+
+    def _build_tracker(self, sensors: list[Sensor], first_id: int = 1) -> Tracker:
+        """Трекер у спільній системі висот, якщо рельєф покриває (0, 0) і всі датчики; інакше пласка земля й ERROR у лозі:
+        змішувати підняті й непідняті датчики не можна."""
+        self.ground = None
+        self.terrain_error = self._terrain_load_error
+        if self._terrain is not None:
+            try:
+                ground = GroundFrame(self._terrain)
+                sensors = ground.lift(sensors)
+                self.ground = ground
+            except ValueError as e:
+                self.terrain_error = str(e)
+                log.error("рельєф у трекері вимкнено, земля вважається пласкою: %s", e)
+        return Tracker(sensors, max_tracks=self.max_tracks, first_id=first_id,
+                       ground=None if self.ground is None else self.ground.height)
+
+    # --- висоти: у трекері z від землі в (0, 0), назовні віддаємо висоту над землею під ціллю
+    def _agl(self, x: Floats) -> tuple[float, bool]:
+        """(висота над землею, чи відома земля під ціллю). Поза файлом рельєфу повертає z трекера й False."""
+        z = float(x[2])
+        if self.ground is None:
+            return z, True
+        ground = self.ground.height(float(x[0]), float(x[1]))
+        return (z, False) if math.isnan(ground) else (z - ground, True)
+
+    def _time_to_ground(self, x: Floats) -> float | None:
+        """Секунди до землі за поточної швидкості; None, якщо ціль не знижується або це невідомо."""
+        if x[5] >= -0.5:
+            return None
+        if self.ground is not None:
+            return self.ground.impact_time(x)
+        return float(x[2]) / -float(x[5]) if x[2] > 0 else None
 
     def set_sensors(self, sensors: Iterable[Sensor], zones: list[Zone] | None = None) -> None:
         """Нова розстановка датчиків (демо), за потреби разом із новими зонами. Старі треки й рівні тривог втрачають сенс,
@@ -511,10 +550,11 @@ class Engine:
         t = self.clock() - self.t0
         for tr in self.tracker.confirmed():
             zone = self._highest_zone(tr.x[:3])
-            rows.append([tr.id, round(float(tr.x[0]), 1), round(float(tr.x[1]), 1), round(float(tr.x[2]), 1),
+            agl, ground_known = self._agl(tr.x)
+            rows.append([tr.id, round(float(tr.x[0]), 1), round(float(tr.x[1]), 1), round(agl, 1),
                          round(float(tr.x[3]), 1), round(float(tr.x[4]), 1), LEVELS[zone.level] if zone else 0,
                          SIDE_CODE.get(self._identity(tr.id)["side"], "u"), int(tr.misses > self.max_coast),
-                         int(t - tr.kinds["radar"] <= ALT_RADAR_S), int(self.dive_scans.get(tr.id, 0) >= DIVE_SCANS)])
+                         int(ground_known and t - tr.kinds["radar"] <= ALT_RADAR_S), int(self.dive_scans.get(tr.id, 0) >= DIVE_SCANS)])
         rows.sort(key=lambda r: (-int(r[6]), int(r[0])))
         assert self.replay is not None
         return rows[: self.replay.opts.max_tracks_per_frame]
@@ -563,7 +603,11 @@ class Engine:
             mature = tr.confirmed_at is not None and t - tr.confirmed_at >= DIVE_MIN_AGE_S
             if t - tr.kinds["radar"] > DIVE_RADAR_S:   # висоту надійно міряє лише радар; з пеленгів вона блукає, і це не пікірування
                 mature = False
-            if mature and dropped and self._is_diving(float(tr.x[3]), float(tr.x[4]), float(tr.x[5]), float(tr.x[2])):
+            agl, ground_known = self._agl(tr.x)
+            if not ground_known:
+                agl = math.inf   # землі під ціллю не знаємо: попередження про пікірування через це не гасимо
+            # зниження (dropped, vz) рахується в спільній системі: рівний політ над пагорбом це не пікірування
+            if mature and dropped and self._is_diving(float(tr.x[3]), float(tr.x[4]), float(tr.x[5]), agl):
                 self.dive_scans[tr.id] = self.dive_scans.get(tr.id, 0) + 1
             else:
                 self.dive_scans.pop(tr.id, None)
@@ -575,10 +619,11 @@ class Engine:
     def _snapshot(self, tr: Track, t: float) -> dict[str, Any]:
         ident = self._identity(tr.id)
         zone = self._highest_zone(tr.x[:3])
-        return {"id": tr.id, "t": t, "x": float(tr.x[0]), "y": float(tr.x[1]), "z": float(tr.x[2]),
+        agl, ground_known = self._agl(tr.x)
+        return {"id": tr.id, "t": t, "x": float(tr.x[0]), "y": float(tr.x[1]), "z": agl, "ttg": self._time_to_ground(tr.x),
                 "vx": float(tr.x[3]), "vy": float(tr.x[4]), "vz": float(tr.x[5]),
                 "err": math.sqrt(max(float(tr.P[0, 0] + tr.P[1, 1]), 0.0)), "diving": self.dive_scans.get(tr.id, 0) >= DIVE_SCANS,
-                "alt_known": t - tr.kinds["radar"] <= ALT_RADAR_S, "misses": tr.misses, "radar_miss": tr.radar_miss,
+                "alt_known": ground_known and t - tr.kinds["radar"] <= ALT_RADAR_S, "misses": tr.misses, "radar_miss": tr.radar_miss,
                 "radar_miss_limit": RADAR_MISS_LIMIT, "max_misses": MAX_MISSES, "age": t - (tr.confirmed_at or t),
                 "model_name": ident["model_name"], "side": ident["side"], "level": zone.level if zone else "NONE"}
 
@@ -616,8 +661,8 @@ class Engine:
             entry = {"id": r["id"], "age": round(age, 1), "reason": r["reason"], "x": round(r["x"], 1), "y": round(r["y"], 1),
                      "z": round(r["z"], 1), "vx": round(r["vx"], 1), "vy": round(r["vy"], 1), "model_name": r["model_name"],
                      "side": r["side"], "level": r["level"], "err": round(r["err"], 1)}
-            if r["reason"] == "dive" and r["vz"] < -0.5 and r["z"] > 0:   # пікірувала: шукаємо там, де вона мала впасти
-                ttg = r["z"] / -r["vz"]
+            ttg = r["ttg"]
+            if r["reason"] == "dive" and ttg is not None:   # пікірувала: шукаємо там, де вона мала впасти
                 entry["search"] = {"fx": round(r["x"] + r["vx"] * ttg, 1), "fy": round(r["y"] + r["vy"] * ttg, 1),
                                    "r": round(max(r["err"], 15.0), 1)}
             else:
@@ -662,7 +707,7 @@ class Engine:
                 self.max_level[tr.id] = zone.level
                 ident = self._identity(tr.id)
                 new_alerts.append({"ts": self.clock(), "track_id": tr.id, "level": zone.level, "zone": zone.name,
-                                   "pos": [round(float(v), 1) for v in tr.x[:3]],
+                                   "pos": [round(float(v), 1) for v in (tr.x[0], tr.x[1], self._agl(tr.x)[0])],
                                    "speed": round(float(np.linalg.norm(tr.x[3:5])), 1),
                                    "sensors": sorted(k for k, ts in tr.kinds.items() if t - ts < 3.0),
                                    "model": ident["model"], "model_name": ident["model_name"], "side": ident["side"],
@@ -785,10 +830,12 @@ class Engine:
         for tr in self.tracker.confirmed():
             ident = self._identity(tr.id)
             # висоту міряє лише радар; трек із самих пеленгів має припущені tracker.ASSUMED_ALT, а не виміряні метри
-            alt_known = t - tr.kinds["radar"] <= ALT_RADAR_S
+            agl, ground_known = self._agl(tr.x)
+            alt_known = ground_known and t - tr.kinds["radar"] <= ALT_RADAR_S
+            ttg = self._time_to_ground(tr.x) if alt_known else None
             zone = self._highest_zone(tr.x[:3])   # рівень не залежить від side: мітка «свій» приходить з неавтентифікованого RF
             tracks.append({
-                "id": tr.id, "x": round(float(tr.x[0]), 1), "y": round(float(tr.x[1]), 1), "z": round(float(tr.x[2]), 1),
+                "id": tr.id, "x": round(float(tr.x[0]), 1), "y": round(float(tr.x[1]), 1), "z": round(agl, 1),
                 "vx": round(float(tr.x[3]), 1), "vy": round(float(tr.x[4]), 1),
                 "speed": round(float(np.linalg.norm(tr.x[3:5])), 1),
                 "err": round(float(math.sqrt(max(tr.P[0, 0] + tr.P[1, 1], 0))), 1),
@@ -798,7 +845,7 @@ class Engine:
                 "vz": round(float(tr.x[5]), 1),
                 "diving": self.dive_scans.get(tr.id, 0) >= DIVE_SCANS,
                 # скільки секунд до землі за поточної швидкості зниження (лише коли ціль знижується)
-                "ttg": round(float(tr.x[2]) / -float(tr.x[5]), 1) if alt_known and tr.x[5] < -0.5 and tr.x[2] > 0 else None,
+                "ttg": None if ttg is None else round(ttg, 1),
                 "alt_known": alt_known,
                 "forecast": forecast(tr.x, tr.P),
                 **ident,
@@ -806,7 +853,8 @@ class Engine:
         out: dict[str, Any] = {
             "t": round(t, 1), "tracks": tracks, "stats": dict(self.stats), "calibration": self.calibration,
             "sensors": list(self._sensor_status().values()), "layout_rev": self.layout_rev,
-            "tentative": sum(1 for tr in self.tracker.tracks if tr.state == "TENTATIVE"), "lost": self._lost_state(t)}
+            "tentative": sum(1 for tr in self.tracker.tracks if tr.state == "TENTATIVE"), "lost": self._lost_state(t),
+            "terrain_error": self.terrain_error}
         if truth is not None:
             out["truth"] = {k: [round(float(v), 1) for v in p[:3]] for k, p in truth.items()}
         return out
@@ -829,4 +877,5 @@ class Engine:
             "zones": [z.as_dict() for z in self.zones],
             "origin": {"lat": self.origin[0], "lon": self.origin[1]},
             "scan_dt": self.scan_dt,
+            "terrain": self.ground is not None,   # чи враховує трекер рельєф у висотах
         }
