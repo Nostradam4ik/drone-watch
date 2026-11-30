@@ -23,7 +23,7 @@ dependencies = [
     "scipy>=1.18.1",
     "paho-mqtt>=2.2.0",
     "httpx>=0.28.1",         # AI-асистент: виклики Mistral API (чат, ембединги)
-    "qdrant-client>=1.9",  # AI-асистент: векторне сховище минулих інцидентів (RAG)
+    "qdrant-client>=1.20.0",  # AI-асистент: векторне сховище минулих інцидентів (RAG)
 ]
 
 [project.optional-dependencies]
