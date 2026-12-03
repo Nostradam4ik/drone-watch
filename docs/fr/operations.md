@@ -142,7 +142,7 @@ alertes en trop, vérifié par `tests/test_dual_broker.py`), mais les deux broke
 capteur publie une mesure vers deux brokers au lieu d'en faire deux indépendantes. L'émulateur (`--mqtt`) n'envoie qu'à un
 broker : deux processus produiraient des bruits différents sous un même `sensor_id` et ne permettent pas de tester les doublons.
 
-Étapes complètes : [guide du cluster HA](../../deploy/ha-cluster/README.md) (en ukrainien). Il n'a été testé que sur une seule machine,
+Étapes complètes : [guide du cluster HA](../../deploy/ha-cluster/README.fr.md). Il n'a été testé que sur une seule machine,
 pas sur de vrais serveurs.
 
 ## Sauvegardes PostgreSQL
@@ -191,8 +191,7 @@ cause est connue et légitime (par exemple, la base a été restaurée depuis un
 Le même contrôle à la main : `dronewatch-backup check --out /backups`. Aucune notification n'est envoyée : branchez votre propre
 supervision sur l'état du conteneur.
 
-**Restauration.** Suivez la procédure pas à pas du [guide du cluster HA](../../deploy/ha-cluster/README.md) (en ukrainien ; les
-commandes ne dépendent pas de la langue). L'ancienne base est renommée, pas supprimée. Après une intrusion, utilisez une copie
+**Restauration.** Suivez la procédure pas à pas du [guide du cluster HA](../../deploy/ha-cluster/README.fr.md). L'ancienne base est renommée, pas supprimée. Après une intrusion, utilisez une copie
 faite **avant** celle-ci. Tous les quelques mois, restaurez une copie récente sur un système de test avec votre clé hors ligne :
 la restauration d'essai quotidienne prouve que le dump est sain, pas que votre clé privée est toujours là.
 

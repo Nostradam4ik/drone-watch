@@ -76,7 +76,7 @@ Les bâtiments, le relief et les arbres sont des fichiers séparés : voir [cart
 | [Configuration et API](docs/fr/api.md) | configuration YAML, API HTTP et WebSocket, format des événements, rejeu des incidents, état des capteurs |
 | [Sécurité](docs/fr/security.md) | clés des capteurs, ACL MQTT, TLS, HTTPS, connexion au tableau de bord et rôles |
 | [Exploitation](docs/fr/operations.md) | journal d'audit, haute disponibilité, sauvegardes, évaluation du pistage, limites de charge, assistant IA |
-| [Déploiement du cluster HA](deploy/ha-cluster/README.md) | deux nœuds de données et un témoin (en ukrainien) |
+| [Déploiement du cluster HA](deploy/ha-cluster/README.fr.md) | deux nœuds de données et un témoin |
 
 ## Développement
 

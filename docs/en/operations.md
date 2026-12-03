@@ -135,7 +135,7 @@ covered by `tests/test_dual_broker.py`), but both brokers must receive the **sam
 measurement to two brokers rather than making two independent ones. The emulator (`--mqtt`) sends to a single broker, so two
 emulator processes would produce different noise under one `sensor_id` and cannot be used to test duplicates.
 
-Full deployment steps: [HA cluster guide](../../deploy/ha-cluster/README.md) (in Ukrainian). It has been rehearsed on one
+Full deployment steps: [HA cluster guide](../../deploy/ha-cluster/README.md). It has been rehearsed on one
 machine, not on real servers.
 
 ## PostgreSQL backups
@@ -181,8 +181,7 @@ accept it once with `--accept-history-change`. A broken hash chain cannot be acc
 **Monitoring.** The container becomes **unhealthy** when there is no fresh good copy (stale, suspect or damaged). The same check by
 hand: `dronewatch-backup check --out /backups`. No notifications are sent: connect your own monitoring to the container health.
 
-**Restoring.** Follow the step-by-step procedure in the [HA cluster guide](../../deploy/ha-cluster/README.md) (in Ukrainian; the
-commands are language-independent). The old database is renamed, not deleted. After a break-in, use a copy made **before** it.
+**Restoring.** Follow the step-by-step procedure in the [HA cluster guide](../../deploy/ha-cluster/README.md). The old database is renamed, not deleted. After a break-in, use a copy made **before** it.
 Every few months, restore a recent copy on a test system with your offline key: the daily trial restore proves the dump is sound,
 not that your private key is still there.
 
