@@ -109,6 +109,14 @@ only `main.js`). Interface texts live in `lang_en.js`, `lang_fr.js` and `lang_uk
   [`dronewatch-eval`](docs/en/operations.md#evaluating-tracking-quality) (OSPA, RMSE, missed and false tracks, ID switches)
   runs the real engine on a recording and is ready for real data, but **no accuracy on real hardware is claimed**.
 - Terrain, building and tree visibility has not been checked against a real site. Tree heights are an assumption.
+- Fast (jet) targets, in simulation only: one target flying straight past one radar at 450-1000 km/h is picked up, typically
+  within 1.5-2 s and in the worst of 100 runs within 13 s. It spends only 10-45 s inside a 1.5-3 km radar. Several fast
+  targets, hard manoeuvres at speed and a real radar's own maximum speed have not been checked.
+- Those figures assume each measurement is taken at the moment of the scan. The engine ignores a measurement's own time
+  inside the scan; when the times are spread over the 0.5 s, fast targets are tracked much worse: at 600 km/h found in 15 to
+  30 of 30 runs depending on the radar (the most precise one is the worst), at 1000 km/h in only 4 to 30.
+- Set `scan_dt` no shorter than the radar's update period. With `scan_dt: 0.5` and a radar that reports once a second, a
+  radar-only track is never confirmed.
 - The two-node cluster and its backups have been rehearsed on one machine, not on real servers.
 - The drone names shown in the demo are simulation profiles.
 - Passwords and keys in `docker-compose.yml` and `deploy/` are **public demo secrets**. Replace them for anything beyond a

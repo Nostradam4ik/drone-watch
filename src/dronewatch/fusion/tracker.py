@@ -19,6 +19,12 @@ MU0 = (0.8, 0.2)
 TRANS = np.array([[0.96, 0.04], [0.10, 0.90]])  # перехід між моделями за скан
 MERGE_DIST = 40.0            # м, для видалення дублікатів та ghost-ініціалізацій
 ASSUMED_ALT, ALT_SIGMA = 60.0, 100.0
+# Розкид горизонтальної швидкості (м/с, 1σ) лише для ДРУГОЇ спроби привʼязки до треку з однією детекцією радара (реактивні
+# цілі: 600 км/год це 83 м за пів секунди). Звичайна привʼязка лишається з 15 м/с: ширший старт для всіх гіршив повільні цілі.
+FAST_V_STD = 100.0
+# Друга спроба діє лише на НАСТУПНОМУ звіті того самого радара і не пізніше за стільки секунд (радар на 1 Гц). Без цих меж
+# старі одиночні відмітки склеювались із хибними й сусідніми, і в рої хибних треків ставало вдвічі більше.
+FAST_MAX_GAP_S = 1.0
 BIAS_RATE = 0.02            # швидкість навчання онлайн-оцінки bias
 # Частка дальності радара, де він ЗОБОВʼЯЗАНИЙ бачити ціль: лише там його мовчання робить трек підозрілим (RADAR_MISS_LIMIT,
 # engine.require_radar). Запас 10% навмисний: на краю дальності радар ловить ціль нестабільно, і суворе правило вбивало б
@@ -43,6 +49,9 @@ class Track:
         self.confirmed_at: float | None = None   # час підтвердження; None, доки трек TENTATIVE
         self.kinds: defaultdict[str, float] = defaultdict(lambda: -1e9)  # фізичний тип датчика -> час останньої детекції
         self.updated = False
+        # (час, позиція, її коваріація, радар), доки швидкість не виміряна: у треку лише ОДНА детекція радара і той радар
+        # ще не звітував знову. Інакше None.
+        self.first_hit: tuple[float, Floats, Floats, str] | None = None
         self.hit_w = 0
         self.radar_hit = False
         self.radar_scans: deque[int] = deque(maxlen=N_WINDOW)
@@ -66,7 +75,22 @@ class Track:
         self.models, self.mu = mixed, c
         self._combine()
 
+    def assume_fast(self, t: float) -> None:
+        """Прогноз від першої детекції заново, ніби ціль може бути швидкою (FAST_V_STD по горизонталі, по висоті як на старті)."""
+        assert self.first_hit is not None
+        t0, pos, cov, _ = self.first_hit
+        x = np.concatenate([pos, np.zeros(3)])
+        P = np.diag([0.0] * 3 + [FAST_V_STD ** 2, FAST_V_STD ** 2, 15 ** 2])
+        P[:3, :3] = cov
+        F, Q = cv_matrices(t - t0, Q_MODELS[-1])
+        x, P = F @ x, F @ P @ F.T + Q
+        self.models = [(x.copy(), P.copy()) for _ in Q_MODELS]
+        self.mu = np.array(MU0)
+        self._combine()
+
     def update(self, sensor: Sensor, z: Floats, t: float) -> None:
+        if sensor.kind == "radar":
+            self.first_hit = None
         like = np.zeros(len(self.models))
         for j, (x, P) in enumerate(self.models):
             H = sensor.jacobian(x)
@@ -138,7 +162,9 @@ class Tracker:
                       [se, 0.0, r * ce]])
         P = np.diag([0.0] * 3 + [15 ** 2] * 3)
         P[:3, :3] = J @ s.R @ J.T
-        return self._new_track(np.concatenate([pos, np.zeros(3)]), P, t)
+        tr = self._new_track(np.concatenate([pos, np.zeros(3)]), P, t)
+        tr.first_hit = (t, pos, P[:3, :3].copy(), s.name)
+        return tr
 
     def _init_from_bearings(self, s1: Sensor, z1: Floats, s2: Sensor, z2: Floats, t: float) -> Track | None:
         """Перетин двох променів у горизонтальній площині (тріангуляція)."""
@@ -202,6 +228,7 @@ class Tracker:
             used = self._associate(s, zs, t, leftovers_bearing)
             # radar: непривʼязані детекції стають кандидатами на нові треки
             if s.kind == "radar":
+                used |= self._associate_fast(s, zs, t, used)
                 for i, z in enumerate(zs):
                     if i not in used:
                         if len(self.tracks) >= self.max_tracks:
@@ -236,6 +263,38 @@ class Tracker:
         if s.kind == "bearing":
             leftovers_bearing.extend((s, z) for j, z in enumerate(zs) if j not in used)
         return used
+
+    def _associate_fast(self, s: Sensor, zs: list[Floats], t: float, used: set[int]) -> set[int]:
+        """Друга спроба для детекцій радара, які не взяв жоден трек: чи це не швидка ціль із треку, що має лише одну детекцію
+        радара (швидкість ще невідома). Треки з виміряною швидкістю сюди не потрапляють. Повертає індекси привʼязаних.
+        Цей звіт радара s був останнім шансом для його власних давніших одиночних відміток."""
+        free = [j for j in range(len(zs)) if j not in used]
+        young = [tr for tr in self.tracks
+                 if not tr.updated and tr.first_hit is not None and 0 < t - tr.first_hit[0] <= FAST_MAX_GAP_S + 1e-6]
+        used_here = self._pair_fast(s, [zs[j] for j in free], young, t) if free and young else set()
+        for tr in self.tracks:
+            if tr.first_hit is not None and tr.first_hit[3] == s.name and tr.first_hit[0] < t:
+                tr.first_hit = None
+        return {free[j] for j in used_here}
+
+    def _pair_fast(self, s: Sensor, zs: list[Floats], young: list[Track], t: float) -> set[int]:
+        """Привʼязка zs до молодих треків із припущенням швидкої цілі. Повертає індекси в zs."""
+        thr = chi2.ppf(GATE_P, s.dim)
+        Z = np.array(zs)
+        cost = np.full((len(young), len(zs)), BIG)
+        saved = [(tr.models, tr.mu) for tr in young]
+        for i, tr in enumerate(young):
+            tr.assume_fast(t)
+            d2, c = tr.gate_costs(s, Z)
+            cost[i, d2 <= thr] = c[d2 <= thr]
+        taken: dict[int, int] = {i: j for i, j in zip(*linear_sum_assignment(cost)) if cost[i, j] < BIG}
+        for i, tr in enumerate(young):
+            if i in taken:
+                tr.update(s, zs[taken[i]], t)
+            else:   # нічого не знайшлося: повертаємо звичайний прогноз
+                tr.models, tr.mu = saved[i]
+                tr._combine()
+        return {int(j) for j in taken.values()}
 
     def _learn_bias(self, s: Sensor, tr: Track, z: Floats) -> None:
         """Відносний bias пеленгових датчиків: їхні нев'язки відносно підтвердженого треку, який щойно тримав радар.
