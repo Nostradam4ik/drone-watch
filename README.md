@@ -74,7 +74,7 @@ Buildings, terrain and trees are separate files: see [map and coverage](docs/en/
 | [Configuration and API](docs/en/api.md) | YAML configuration, HTTP and WebSocket API, event format, incident replay, sensor health |
 | [Security](docs/en/security.md) | sensor keys, MQTT ACLs, TLS, HTTPS, dashboard sign-in and roles |
 | [Operations](docs/en/operations.md) | audit log, high availability, backups, evaluating tracking quality, load limits, AI assistant |
-| [HA cluster deployment](deploy/ha-cluster/README.md) | two data nodes and a witness (in Ukrainian) |
+| [HA cluster deployment](deploy/ha-cluster/README.md) | two data nodes and a witness |
 
 ## Development
 
