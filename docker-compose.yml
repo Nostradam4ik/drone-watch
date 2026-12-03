@@ -83,7 +83,7 @@ services:
   # Один том incidents на обох: це v1 (один вузол), захищає від падіння процесу, не від втрати вузла.
   redis:
     profiles: ["ha"]
-    image: redis:7
+    image: redis:8
     ports: ["127.0.0.1:8011:8000", "127.0.0.1:8012:8002"]   # 8011 = копія A, 8012 = копія B; сам Redis (6379) назовні не публікується
     command: ["redis-server", "--bind", "127.0.0.1", "--save", "", "--appendonly", "no"]
     restart: unless-stopped
