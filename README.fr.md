@@ -114,6 +114,16 @@ figurer dans `APP_FILES` (`app.py`), sinon le serveur ne le sert pas ; un test l
   **aucune précision sur du matériel réel n'est revendiquée**.
 - La visibilité liée au relief, aux bâtiments et aux arbres n'a pas été vérifiée sur un site réel. La hauteur des arbres est
   une hypothèse.
+- Cibles rapides (à réaction), en simulation seulement : une cible qui passe en ligne droite devant un radar à 450-1000 km/h
+  est détectée, en général en 1,5 à 2 s et, dans le pire de 100 essais, en 13 s. Elle ne reste que 10 à 45 s dans la portée
+  d'un radar de 1,5 à 3 km. Plusieurs cibles rapides, de fortes manœuvres à grande vitesse et la vitesse maximale d'un radar
+  réel n'ont pas été vérifiées.
+- Ces chiffres supposent que chaque mesure est prise à l'instant du balayage du moteur. Le moteur ignore l'heure propre d'une
+  mesure à l'intérieur de ce pas ; quand les heures sont réparties sur les 0,5 s, les cibles rapides sont bien moins bien
+  suivies : à 600 km/h, trouvées dans 15 à 30 essais sur 30 selon le radar (le plus précis fait le pire), à 1000 km/h dans
+  seulement 4 à 30.
+- Réglez `scan_dt` au moins égal à la période de rafraîchissement du radar. Avec `scan_dt: 0.5` et un radar qui envoie une
+  fois par seconde, une piste vue par le seul radar n'est jamais confirmée.
 - Le cluster à deux nœuds et ses sauvegardes n'ont été testés que sur une seule machine, pas sur de vrais serveurs.
 - Les noms de drones affichés dans la démo sont des profils de simulation.
 - Les mots de passe et clés de `docker-compose.yml` et `deploy/` sont des **secrets de démonstration publics**. Remplacez-les
