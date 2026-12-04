@@ -56,7 +56,7 @@ MAX_MODEL_LEN = 40
 DEFAULT_ORIGIN = (48.8584, 2.2945)   # Ейфелева вежа: куди на карті світу ставимо (0, 0) системи координат
 RANGE_SLACK = 1.5      # радар може трохи перебрати max_range (шум, повільне згасання), але не вдвічі
 OK, WAITING, LOST = "OK", "WAITING", "LOST"   # стан здоровʼя датчика
-Measurement = tuple[str, Floats]               # (датчик, вимірювання у внутрішньому форматі трекера)
+Measurement = tuple[str, Floats, float]        # (датчик, вимірювання у внутрішньому форматі трекера, його ts)
 
 
 VALID_REVIEW_STATUSES: tuple[str, ...] = ("new", "confirmed", "dismissed")
@@ -514,17 +514,21 @@ class Engine:
             return None
         angle = 1 if s.kind == "radar" else 0   # позиція азимута у векторі вимірювання
         z[angle] = (z[angle] + math.pi) % (2 * math.pi) - math.pi
-        return (s.name, z)
+        return (s.name, z, ts)
 
     # --- скан
     def tick(self) -> list[Alert]:
         with self.lock:
-            dets, self.buffer = self.buffer, []
+            buffered, self.buffer = self.buffer, []
             self.buf_count.clear()
             heard, self.heard = self.heard, set()
-            t = self.clock() - self.t0
+            now = self.clock()
+            t = now - self.t0
             down = {sid for sid, st in self._sensor_status().items() if st["state"] == LOST}
-            self.tracker.step(t, dets, heard=heard, down=down)
+            # Вік обрізаємо до одного скану: свіжа подія старшою не буває, а більше означає затримку або збитий годинник
+            # датчика, і довіряти йому далі означало б зсувати треки на всю його помилку.
+            ages = [min(max(now - ts, 0.0), self.scan_dt) for _, _, ts in buffered]
+            self.tracker.step(t, [(name, z) for name, z, _ in buffered], heard=heard, down=down, ages=ages)
             self._assign_idents()
             self._update_dives(t)
             self._track_losses(t, down)

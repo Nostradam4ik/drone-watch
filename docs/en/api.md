@@ -61,6 +61,10 @@ Azimuth is a compass bearing: clockwise from north.
 
 For bearing sensors (RF, acoustic), `sensor_id`, `ts` and `azimuth_deg` are enough. Events older than 2 s are dropped.
 
+`ts` is the moment the measurement was made (Unix seconds). The tracker uses it to compare the measurement with where the
+target was at that instant, correcting at most one `scan_dt`. Keep sensor clocks synchronised with the service (NTP): a
+lagging clock shifts positions by up to the distance the target flies in one `scan_dt`.
+
 ## Incident replay
 
 The "▶ Replay" button on an alert card shows, on the same map, what every target did during the minute before the
