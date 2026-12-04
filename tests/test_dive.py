@@ -9,7 +9,7 @@ import pytest
 from dronewatch.service.catalog import DRONES
 from dronewatch.service.demo import DemoSource, make_sensors
 from dronewatch.service.engine import IMPACT_FLOOR_M, Zone
-from dronewatch.service.forecast import forecast
+from dronewatch.service.forecast import forecast, turn_offset, turn_rate
 from test_identification import Clock, bearing, make_engine
 
 
@@ -113,3 +113,97 @@ def test_impact_circle_does_not_shrink_to_nothing_just_above_the_ground():
     assert eng._impact(x, tight, 0.5)["r"] == pytest.approx(IMPACT_FLOOR_M, abs=0.5)
     wide = forecast(x, tight * 400, horizons=(8.0,))[0]["r"]   # далеко від землі: запас додається квадратично й майже непомітний
     assert eng._impact(x, tight * 400, 8.0)["r"] == pytest.approx(math.hypot(wide, IMPACT_FLOOR_M), abs=0.1)
+
+
+# ---------- поворот: точка лишається, коло ширшає ----------
+def circle_hist(omega_deg, heading_deg=0.0, speed=20.0, n=13, dt=0.5):
+    """Історія швидкості (час, vx, vy) цілі, що крутить зі сталою кутовою швидкістю."""
+    out = []
+    for i in range(n):
+        a = math.radians(heading_deg + omega_deg * i * dt)
+        out.append((i * dt, speed * math.cos(a), speed * math.sin(a)))
+    return out
+
+
+@pytest.mark.parametrize(("omega", "heading"), [(10.0, 0.0), (-8.0, 30.0), (12.0, 170.0)])   # 170: курс переходить через 180
+def test_turn_rate_of_a_steady_turn(omega, heading):
+    assert turn_rate(circle_hist(omega, heading)) == pytest.approx(math.radians(omega))
+
+
+def test_turn_rate_is_zero_when_there_is_no_clear_turn():
+    assert turn_rate(circle_hist(0.0)) == 0.0
+    assert turn_rate(circle_hist(10.0, n=3)) == 0.0            # замало точок
+    rng = random.Random(1)
+    noisy = [(i * 0.5, 20.0 + rng.gauss(0, 1), rng.gauss(0, 3)) for i in range(13)]
+    assert turn_rate(noisy) == 0.0                              # тремтіння швидкості, а не поворот
+
+
+def test_turn_rate_looks_only_at_the_last_seconds_and_is_capped():
+    old = circle_hist(10.0)                                     # 0..6 с крутив
+    h = old[-1]
+    after = [(h[0] + i * 0.5, h[1], h[2]) for i in range(1, 15)]   # далі 7 с прямо
+    assert turn_rate(old + after) == 0.0
+    assert turn_rate(circle_hist(60.0, n=8)) == pytest.approx(math.radians(30.0))
+
+
+def test_turn_offset_is_the_gap_between_the_arc_and_the_straight_line():
+    omega, ttg = math.pi / 8, 4.0                               # чверть кола за 4 с
+    radius = 10.0 / omega
+    expected = math.dist((radius, radius), (10.0 * ttg, 0.0))
+    assert turn_offset(10.0, 0.0, omega, ttg, lead=0.0) == pytest.approx(expected)
+    assert turn_offset(10.0, 0.0, 0.0, ttg) == 0.0
+    assert turn_offset(10.0, 0.0, omega, ttg) > expected        # фільтр відстає: курс уперед ще на секунду
+
+
+def test_a_turning_dive_gets_a_wider_circle_around_the_same_point():
+    eng = make_engine(Clock())
+    hist = circle_hist(10.0)
+    x = np.array([300.0, 0.0, 80.0, hist[-1][1], hist[-1][2], -16.0])
+    P = np.diag([4.0, 4.0, 4.0, 1.0, 1.0, 1.0])
+    plain, turning = eng._impact(x, P, 5.0), eng._impact(x, P, 5.0, hist)
+    assert (turning["x"], turning["y"]) == (plain["x"], plain["y"])
+    bend = turn_offset(float(x[3]), float(x[4]), turn_rate(hist), 5.0)
+    assert bend > 5.0
+    assert turning["r"] == pytest.approx(math.hypot(plain["r"], bend), abs=0.1)
+    assert eng._impact(x, P, 5.0, circle_hist(0.0)) == plain
+
+
+def turning_dive():
+    """Піке з поворотом 8°/с: повертає стан після останнього скану й рушій."""
+    clock = Clock()
+    eng = make_engine(clock)
+    rng = random.Random(4)
+    x, y, speed = -300.0, 500.0, 20.0
+    for i in range(34):
+        heading = math.radians(8.0 * max(0.0, i * 0.5 - 6.0))
+        x, y = x + speed * 0.5 * math.cos(heading), y + speed * 0.5 * math.sin(heading)
+        pos = (x, y, max(250.0 - 8.0 * i * 0.5, 1.0))
+        eng.ingest([
+            {"sensor_id": "radar1", "ts": clock.now, "range_m": math.hypot(*pos) + rng.gauss(0, 3),
+             "azimuth_deg": bearing((0, 0), pos) + rng.gauss(0, 0.4), "elevation_deg": math.degrees(math.atan2(pos[2], math.hypot(x, y)))},
+            {"sensor_id": "rf1", "ts": clock.now, "azimuth_deg": bearing((400, -300), pos) + rng.gauss(0, 1.0)},
+        ])
+        eng.tick()
+        clock.now += 0.5
+    return eng
+
+
+def test_the_dashboard_circle_of_a_turning_dive_is_widened_by_the_track_history():
+    eng = turning_dive()
+    tracks = eng.state()["tracks"]
+    assert len(tracks) == 1 and tracks[0]["impact"] is not None
+    tr = eng.tracker.tracks[0]
+    plain = eng._impact(tr.x, tr.P, eng._time_to_ground(tr.x))
+    assert tracks[0]["impact"]["r"] > plain["r"] + 3.0
+
+
+def test_velocity_history_is_dropped_with_the_track_and_on_reset():
+    eng = turning_dive()
+    assert list(eng.v_hist) == [eng.tracker.tracks[0].id]
+    assert eng.v_hist[eng.tracker.tracks[0].id][0][0] >= eng.v_hist[eng.tracker.tracks[0].id][-1][0] - 6.0 - 1e-6
+    eng.reset()
+    assert eng.v_hist == {}
+    eng = turning_dive()
+    eng.tracker.tracks.clear()
+    eng.tick()
+    assert eng.v_hist == {}
