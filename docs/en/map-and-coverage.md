@@ -135,6 +135,33 @@ If the file does not cover the point (0, 0) or any sensor, or cannot be read, th
 height above the ground beneath it: do not enter an absolute elevation, the file adds it. This has been verified only on
 artificial terrain in tests, not on real recordings.
 
+## Precise ground and building heights in France (IGN)
+
+Optional. `dronewatch-ign` replaces the two files above with data from the IGN LiDAR HD survey (France only, no key):
+
+```sh
+dronewatch-ign --lat 48.8584 --lon 2.2945 --radius-km 3   # data/map/dem-ign.npz and data/map/buildings-ign.npz
+```
+
+Then point `map.dem` and `map.buildings` in the config at the new files. To go back, restore the old paths: the original files
+are not touched. It reads the existing `data/map/buildings.npz` (`--buildings` for another one) for the building outlines.
+
+- Ground: bare terrain, about 3 m per pixel. Building height: nearly the highest point of each roof (90th percentile of
+  surface minus ground inside the outline).
+- A building keeps its old height when IGN has data for less than half of its outline, when it is not fully inside the area, or when IGN shows less
+  than 2 m there (for example it was built after the survey). Trees over a roof can make it look taller.
+- A building that keeps its old height now stands on the IGN ground. Where that is lower than the old ground, its roof ends
+  up lower than before, and coverage behind it may promise more.
+- Missing ground data (for example outside France) stops the command and nothing is written.
+- **The area is a square centred on `--lat`, `--lon`, and `--radius-km` is half of its side**: the default 3 gives
+  6 × 6 km, the maximum 6 gives 12 × 12 km. **It must contain the config origin, point (0, 0), and all sensors and zones.**
+  Outside it visibility counts as blocked, and the tracker falls back to flat ground if the origin or a sensor is outside.
+- This is smaller than the 12 km radius of the terrain file above: places that were covered beyond the square become blind.
+- The download tells the IGN server which area you are interested in. Run it where that is acceptable.
+- Attribution: IGN LiDAR HD, Licence Ouverte (Etalab) 2.0.
+
+This was checked against the same IGN survey, not against a real sensor in the field.
+
 ## Real radar models
 
 The "real models" group of the palette contains radars with published specifications: Robin Radar IRIS, Echodyne EchoGuard,

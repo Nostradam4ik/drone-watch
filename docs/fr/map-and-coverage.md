@@ -145,6 +145,38 @@ d'état ; `/api/config` → `terrain: false`). Sans aucun fichier, pas de bandea
 est la hauteur du capteur au-dessus du sol qui le porte : n'y mettez pas d'altitude absolue, le fichier l'ajoute. Cela n'a été
 vérifié que sur un relief artificiel dans les tests, pas sur des enregistrements réels.
 
+## Sol et hauteurs de bâtiments précis en France (IGN)
+
+Facultatif. `dronewatch-ign` remplace les deux fichiers ci-dessus par des données du levé LiDAR HD de l'IGN (France
+uniquement, sans clé) :
+
+```sh
+dronewatch-ign --lat 48.8584 --lon 2.2945 --radius-km 3   # data/map/dem-ign.npz et data/map/buildings-ign.npz
+```
+
+Indiquez ensuite les nouveaux fichiers dans `map.dem` et `map.buildings` de la configuration. Pour revenir en arrière,
+remettez les anciens chemins : les fichiers d'origine ne sont pas modifiés. Les contours des bâtiments viennent du fichier
+existant `data/map/buildings.npz` (`--buildings` pour un autre).
+
+- Sol : terrain nu, environ 3 m par pixel. Hauteur d'un bâtiment : presque le point le plus haut du toit (90e centile de la
+  surface moins le sol à l'intérieur du contour).
+- Un bâtiment garde son ancienne hauteur quand l'IGN a des données pour moins de la moitié de son contour, quand il n'est pas entièrement dans la zone, ou quand
+  l'IGN y montre moins de 2 m (par exemple construit après le levé). Des arbres au-dessus d'un toit peuvent le faire paraître
+  plus haut.
+- Un bâtiment qui garde son ancienne hauteur repose désormais sur le sol de l'IGN. Là où celui-ci est plus bas que l'ancien,
+  le toit se retrouve plus bas qu'avant, et la couverture derrière lui peut promettre davantage.
+- Des données de sol manquantes (par exemple hors de France) arrêtent la commande et rien n'est écrit.
+- **La zone est un carré centré sur `--lat`, `--lon`, et `--radius-km` est la moitié de son côté** : la valeur par défaut 3
+  donne 6 × 6 km, le maximum 6 donne 12 × 12 km. **Elle doit contenir l'origine de la configuration, le point (0, 0), ainsi
+  que tous les capteurs et les zones.** En dehors, la visibilité est considérée comme bloquée, et le pisteur revient à un sol
+  plat si l'origine ou un capteur est à l'extérieur.
+- C'est plus petit que le rayon de 12 km du fichier de relief ci-dessus : les endroits couverts au-delà du carré deviennent
+  aveugles.
+- Le téléchargement indique au serveur de l'IGN quelle zone vous intéresse. Lancez-le là où c'est acceptable.
+- Mention : IGN LiDAR HD, Licence Ouverte (Etalab) 2.0.
+
+La vérification a été faite par rapport au même levé IGN, pas par rapport à un vrai capteur sur le terrain.
+
 ## Modèles de radars réels
 
 Le groupe « modèles réels » de la palette contient des radars aux caractéristiques publiées : Robin Radar IRIS, Echodyne
