@@ -115,8 +115,9 @@ only `main.js`). Interface texts live in `lang_en.js`, `lang_fr.js` and `lang_uk
 - Those figures rely on sensor clocks being synchronised (NTP): the tracker uses each event's `ts` to know when inside the
   scan it was measured. A sensor clock that lags the service by 0.5 s or more roughly doubles the position error in the
   simulated swarm (4.3 to 9.8 m) and causes more track ID changes.
-- Set `scan_dt` no shorter than the radar's update period. With `scan_dt: 0.5` and a radar that reports once a second, a
-  radar-only track is never confirmed.
+- A radar that reports less often than `scan_dt` must declare it: `period_s: 1.0` on that sensor in the config. Without it a
+  radar-only track is never confirmed. In simulation a 1 Hz radar confirms a target after four sweeps (typically 3 s, 95 % of
+  runs within 9 s), against 1.5-2 s at 2 Hz.
 - The two-node cluster and its backups have been rehearsed on one machine, not on real servers.
 - The drone names shown in the demo are simulation profiles.
 - Passwords and keys in `docker-compose.yml` and `deploy/` are **public demo secrets**. Replace them for anything beyond a
