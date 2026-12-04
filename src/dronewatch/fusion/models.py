@@ -48,12 +48,21 @@ class Sensor:
         d = np.asarray(p, float)[:2] - self.pos[:2]
         return bool(abs(wrap(float(np.arctan2(d[1], d[0])) - self.heading)) <= self.fov / 2)
 
-    def h(self, x: Floats) -> Floats:
-        d = x[:3] - self.latency_comp * x[3:6] - self.pos  # де ціль була в момент вимірювання
+    def h(self, x: Floats, age: float = 0.0) -> Floats:
+        """age: за скільки секунд до стану x зроблено вимірювання (понад відому затримку latency_comp)."""
+        d = x[:3] - (self.latency_comp + age) * x[3:6] - self.pos  # де ціль була в момент вимірювання
         az = np.arctan2(d[1], d[0])
         if self.kind == "radar":
             return np.array([np.linalg.norm(d), az, np.arctan2(d[2], np.hypot(d[0], d[1]))])
         return np.array([az])
+
+    def h_ages(self, x: Floats, ages: Floats) -> Floats:
+        """h для кількох вимірювань різного віку одного стану: (m, dim), без python-циклу."""
+        d = x[:3] - np.outer(self.latency_comp + ages, x[3:6]) - self.pos
+        az = np.arctan2(d[:, 1], d[:, 0])
+        if self.kind == "radar":
+            return np.stack([np.linalg.norm(d, axis=1), az, np.arctan2(d[:, 2], np.hypot(d[:, 0], d[:, 1]))], axis=1)
+        return az[:, None]
 
     def residual(self, z: Floats, zp: Floats) -> Floats:
         y = z - zp
@@ -61,19 +70,20 @@ class Sensor:
         return y
 
     def residuals(self, zs: Floats, zp: Floats) -> Floats:
-        """residual для пачки вимірювань (m, dim) проти одного прогнозу zp: без python-циклу по вимірюваннях."""
+        """residual для пачки вимірювань (m, dim) проти прогнозу zp (одного на всі або свого на кожне), без python-циклу."""
         Y = zs - zp
         k = 1 if self.kind == "radar" else 0
         Y[:, k] = wrap(Y[:, k])
         return Y
 
-    def jacobian(self, x: Floats) -> Floats:
+    def jacobian(self, x: Floats, age: float = 0.0) -> Floats:
         """Аналітичний якобіан h за станом (дальність, азимут, елевація за позицією й швидкістю).
 
         Зі зсуву d = p - L*v - s (L = latency_comp): ∂d/∂p = I, ∂d/∂v = -L*I, тож H = [J, -L*J], де J = ∂h/∂d.
         ρ² = dx²+dy², r² = ρ²+dz²:  ∂r/∂d = d/r;  ∂az/∂d = (-dy, dx, 0)/ρ²;  ∂el/∂d = (-dz*dx/ρ, -dz*dy/ρ, ρ)/r².
         Замінює числовий (13 викликів h на виклик), що давав ~70% часу гейтингу. Звіряється з jacobian_numeric у test_models.py."""
-        d = x[:3] - self.latency_comp * x[3:6] - self.pos
+        lag = self.latency_comp + age
+        d = x[:3] - lag * x[3:6] - self.pos
         rho2 = max(d[0] * d[0] + d[1] * d[1], 1e-9)   # ціль точно над датчиком: азимут вироджений, не ділимо на нуль
         daz = np.array([-d[1] / rho2, d[0] / rho2, 0.0])
         if self.kind == "radar":
@@ -85,7 +95,7 @@ class Sensor:
             J = daz[None, :]
         H = np.empty((self.dim, 6))
         H[:, :3] = J
-        H[:, 3:] = -self.latency_comp * J
+        H[:, 3:] = -lag * J
         return H
 
     def jacobian_numeric(self, x: Floats, eps: float = 1e-3) -> Floats:

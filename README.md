@@ -112,9 +112,9 @@ only `main.js`). Interface texts live in `lang_en.js`, `lang_fr.js` and `lang_uk
 - Fast (jet) targets, in simulation only: one target flying straight past one radar at 450-1000 km/h is picked up, typically
   within 1.5-2 s and in the worst of 100 runs within 13 s. It spends only 10-45 s inside a 1.5-3 km radar. Several fast
   targets, hard manoeuvres at speed and a real radar's own maximum speed have not been checked.
-- Those figures assume each measurement is taken at the moment of the scan. The engine ignores a measurement's own time
-  inside the scan; when the times are spread over the 0.5 s, fast targets are tracked much worse: at 600 km/h found in 15 to
-  30 of 30 runs depending on the radar (the most precise one is the worst), at 1000 km/h in only 4 to 30.
+- Those figures rely on sensor clocks being synchronised (NTP): the tracker uses each event's `ts` to know when inside the
+  scan it was measured. A sensor clock that lags the service by 0.5 s or more roughly doubles the position error in the
+  simulated swarm (4.3 to 9.8 m) and causes more track ID changes.
 - Set `scan_dt` no shorter than the radar's update period. With `scan_dt: 0.5` and a radar that reports once a second, a
   radar-only track is never confirmed.
 - The two-node cluster and its backups have been rehearsed on one machine, not on real servers.

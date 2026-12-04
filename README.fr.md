@@ -118,10 +118,9 @@ figurer dans `APP_FILES` (`app.py`), sinon le serveur ne le sert pas ; un test l
   est détectée, en général en 1,5 à 2 s et, dans le pire de 100 essais, en 13 s. Elle ne reste que 10 à 45 s dans la portée
   d'un radar de 1,5 à 3 km. Plusieurs cibles rapides, de fortes manœuvres à grande vitesse et la vitesse maximale d'un radar
   réel n'ont pas été vérifiées.
-- Ces chiffres supposent que chaque mesure est prise à l'instant du balayage du moteur. Le moteur ignore l'heure propre d'une
-  mesure à l'intérieur de ce pas ; quand les heures sont réparties sur les 0,5 s, les cibles rapides sont bien moins bien
-  suivies : à 600 km/h, trouvées dans 15 à 30 essais sur 30 selon le radar (le plus précis fait le pire), à 1000 km/h dans
-  seulement 4 à 30.
+- Ces chiffres supposent des horloges de capteurs synchronisées (NTP) : le pisteur utilise le `ts` de chaque événement pour
+  savoir à quel instant du balayage la mesure a été faite. Une horloge de capteur en retard de 0,5 s ou plus sur le service
+  double à peu près l'erreur de position dans l'essaim simulé (de 4,3 à 9,8 m) et provoque plus de changements d'identifiant.
 - Réglez `scan_dt` au moins égal à la période de rafraîchissement du radar. Avec `scan_dt: 0.5` et un radar qui envoie une
   fois par seconde, une piste vue par le seul radar n'est jamais confirmée.
 - Le cluster à deux nœuds et ses sauvegardes n'ont été testés que sur une seule machine, pas sur de vrais serveurs.

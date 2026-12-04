@@ -63,6 +63,10 @@ L'azimut est un relèvement au compas : dans le sens horaire depuis le nord.
 Pour les capteurs de relèvement (RF, acoustique), `sensor_id`, `ts` et `azimuth_deg` suffisent. Les événements de plus de 2 s
 sont rejetés.
 
+`ts` est l'instant où la mesure a été faite (secondes Unix). Le pisteur l'utilise pour comparer la mesure avec la position de
+la cible à cet instant, en corrigeant au plus d'un `scan_dt`. Gardez les horloges des capteurs synchronisées avec le service
+(NTP) : une horloge en retard décale les positions d'au plus la distance que la cible parcourt en un `scan_dt`.
+
 ## Rejeu des incidents
 
 Le bouton « ▶ Rejouer » d'une carte d'alerte montre, sur la même carte, ce que faisaient toutes les cibles durant
