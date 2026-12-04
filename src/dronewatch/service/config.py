@@ -74,6 +74,8 @@ class SensorCfg(BaseModel):
     fov_deg: float = Field(default=360.0, gt=0, le=360, description="ширина сектора огляду по азимуту; 360 = круговий огляд")
     noise: Noise = Noise()
     latency_s: float = Field(default=0.0, ge=0)
+    period_s: float = Field(default=0.0, ge=0, le=4.0,
+                            description="лише радар: раз на скільки секунд він оглядає простір, якщо рідше за scan_dt (0 = щоскану)")
     bias: Bias = Bias()
     key_sha256: str | None = Field(default=None, description="SHA-256 ключа датчика (hex); ключ видає dronewatch-keygen <id>")
 
@@ -313,6 +315,7 @@ def build_sensors(cfg: Config) -> list[Sensor]:
             s = Sensor(sc.id, "bearing", pos, (math.radians(sc.noise.azimuth_deg),), 0.7, sc.max_range, 0.0, sc.type)
             s.bias_est = np.array([-math.radians(sc.bias.azimuth_deg)])
         s.latency = sc.latency_s
+        s.period = sc.period_s if sc.type == "radar" else 0.0
         s.latency_comp = sc.latency_s   # затримку вважаємо відомою (синхронізація годинників)
         s.fov = math.radians(sc.fov_deg)
         s.heading = math.radians(90.0 - sc.heading_deg)   # компас -> математичний кут

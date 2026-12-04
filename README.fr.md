@@ -121,8 +121,9 @@ figurer dans `APP_FILES` (`app.py`), sinon le serveur ne le sert pas ; un test l
 - Ces chiffres supposent des horloges de capteurs synchronisées (NTP) : le pisteur utilise le `ts` de chaque événement pour
   savoir à quel instant du balayage la mesure a été faite. Une horloge de capteur en retard de 0,5 s ou plus sur le service
   double à peu près l'erreur de position dans l'essaim simulé (de 4,3 à 9,8 m) et provoque plus de changements d'identifiant.
-- Réglez `scan_dt` au moins égal à la période de rafraîchissement du radar. Avec `scan_dt: 0.5` et un radar qui envoie une
-  fois par seconde, une piste vue par le seul radar n'est jamais confirmée.
+- Un radar qui envoie moins souvent que `scan_dt` doit le déclarer : `period_s: 1.0` sur ce capteur dans la configuration.
+  Sans cela, une piste vue par le seul radar n'est jamais confirmée. En simulation, un radar à 1 Hz confirme une cible après
+  quatre balayages (en général 3 s, 95 % des essais en moins de 9 s), contre 1,5 à 2 s à 2 Hz.
 - Le cluster à deux nœuds et ses sauvegardes n'ont été testés que sur une seule machine, pas sur de vrais serveurs.
 - Les noms de drones affichés dans la démo sont des profils de simulation.
 - Les mots de passe et clés de `docker-compose.yml` et `deploy/` sont des **secrets de démonstration publics**. Remplacez-les

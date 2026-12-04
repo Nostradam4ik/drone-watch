@@ -1,4 +1,5 @@
 """Трекер: EKF + gating за Махаланобісом + Hungarian + життєвий цикл M/N."""
+import math
 from collections import defaultdict, deque
 from collections.abc import Callable, Iterable, Sequence
 from typing import Literal
@@ -49,6 +50,7 @@ class Track:
         self.hist: deque[int] = deque(maxlen=N_WINDOW)
         self.misses = 0
         self.born = t
+        self.counted_at = t   # час останнього скану, зарахованого в життєвий цикл (для повільних радарів не кожен скан)
         self.confirmed_at: float | None = None   # час підтвердження; None, доки трек TENTATIVE
         self.kinds: defaultdict[str, float] = defaultdict(lambda: -1e9)  # фізичний тип датчика -> час останньої детекції
         self.updated = False
@@ -91,17 +93,22 @@ class Track:
         self.mu = np.array(MU0)
         self._combine()
 
-    def update(self, sensor: Sensor, z: Floats, t: float, age: float = 0.0) -> None:
+    def update(self, sensor: Sensor, z: Floats, t: float, age: float = 0.0, passes: int = 1) -> None:
+        """passes > 1: лінеаризація заново біля вже виправленого стану (ітерований EKF). Потрібно лише там, де прогноз далеко
+        від заміру: друга відмітка швидкої цілі, особливо близько до радара, інакше швидкість виходить із перекосом."""
         if sensor.kind == "radar":
             self.first_hit = None
         like = np.zeros(len(self.models))
         for j, (x, P) in enumerate(self.models):
-            H = sensor.jacobian(x, age)
-            y = sensor.residual(z, sensor.h(x, age))
-            S = H @ P @ H.T + sensor.R
-            K = P @ H.T @ np.linalg.inv(S)
+            new = x
+            for _ in range(passes):
+                H = sensor.jacobian(new, age)
+                y = sensor.residual(z, sensor.h(new, age)) - H @ (x - new)
+                S = H @ P @ H.T + sensor.R
+                K = P @ H.T @ np.linalg.inv(S)
+                new = x + K @ y
             I_KH = np.eye(6) - K @ H
-            self.models[j] = (x + K @ y, I_KH @ P @ I_KH.T + K @ sensor.R @ K.T)  # форма Джозефа
+            self.models[j] = (new, I_KH @ P @ I_KH.T + K @ sensor.R @ K.T)  # форма Джозефа
             like[j] = np.exp(-0.5 * y @ np.linalg.solve(S, y)) / np.sqrt((2 * np.pi) ** sensor.dim * np.linalg.det(S))
         self.mu = self.mu * like + 1e-12
         self.mu /= self.mu.sum()
@@ -152,6 +159,7 @@ class Tracker:
         self.radars = [s for s in sensors if s.kind == "radar"]
         self.down: set[str] = set()    # імена датчиків, визнаних відмовленими (виставляє сервіс за станом здоровʼя)
         self.heard: set[str] | None = None    # імена датчиків, що озивалися в цьому скані; None = усі (поведінка прототипу)
+        self.last_heard: dict[str, float] = {}   # коли датчик озивався востаннє (радар із period мовчить між оглядами)
 
     def _new_track(self, x: Floats, P: Floats, t: float) -> Track:
         tr = Track(x, P, t, self.next_id)
@@ -223,6 +231,8 @@ class Tracker:
         dt = 0.0 if self.t is None else t - self.t
         self.t = t
         self.heard, self.down = heard, set(down)
+        for name in heard or ():
+            self.last_heard[name] = t
         self.dropped = {"tracks_capped": 0, "bearings_truncated": 0}
         for tr in self.tracks:
             tr.updated = False
@@ -254,7 +264,7 @@ class Tracker:
                             self.tracks.append(tr)
 
         self._triangulate(leftovers_bearing, t)
-        self._lifecycle(t)
+        self._lifecycle(t, dt)
 
     def _associate(self, s: Sensor, zs: list[Floats], ages: Floats, t: float, leftovers_bearing: list[Leftover]) -> set[int]:
         used = set()
@@ -283,8 +293,9 @@ class Tracker:
         радара (швидкість ще невідома). Треки з виміряною швидкістю сюди не потрапляють. Повертає індекси привʼязаних.
         Цей звіт радара s був останнім шансом для його власних давніших одиночних відміток."""
         free = [j for j in range(len(zs)) if j not in used]
+        gap = max(FAST_MAX_GAP_S, 1.25 * s.period)
         young = [tr for tr in self.tracks
-                 if not tr.updated and tr.first_hit is not None and 0 < t - tr.first_hit[0] <= FAST_MAX_GAP_S + 1e-6]
+                 if not tr.updated and tr.first_hit is not None and 0 < t - tr.first_hit[0] <= gap + 1e-6]
         used_here = self._pair_fast(s, [zs[j] for j in free], ages[free], young, t) if free and young else set()
         for tr in self.tracks:
             if tr.first_hit is not None and tr.first_hit[4] == s.name and tr.first_hit[0] < t:
@@ -304,7 +315,7 @@ class Tracker:
         taken: dict[int, int] = {i: j for i, j in zip(*linear_sum_assignment(cost)) if cost[i, j] < BIG}
         for i, tr in enumerate(young):
             if i in taken:
-                tr.update(s, zs[taken[i]], t, float(ages[taken[i]]))
+                tr.update(s, zs[taken[i]], t, float(ages[taken[i]]), passes=3)
             else:   # нічого не знайшлося: повертаємо звичайний прогноз
                 tr.models, tr.mu = saved[i]
                 tr._combine()
@@ -343,16 +354,40 @@ class Tracker:
                 tr.update(s2, z2, t, age2)
                 self.tracks.append(tr)
 
-    def _lifecycle(self, t: float) -> None:
+    def _waiting(self, tr: Track, t: float, dt: float) -> bool:
+        """Чи цей скан для треку «порожній за розкладом»: усі радари, що можуть його бачити, повільні (period > 0), і жоден ще
+        не мав нового огляду. Такий скан не пропуск: не рахується ні в підтвердженні, ні в misses. Чверть періоду запасу, щоб
+        огляд, який запізнився на скан, не став пропуском; далі справжні пропуски рахуються по одному на period."""
+        periods = [r.period for r in self.radars
+                   if r.name not in self.down and np.linalg.norm(tr.x[:3] - r.pos) <= r.max_range and r.in_fov(tr.x)]
+        period = min(periods, default=0.0)
+        if tr.updated or period <= dt:
+            tr.counted_at = t
+            return False
+        if t - tr.counted_at < 1.25 * period - 1e-6:
+            return True
+        tr.counted_at += period
+        return False
+
+    def _radar_on_air(self, r: Sensor, t: float) -> bool:
+        """Радар на звʼязку: озивався в цьому скані, а повільний (period) за останні півтора періоду."""
+        if self.heard is None or r.name in self.heard:
+            return True
+        return r.period > 0 and t - self.last_heard.get(r.name, -math.inf) <= 1.5 * r.period
+
+    def _lifecycle(self, t: float, dt: float) -> None:
         alive = []
         for tr in self.tracks:
+            if self._waiting(tr, t, dt):
+                alive.append(tr)
+                continue
             tr.hist.append(min(3, tr.hit_w))
             tr.radar_scans.append(1 if tr.radar_hit else 0)
             cover_radars = self._cover_radars(tr)
             cover = bool(cover_radars)
             if tr.radar_hit or not cover:
                 tr.radar_miss = 0
-            elif self.heard is None or any(r.name in self.heard for r in cover_radars):
+            elif any(self._radar_on_air(r, t) for r in cover_radars):
                 tr.radar_miss += 1  # радар на звʼязку й цілі не бачить
             # інакше радар цілком мовчав у цьому скані: лічильник заморожено, трек не вбиваємо
             if tr.radar_miss >= RADAR_MISS_LIMIT:
