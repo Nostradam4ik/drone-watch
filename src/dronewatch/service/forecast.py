@@ -19,6 +19,11 @@ SEARCH_MAX_M = 500.0                    # стеля радіуса зони п�
 SEARCH_COAST_S = 60.0                   # далі цього часу «куди могла полетіти» не екстраполюємо
 EDGE_FRACTION = 0.85                    # частка дальності датчика, далі якої ціль вважаємо «на краю»
 LOW_ALT_M = 25.0                        # нижче цієї висоти зникнення схоже на посадку чи схованку за забудовою
+TURN_WINDOW_S = 6.0                     # поворот оцінюємо за нахилом курсу за стільки останніх секунд
+TURN_MIN_POINTS = 4
+TURN_SIGMAS = 2.0                       # менший за стільки похибок нахил вважаємо тремтінням, а не поворотом
+TURN_MAX_RATE = math.radians(30.0)      # рад/с: стрімкіше не віримо
+TURN_LEAD_S = 1.0                       # швидкість фільтра відстає в повороті: курс зсуваємо вперед на стільки секунд
 
 
 def forecast(x: Floats, P: Floats, horizons: Sequence[float] = FORECAST_HORIZONS, accel: float = FORECAST_ACCEL) -> list[dict[str, float]]:
@@ -32,6 +37,38 @@ def forecast(x: Floats, P: Floats, horizons: Sequence[float] = FORECAST_HORIZONS
         out.append({"t": tau, "x": round(float(x[0] + x[3] * tau), 1), "y": round(float(x[1] + x[4] * tau), 1),
                     "r": round(math.sqrt(max(lam, 0.0) * CHI2_68_2D), 1)})
     return out
+
+
+def turn_rate(history: Sequence[tuple[float, float, float]]) -> float:
+    """Швидкість повороту курсу (рад/с, проти годинникової додатна) за історією (час, vx, vy). 0.0, якщо явного повороту немає."""
+    if not history:
+        return 0.0
+    recent = [p for p in history if p[0] >= history[-1][0] - TURN_WINDOW_S - 1e-6]
+    if len(recent) < TURN_MIN_POINTS:
+        return 0.0
+    data = np.array(recent, dtype=float)
+    t = data[:, 0] - data[:, 0].mean()
+    heading = np.unwrap(np.arctan2(data[:, 2], data[:, 1]))
+    spread = float(t @ t)
+    if spread <= 0.0:
+        return 0.0
+    rate = float(t @ heading) / spread
+    res = heading - heading.mean() - rate * t
+    error = math.sqrt(float(res @ res) / (len(recent) - 2) / spread)
+    if abs(rate) <= TURN_SIGMAS * error:
+        return 0.0
+    return max(-TURN_MAX_RATE, min(TURN_MAX_RATE, rate))
+
+
+def turn_offset(vx: float, vy: float, omega: float, tau: float, lead: float = TURN_LEAD_S) -> float:
+    """На скільки метрів через tau секунд розійдуться дві цілі: та, що летить прямо зі швидкістю (vx, vy), і та, що й далі
+    повертає з omega (курс уже зсунутий уперед на lead секунд). Це міра того, наскільки прогнозу по прямій не варто вірити."""
+    if abs(omega) < 1e-6:
+        return 0.0
+    a, turned = omega * lead, omega * tau
+    ux, uy = vx * math.cos(a) - vy * math.sin(a), vx * math.sin(a) + vy * math.cos(a)
+    along, across = math.sin(turned) / omega, (1.0 - math.cos(turned)) / omega
+    return math.hypot(ux * along - uy * across - vx * tau, ux * across + uy * along - vy * tau)
 
 
 def search_area(snap: dict[str, Any], age: float, accel: float = FORECAST_ACCEL) -> dict[str, float]:

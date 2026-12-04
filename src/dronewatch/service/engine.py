@@ -17,7 +17,7 @@ import sqlite3
 import threading
 import time
 from collections import Counter, deque
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, TypedDict
 
@@ -28,7 +28,16 @@ from dronewatch.fusion.tracker import MAX_MISSES, MERGE_DIST, RADAR_MISS_LIMIT, 
 from dronewatch.service.audit import AuditEntry, AuditError, AuditLog
 from dronewatch.service.auth import SensorAuth
 from dronewatch.service.catalog import DRONES, UNKNOWN_MODEL, describe
-from dronewatch.service.forecast import EDGE_FRACTION, LOST_KEEP_S, forecast, loss_reason, search_area
+from dronewatch.service.forecast import (
+    EDGE_FRACTION,
+    LOST_KEEP_S,
+    TURN_WINDOW_S,
+    forecast,
+    loss_reason,
+    search_area,
+    turn_offset,
+    turn_rate,
+)
 from dronewatch.service.ha import FencedError, NotActiveError
 from dronewatch.service.replay import SIDE_CODE, ReplayOptions, ReplayRecorder
 from dronewatch.service.schema import ensure_schema
@@ -187,6 +196,7 @@ class Engine:
         self.idents: dict[int, dict[str, Counter[str]]] = {}
         self.dive_scans: dict[int, int] = {}   # track_id -> скільки сканів поспіль ціль пікірує
         self.z_hist: dict[int, deque[tuple[float, float]]] = {}   # track_id -> (час, висота) за останні секунди
+        self.v_hist: dict[int, deque[tuple[float, float, float]]] = {}   # track_id -> (час, vx, vy): чи ціль повертає
         self.snaps: dict[int, dict[str, Any]] = {}   # track_id -> останній відомий стан підтвердженої цілі (для розбору зникнення)
         self.lost: dict[int, dict[str, Any]] = {}    # track_id -> запис про зниклу ціль (показуємо LOST_KEEP_S секунд)
         # Один замок на весь змінюваний стан: його беруть і HTTP-потоки (ingest, state), і потік MQTT, і цикл сканів.
@@ -338,6 +348,7 @@ class Engine:
         self.idents.clear()
         self.dive_scans.clear()
         self.z_hist.clear()
+        self.v_hist.clear()
         self.snaps.clear()   # новий сеанс: старі треки зникли не самі, а скинуті, тож «втрачених» з них не буде
         self.lost.clear()
         self.max_level.clear()
@@ -381,15 +392,19 @@ class Engine:
             return self.ground.impact_time(x)
         return float(x[2]) / -float(x[5]) if x[2] > 0 else None
 
-    def _impact(self, x: Floats, P: Floats, ttg: float) -> dict[str, Any]:
+    def _impact(self, x: Floats, P: Floats, ttg: float,
+                history: Sequence[tuple[float, float, float]] = ()) -> dict[str, Any]:
         """Куди впаде ціль, якщо збереже курс і швидкість зниження ttg секунд. r: розкид прогнозу руху (похибка треку плюс
         помірний маневр), до якого квадратично додано IMPACT_FLOOR_M. Без запасу біля землі в коло потрапляло лише близько
         половини падінь: фільтр там певний себе, а піке не завжди пряме. Запас підібрано, щоб на піке симулятора (прямих,
         дедалі крутіших, із поворотом разом) у колі було близько 68 %; на справжніх дронах це не перевірено.
+        Якщо за history (час, vx, vy) ціль повертає, точка лишається на прямій, а коло квадратично ширшає на відстань до
+        точки, куди вона потрапила б, крутячи далі. Саму точку по дузі не рухаємо: коли поворот кінчається, це бреше гірше.
         near_edge: межа якоїсь зони ближче за r, тож назва зони непевна.
         Лише підказка операторові: на тривоги й рівень цілі не впливає."""
         p = forecast(x, P, horizons=(ttg,))[0]
-        r = round(math.hypot(p["r"], IMPACT_FLOOR_M), 1)
+        bend = turn_offset(float(x[3]), float(x[4]), turn_rate(history), ttg)
+        r = round(math.hypot(p["r"], IMPACT_FLOOR_M, bend), 1)
         point = np.array([x[0] + x[3] * ttg, x[1] + x[4] * ttg])
         zone = self._highest_zone(point)
         return {"x": round(float(point[0]), 1), "y": round(float(point[1]), 1), "r": r,
@@ -615,6 +630,10 @@ class Engine:
         for tr in self.tracker.tracks:
             alive.add(tr.id)
             hist = self.z_hist.setdefault(tr.id, deque())
+            turns = self.v_hist.setdefault(tr.id, deque())
+            turns.append((t, float(tr.x[3]), float(tr.x[4])))
+            while turns and t - turns[0][0] > TURN_WINDOW_S + 1e-6:
+                turns.popleft()
             hist.append((t, float(tr.x[2])))
             while hist and t - hist[0][0] > DIVE_WINDOW_S + 1.0:
                 hist.popleft()
@@ -635,6 +654,8 @@ class Engine:
             del self.dive_scans[tid]
         for tid in set(self.z_hist) - alive:
             del self.z_hist[tid]
+        for tid in set(self.v_hist) - alive:
+            del self.v_hist[tid]
 
     def _snapshot(self, tr: Track, t: float) -> dict[str, Any]:
         ident = self._identity(tr.id)
@@ -870,7 +891,7 @@ class Engine:
                 "coasting": tr.misses > self.max_coast, "level": zone.level if zone else "NONE",
                 "vz": round(float(tr.x[5]), 1),
                 "diving": diving,
-                "impact": self._impact(tr.x, tr.P, ttg) if diving and ttg is not None else None,
+                "impact": self._impact(tr.x, tr.P, ttg, self.v_hist.get(tr.id, ())) if diving and ttg is not None else None,
                 # скільки секунд до землі за поточної швидкості зниження (лише коли ціль знижується)
                 "ttg": None if ttg is None else round(ttg, 1),
                 "alt_known": alt_known,
