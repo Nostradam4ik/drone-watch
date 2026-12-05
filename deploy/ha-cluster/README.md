@@ -102,9 +102,8 @@ the verification log in as a throwaway role with no privileges, so code planted 
 rights on the backup machine.
 
 **What this does not do.** These are scheduled snapshots, not a continuous WAL archive: after a disaster everything written since
-the last backup is lost (typically up to a day; for more often: `BACKUP_INTERVAL_S`). The backups sit on that same backup
-machine: set up a second copy elsewhere (another provider, an offline disk) yourself, the files are already encrypted. No
-notifications are sent: the state is visible only in the healthcheck and the log, so attach your own monitoring to them.
+the last backup is lost (typically up to a day; for more often: `BACKUP_INTERVAL_S`). On their own, the backups sit on that same backup
+machine, and a failure is visible only in the healthcheck and the log: see "Second copy and notifications" below.
 
 ### Setup
 1. **Key** on a trusted machine (NOT on the backup machine): `age-keygen -o dw-backup.key`. Keep the key file **offline**, in two
@@ -141,6 +140,39 @@ compared with the last good one, so the alarm does not clear by itself. Only onc
 example, the database was restored from an older backup):
 `docker compose -f docker-compose.backup.yml run --rm backup once --accept-history-change`. A broken chain is not accepted this
 way. Suspicious backups are not removed automatically: if the alarm lasts long, watch the disk space.
+
+### Second copy and notifications
+A second machine, ideally at another site, pulls the encrypted copies. What it protects against and its limits:
+[Operations](../../docs/en/operations.md#second-copy-on-another-machine). Rehearsed with `sh scripts/offsite_backup_drill.sh`,
+not on real servers.
+
+1. **On the second machine**, make a key pair for pulling only, outside the repository:
+   `install -d -m 700 /etc/dronewatch`, then
+   `ssh-keygen -t ed25519 -N '' -f /etc/dronewatch/pull_key`, then `chown 999 /etc/dronewatch/pull_key` and
+   `chmod 600 /etc/dronewatch/pull_key` (the container runs as uid 999).
+2. **On the backup machine**, add to `backup/.env`: `PULL_PUBLIC_KEY` (the line from `pull_key.pub`), `EXPORT_BIND` (the
+   address the second machine reaches, for example the WireGuard one), optionally `EXPORT_PORT` (2222). Start with both files,
+   and use both in later commands too:
+   `docker compose -f docker-compose.backup.yml -f docker-compose.export.yml --env-file .env up -d --build`.
+   Only the second machine should reach that port. Ports published by Docker bypass ordinary host firewall rules
+   (`ufw`, the `INPUT` chain): bind `EXPORT_BIND` to a private WireGuard address that only the second machine is a peer
+   of, or filter in the `DOCKER-USER` chain.
+3. **Host key.** On the backup machine:
+   `docker compose -f docker-compose.backup.yml -f docker-compose.export.yml --env-file .env exec export cat /hostkeys/known_hosts.line`.
+   Carry that line to a file on the second machine and replace `[АДРЕСА]:ПОРТ` ("address:port") with `[10.10.0.4]:2222`
+   (your values; for port 22 write the address alone). Do not take the key with an unverified `ssh-keyscan`.
+4. **On the second machine**, in `deploy/ha-cluster/backup/.env`: `PULL_SOURCE` (`dwexport@10.10.0.4:`), `PULL_SSH_KEY`,
+   `PULL_KNOWN_HOSTS` (the two file paths); optionally `PULL_SSH_PORT` (2222, same as `EXPORT_PORT`), `PULL_INTERVAL_S`
+   (3600), `PULL_KEEP_DAYS` (30), `PULL_MAX_AGE_H` (26). Then:
+   `docker compose -f docker-compose.pull.yml --env-file .env up -d --build`. The log shows an `OK:` line.
+
+**Notifications**, all optional, `http(s)` URLs in `.env`: on the backup machine `BACKUP_NOTIFY_URL` and
+`BACKUP_HEARTBEAT_URL`, on the second one `PULL_NOTIFY_URL` and `PULL_HEARTBEAT_URL`. The first of each pair receives a POST
+with `{"text": "..."}` on every failed attempt, the second a GET after every success. Treat them as secrets.
+
+**Restoring from the second copy:** `docker compose -f docker-compose.pull.yml --env-file .env cp pull:/backups/NAME .`, then continue with step 1 below.
+After a break-in, choose the copy by `received` in its `.json` (the second machine's own clock). The file name and
+`created` come from the backup machine: an attacker can send new data, encrypted to your public key, under an old date. A copy removed there for age is listed in `/backups/pruned.txt` and is not fetched again.
 
 ### Restore
 Verified by a rehearsal on `sim` (`sh scripts/ha_backup_drill.sh`), not verified on real servers.

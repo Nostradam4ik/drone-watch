@@ -23,6 +23,8 @@ services:
       BACKUP_RECIPIENT: ${BACKUP_RECIPIENT:?задайте BACKUP_RECIPIENT (відкритий ключ age1...) у .env}
       BACKUP_INTERVAL_S: ${BACKUP_INTERVAL_S:-86400}
       BACKUP_KEEP: ${BACKUP_KEEP:-14}
+      DRONEWATCH_NOTIFY_URL: ${BACKUP_NOTIFY_URL:-}
+      DRONEWATCH_HEARTBEAT_URL: ${BACKUP_HEARTBEAT_URL:-}
     volumes:
       - dw-backups:/backups
       - ${CA_CERT:-./ca.crt}:/certs/ca.crt:ro

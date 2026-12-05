@@ -1,0 +1,207 @@
+"""Друга копія на ІНШІЙ машині: вона сама забирає зашифровані копії з машини копій і вважає ту машину зламаною.
+
+Усе спершу лягає в .staging; приймається лише те, що сходиться з описом. Прийняте ніколи не перезаписується. Старе стирається за
+ВІКОМ від отримання (годинник цієї машини), а не за кількістю: інакше зламане джерело витіснило б добрі копії фальшивими. Дві
+найновіші добрі лишаються завжди, підозрілі (доказ) теж, і рік лишається перша добра копія кожного місяця: справно оформлені
+фальшивки тривоги не піднімають, а давнішої історії стерти не повинні. Розшифрувати копії тут нічим.
+
+Годинникові віримо лише поки він узгоджений зі збереженим: назад нічого не беремо; якщо після довгої перерви прийшло нове,
+нічого не стираємо, доки оператор не перевірить час і не прибере файл clock-hold."""
+import json
+import math
+import re
+import shlex
+import shutil
+import subprocess
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+from dronewatch.service.backup import BackupError, Manifest, read_manifests, sha256_of
+
+NAME = re.compile(r"dronewatch-\d{8}T\d{6,12}Z(-suspect)?\.dump\.age")
+MANIFEST_LIMIT = 64 * 1024
+HOLD = "clock-hold"   # поки файл є, нічого не стирається
+HELD_BACK = f"стирання зупинено після довгої перерви: перевірте час на цій машині й приберіть файл {HOLD}"
+PRUNED = "pruned.txt"   # назви стертих за віком: те саме джерело не сміє повернути їх як нові
+DAY_S = 86400.0
+TAIL_DAYS = 365   # скільки живе перша копія місяця
+SKEW_S = 300      # дозволене розходження годинника з уже записаним часом отримання
+FETCH_TIMEOUT_S = 6 * 3600   # уся передача; --timeout rsync ловить лише повну тишу
+
+
+def rsync_args(source: str, staging: Path, held: Path, *, ssh_key: Path | None, known_hosts: Path | None, ssh_port: int,
+               max_size: int) -> list[str]:
+    """Лише нові чи змінені файли копій. Без --links і --delete: посилання не переносяться, на боці джерела нічого не чіпається."""
+    args = ["rsync", "--recursive", "--times", f"--compare-dest={held.resolve()}", f"--max-size={max_size}", "--timeout=300",
+            "--exclude=*/", "--include=dronewatch-*.dump.age", "--include=dronewatch-*.dump.age.json", "--exclude=*"]
+    if ssh_key is not None:
+        args += ["-e", shlex.join(["ssh", "-p", str(ssh_port), "-i", str(ssh_key), "-o", f"UserKnownHostsFile={known_hosts}",
+                                   "-o", "StrictHostKeyChecking=yes", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes"])]
+    return [*args, source + "./" if source.endswith(":") else source.rstrip("/") + "/", f"{staging}/"]
+
+
+def rsync_fetch(source: str, held: Path, *, ssh_key: Path | None, known_hosts: Path | None, ssh_port: int,
+                max_size: int) -> Callable[[Path], None]:
+    def fetch(staging: Path) -> None:
+        args = rsync_args(source, staging, held, ssh_key=ssh_key, known_hosts=known_hosts, ssh_port=ssh_port, max_size=max_size)
+        try:
+            done = subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=FETCH_TIMEOUT_S)
+        except subprocess.TimeoutExpired as e:
+            raise BackupError("передача тривала задовго, її обірвано") from e
+        except OSError as e:
+            raise BackupError(f"не вдалося запустити rsync: {e.strerror}") from e
+        if done.returncode != 0:
+            raise BackupError(f"rsync завершився з кодом {done.returncode}: {done.stderr.strip()[-500:]}")
+
+    return fetch
+
+
+def _regular(path: Path) -> bool:
+    return path.is_file() and not path.is_symlink()
+
+
+def _source_manifest(path: Path, name: str) -> Manifest:
+    """Опис від джерела, перевірений до останнього поля, яким тут користуються."""
+    try:
+        if not _regular(path) or path.stat().st_size > MANIFEST_LIMIT:
+            raise ValueError("не файл або завеликий")
+        m = json.loads(path.read_text(encoding="utf-8"))
+        created, size = m["created"], m["size"]
+        ok = (m["file"] == name and m["suspect"] is ("-suspect" in name) and isinstance(m["sha256"], str)
+              and type(size) is int and type(created) in (int, float) and math.isfinite(created))
+        if not ok:
+            raise ValueError("поля не сходяться")
+    except (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError) as e:
+        raise BackupError(f"{name}: непридатний опис копії") from e
+    return m
+
+
+def _held(out: Path, name: str) -> Manifest | None:
+    return next((m for m in read_manifests(out) if m["file"] == name), None)
+
+
+def _accept(staging: Path, out: Path, name: str, max_size: int, now: float) -> bool:
+    """True, якщо копію прийнято вперше. BackupError: з нею щось не так."""
+    fetched, target, described = staging / name, out / name, staging / (name + ".json")
+    held = _held(out, name)
+    if held is not None:
+        changed = _regular(fetched) and sha256_of(fetched) != held["sha256"]
+        if changed or (described.exists() and _source_manifest(described, name)["sha256"] != held["sha256"]):
+            raise BackupError(f"{name}: джерело має під цією назвою інший вміст; тутешню копію не змінено")
+        return False
+    if not described.exists():
+        return False   # дані без опису: джерело ще пише
+    m = _source_manifest(described, name)
+    data = fetched if fetched.exists() or fetched.is_symlink() else target   # target без опису: збій між двома записами
+    if not _regular(data):
+        raise BackupError(f"{name}: є опис, але немає файла копії")
+    size = data.stat().st_size
+    if size != m["size"] or size > max_size or sha256_of(data) != m["sha256"]:
+        raise BackupError(f"{name}: файл не відповідає опису або більший за межу")
+    if data != target:
+        data.replace(target)
+    target.chmod(0o600)
+    meta = out / (name + ".json")
+    meta.with_suffix(".tmp").write_text(json.dumps({**m, "received": now}, indent=1), encoding="utf-8")
+    meta.with_suffix(".tmp").replace(meta)
+    return True
+
+
+def _age_order(m: Manifest) -> tuple[float, float]:
+    return float(m["received"]), m["created"]
+
+
+def _pruned(out: Path) -> set[str]:
+    path = out / PRUNED
+    return set(path.read_text(encoding="utf-8").split()) if path.exists() else set()
+
+
+def _prune(out: Path, keep_days: float, now: float) -> None:
+    good = sorted((m for m in read_manifests(out) if not m["suspect"]), key=_age_order)
+    months: set[tuple[int, int]] = set()
+    monthly: set[str] = set()
+    for m in good:
+        at = time.gmtime(float(m["received"]))
+        if (at.tm_year, at.tm_mon) not in months:
+            months.add((at.tm_year, at.tm_mon))
+            monthly.add(m["file"])
+    for m in good[:-2]:
+        received = float(m["received"])
+        if received >= now - keep_days * DAY_S or (m["file"] in monthly and received >= now - TAIL_DAYS * DAY_S):
+            continue
+        name = Path(m["file"]).name
+        with (out / PRUNED).open("a", encoding="utf-8") as log:   # спершу запамʼятати, тоді стирати
+            log.write(name + "\n")
+        (out / (name + ".json")).unlink(missing_ok=True)
+        (out / name).unlink(missing_ok=True)
+
+
+def check_pulled(out: Path, max_age_hours: float, now: float | None = None) -> Manifest:
+    """Для моніторингу другої машини: вік рахується від отримання, бо часу з джерела тут не довіряють."""
+    manifests = sorted(read_manifests(out), key=_age_order)
+    if not manifests:
+        raise BackupError("копій немає")
+    now = time.time() if now is None else now
+    if float(manifests[-1]["received"]) > now + SKEW_S:   # інакше «майбутня» копія глушила б обидві тривоги нижче
+        raise BackupError(f"годинник: {manifests[-1]['file']} отримана «в майбутньому»; перевірте час на цій машині")
+    if (out / HOLD).exists():
+        raise BackupError(HELD_BACK)
+    if manifests[-1]["suspect"]:
+        raise BackupError(f"найновіша копія підозріла: {manifests[-1]['file']}")
+    latest = manifests[-1]
+    age = (now - float(latest["received"])) / 3600
+    if age > max_age_hours:
+        raise BackupError(f"найновіша копія застаріла: отримана {age:.1f} год тому, межа {max_age_hours:g}")
+    path = out / Path(latest["file"]).name
+    if not path.is_file() or sha256_of(path) != latest["sha256"]:
+        raise BackupError(f"файл копії {path.name} відсутній або пошкоджений")
+    return latest
+
+
+def pull(fetch: Callable[[Path], None], out: Path, *, keep_days: float = 30, max_age_hours: float = 26, max_size: int = 10 * 2**30,
+         now: float | None = None) -> list[str]:
+    """Один забір. fetch наповнює порожній каталог. Повертає назви прийнятих уперше; BackupError, якщо щось не так."""
+    now = time.time() if now is None else now
+    out.mkdir(parents=True, exist_ok=True)
+    newest = max((float(m["received"]) for m in read_manifests(out)), default=None)
+    if newest is not None and now < newest - SKEW_S:
+        raise BackupError("годинник цієї машини відстає від часу отримання збережених копій: нічого не взято й не стерто")
+    gap = newest is not None and now - newest > max_age_hours * 3600   # стрибок годинника вперед чи довгий простій
+    hold = out / HOLD
+    ours = gap and not hold.exists()
+    if ours:   # ДО приймання: збій посередині не сміє лишити прийняте «після стрибка» без позначки
+        hold.write_text(HELD_BACK, encoding="utf-8")
+    before = {m["file"] for m in read_manifests(out)}
+    staging = out / ".staging"
+    shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir()
+    accepted: list[str] = []
+    problems: list[str] = []
+    try:
+        fetch(staging)
+        pruned = _pruned(out)
+        names = sorted({p.name.removesuffix(".json") for p in staging.iterdir()})
+        for name in names:
+            if not NAME.fullmatch(name) or name in pruned:
+                continue
+            try:
+                if _accept(staging, out, name, max_size, now):
+                    accepted.append(name)
+            except BackupError as e:
+                problems.append(str(e))
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+        if ours and {m["file"] for m in read_manifests(out)} == before:
+            hold.unlink(missing_ok=True)   # нічого нового не записано: перерву видно й наступного разу
+    if gap and accepted:
+        problems.append("попереднє отримання було давніше за межу віку: нічого не стерто")
+    if not gap and not (out / HOLD).exists():
+        _prune(out, keep_days, now)
+    try:
+        check_pulled(out, max_age_hours, now)
+    except BackupError as e:
+        problems.append(str(e))
+    if problems:
+        raise BackupError("; ".join(problems))
+    return accepted

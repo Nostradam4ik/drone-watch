@@ -32,7 +32,7 @@ operator confirms or dismisses.
   in the header, and the assistant answers in the same language.
 - Operator review of every alert, incident replay (a minute before and after), sensor health.
 - Encrypted [PostgreSQL backups](docs/en/operations.md#postgresql-backups): each one is test-restored and checked against the
-  previous audit log.
+  previous audit log. A second machine can pull its own copy, and failures can send a message.
 - Hot standby on one node, or two data nodes plus a witness with PostgreSQL (Patroni) and Redis Sentinel.
 - An optional assistant that answers questions about live data and past incidents (RAG on Qdrant, tool calling on Mistral).
 

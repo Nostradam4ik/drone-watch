@@ -1,0 +1,24 @@
+# Додаток до docker-compose.backup.yml: дає ДРУГІЙ машині забирати копії по SSH, лише читання. Без нього машина копій не слухає
+# нічого. Порт відкривайте тільки для другої машини (адреса приватної мережі й правило фаєрвола). Запуск з цього каталогу:
+#   docker compose -f docker-compose.backup.yml -f docker-compose.export.yml --env-file .env up -d --build
+name: dw-backup
+
+services:
+  export:
+    build: {context: ./export}
+    image: dw-backup-export:1
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:mode=1777"]
+    environment:
+      PULL_PUBLIC_KEY: ${PULL_PUBLIC_KEY:?задайте PULL_PUBLIC_KEY (відкритий ключ ssh-ed25519 другої машини) у .env}
+    ports: ["${EXPORT_BIND:?задайте EXPORT_BIND (адреса, доступна лише другій машині) у .env}:${EXPORT_PORT:-2222}:2222"]
+    volumes:
+      - dw-backups:/backups:ro
+      - dw-export-hostkeys:/hostkeys
+
+volumes:
+  dw-backups:
+  dw-export-hostkeys:
