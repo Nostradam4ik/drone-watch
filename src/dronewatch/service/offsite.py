@@ -9,10 +9,12 @@
 нічого не стираємо, доки оператор не перевірить час і не прибере файл clock-hold."""
 import json
 import math
+import os
 import re
 import shlex
 import shutil
 import subprocess
+import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -30,10 +32,15 @@ SKEW_S = 300      # дозволене розходження годинника
 FETCH_TIMEOUT_S = 6 * 3600   # уся передача; --timeout rsync ловить лише повну тишу
 
 
+class PartialFetch(BackupError):
+    """Передано не все (напр. один файл на джерелі не читається): що прийшло цілим, приймається, але нічого не стирається."""
+
+
 def rsync_args(source: str, staging: Path, held: Path, *, ssh_key: Path | None, known_hosts: Path | None, ssh_port: int,
                max_size: int) -> list[str]:
     """Лише нові чи змінені файли копій. Без --links і --delete: посилання не переносяться, на боці джерела нічого не чіпається."""
     args = ["rsync", "--recursive", "--times", f"--compare-dest={held.resolve()}", f"--max-size={max_size}", "--timeout=300",
+            "--chmod=F600",
             "--exclude=*/", "--include=dronewatch-*.dump.age", "--include=dronewatch-*.dump.age.json", "--exclude=*"]
     if ssh_key is not None:
         args += ["-e", shlex.join(["ssh", "-p", str(ssh_port), "-i", str(ssh_key), "-o", f"UserKnownHostsFile={known_hosts}",
@@ -52,7 +59,10 @@ def rsync_fetch(source: str, held: Path, *, ssh_key: Path | None, known_hosts: P
         except OSError as e:
             raise BackupError(f"не вдалося запустити rsync: {e.strerror}") from e
         if done.returncode != 0:
-            raise BackupError(f"rsync завершився з кодом {done.returncode}: {done.stderr.strip()[-500:]}")
+            # stderr містить текст ВІД ДЖЕРЕЛА: без переносів і керівних символів, щоб він не підробляв рядки логу
+            said = "".join(c if c.isprintable() else " " for c in done.stderr.strip()[-500:])
+            failure = PartialFetch if done.returncode in (23, 24) else BackupError   # 23, 24: частину файлів не передано
+            raise failure(f"rsync завершився з кодом {done.returncode}, від нього: {said}")
 
     return fetch
 
@@ -77,14 +87,42 @@ def _source_manifest(path: Path, name: str) -> Manifest:
     return m
 
 
-def _held(out: Path, name: str) -> Manifest | None:
-    return next((m for m in read_manifests(out) if m["file"] == name), None)
+def _flush(path: Path) -> None:
+    """Щоб раптове вимкнення не лишило порожній файл там, де копія вже зарахована."""
+    with path.open("rb+") as f:
+        os.fsync(f.fileno())
 
 
-def _accept(staging: Path, out: Path, name: str, max_size: int, now: float) -> bool:
+def _flush_dir(path: Path) -> None:
+    if os.name == "posix":   # Windows не дає відкрити каталог
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def _set_aside_damaged(out: Path) -> list[str]:
+    """Тутешній опис, який не читається (напр. після вимкнення світла), інакше валив би кожен забір. Відкладаємо його, а не
+    стираємо: тоді rsync надішле опис знову, а файл копії буде перевірено заново."""
+    problems = []
+    for path in out.glob("dronewatch-*.dump.age.json"):
+        try:
+            m = json.loads(path.read_text(encoding="utf-8"))
+            float(m["created"]), float(m["received"])
+            if m["file"] != path.name.removesuffix(".json") or not isinstance(m["sha256"], str) or "suspect" not in m:
+                raise ValueError("поля не сходяться")
+        except (OSError, ValueError, KeyError, TypeError):
+            path.replace(path.with_name(path.name + ".damaged"))
+            problems.append(f"пошкоджений тутешній опис {path.name} відкладено як .damaged")
+            print(problems[-1], file=sys.stderr)   # якщо далі впаде передача, це не має загубитись
+    return problems
+
+
+def _accept(staging: Path, out: Path, name: str, max_size: int, now: float, known: dict[str, Manifest]) -> bool:
     """True, якщо копію прийнято вперше. BackupError: з нею щось не так."""
     fetched, target, described = staging / name, out / name, staging / (name + ".json")
-    held = _held(out, name)
+    held = known.get(name)
     if held is not None:
         changed = _regular(fetched) and sha256_of(fetched) != held["sha256"]
         if changed or (described.exists() and _source_manifest(described, name)["sha256"] != held["sha256"]):
@@ -93,18 +131,29 @@ def _accept(staging: Path, out: Path, name: str, max_size: int, now: float) -> b
     if not described.exists():
         return False   # дані без опису: джерело ще пише
     m = _source_manifest(described, name)
-    data = fetched if fetched.exists() or fetched.is_symlink() else target   # target без опису: збій між двома записами
+    # файл, що вже лежить тут, НІКОЛИ не замінюється, навіть без придатного опису (збій між записами, пошкодження): тоді перевіряється
+    # саме він, і опис джерела приймається лише якщо сходиться з ним
+    data = target if target.exists() or target.is_symlink() else fetched
+    if data == target and _regular(fetched) and sha256_of(fetched) != m["sha256"]:
+        raise BackupError(f"{name}: джерело має під цією назвою інший вміст; тутешній файл не змінено")
+    if data == target and _regular(target) and sha256_of(target) != m["sha256"]:
+        raise BackupError(f"{name}: тутешній файл без опису не збігається з тим, що каже джерело; його не змінено")
     if not _regular(data):
         raise BackupError(f"{name}: є опис, але немає файла копії")
     size = data.stat().st_size
     if size != m["size"] or size > max_size or sha256_of(data) != m["sha256"]:
         raise BackupError(f"{name}: файл не відповідає опису або більший за межу")
+    data.chmod(0o600)
+    _flush(data)
     if data != target:
         data.replace(target)
-    target.chmod(0o600)
     meta = out / (name + ".json")
-    meta.with_suffix(".tmp").write_text(json.dumps({**m, "received": now}, indent=1), encoding="utf-8")
+    local = {**m, "received": now}
+    meta.with_suffix(".tmp").write_text(json.dumps(local, indent=1), encoding="utf-8")
+    _flush(meta.with_suffix(".tmp"))
     meta.with_suffix(".tmp").replace(meta)
+    _flush_dir(out)
+    known[name] = local
     return True
 
 
@@ -164,7 +213,9 @@ def pull(fetch: Callable[[Path], None], out: Path, *, keep_days: float = 30, max
     """Один забір. fetch наповнює порожній каталог. Повертає назви прийнятих уперше; BackupError, якщо щось не так."""
     now = time.time() if now is None else now
     out.mkdir(parents=True, exist_ok=True)
-    newest = max((float(m["received"]) for m in read_manifests(out)), default=None)
+    problems = _set_aside_damaged(out)
+    known = {m["file"]: m for m in read_manifests(out)}   # один раз: перечитування на кожен файл росло квадратично
+    newest = max((float(m["received"]) for m in known.values()), default=None)
     if newest is not None and now < newest - SKEW_S:
         raise BackupError("годинник цієї машини відстає від часу отримання збережених копій: нічого не взято й не стерто")
     gap = newest is not None and now - newest > max_age_hours * 3600   # стрибок годинника вперед чи довгий простій
@@ -172,31 +223,37 @@ def pull(fetch: Callable[[Path], None], out: Path, *, keep_days: float = 30, max
     ours = gap and not hold.exists()
     if ours:   # ДО приймання: збій посередині не сміє лишити прийняте «після стрибка» без позначки
         hold.write_text(HELD_BACK, encoding="utf-8")
-    before = {m["file"] for m in read_manifests(out)}
+    before = set(known)
     staging = out / ".staging"
     shutil.rmtree(staging, ignore_errors=True)
     staging.mkdir()
     accepted: list[str] = []
-    problems: list[str] = []
+    partial = False
     try:
-        fetch(staging)
+        try:
+            fetch(staging)
+        except PartialFetch as e:
+            partial = True
+            problems.append(str(e))
         pruned = _pruned(out)
         names = sorted({p.name.removesuffix(".json") for p in staging.iterdir()})
         for name in names:
             if not NAME.fullmatch(name) or name in pruned:
                 continue
             try:
-                if _accept(staging, out, name, max_size, now):
+                if _accept(staging, out, name, max_size, now, known):
                     accepted.append(name)
             except BackupError as e:
                 problems.append(str(e))
+            except OSError as e:
+                problems.append(f"{name}: {type(e).__name__}: {e.strerror}")
     finally:
         shutil.rmtree(staging, ignore_errors=True)
         if ours and {m["file"] for m in read_manifests(out)} == before:
             hold.unlink(missing_ok=True)   # нічого нового не записано: перерву видно й наступного разу
     if gap and accepted:
         problems.append("попереднє отримання було давніше за межу віку: нічого не стерто")
-    if not gap and not (out / HOLD).exists():
+    if not gap and not partial and not (out / HOLD).exists():
         _prune(out, keep_days, now)
     try:
         check_pulled(out, max_age_hours, now)

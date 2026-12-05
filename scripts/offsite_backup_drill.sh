@@ -49,8 +49,8 @@ export PULL_PUBLIC_KEY
 step "віддача з однією копією"
 src up -d --no-deps export >/dev/null 2>&1 || fail "віддача не піднялась"
 name=dronewatch-20260101T000000000000Z.dump.age
-seed() {   # seed ВМІСТ: копія й опис, як їх лишає dronewatch-backup run
-    docker run --rm -v dwdrill-src_dw-backups:/backups -e BODY="$1" -e NAME="$name" --entrypoint python3 dw-backup:16 -c '
+seed() {   # seed ВМІСТ [НАЗВА]: копія й опис, як їх лишає dronewatch-backup run
+    docker run --rm -v dwdrill-src_dw-backups:/backups -e BODY="$1" -e NAME="${2:-$name}" --entrypoint python3 dw-backup:16 -c '
 import hashlib, json, os, pathlib, time
 body, name = os.environ["BODY"].encode(), os.environ["NAME"]
 out = pathlib.Path("/backups")
@@ -93,6 +93,16 @@ attack "вийти з каталогу через .." 'timeout 20 rsync -e "$S" 
 attack "прокинути порт" 'echo | timeout 20 $S -W 127.0.0.1:2222 $H | grep -q SSH-'
 left="$(src exec -T export ls /backups | tr -d '\r' | sort | tr '\n' ' ')"
 [ "$left" = "$name $name.json " ] || fail "вміст джерела змінився: $left"
+
+step "нечитний файл на джерелі не губить решту"
+locked=dronewatch-20260101T000001000000Z.dump.age
+fresh=dronewatch-20260101T000002000000Z.dump.age
+seed "locked" "$locked"
+seed "age-encryption.org/v1 fresh" "$fresh"
+docker run --rm -v dwdrill-src_dw-backups:/backups --entrypoint chmod dw-backup:16 000 "/backups/$locked"
+if dst run --rm pull once >/dev/null 2>&1; then fail "нечитний файл на джерелі, а збою немає"; fi
+dst run --rm --entrypoint test pull -f "/backups/$fresh.json" || fail "нова копія не прийнята через сусідній нечитний файл"
+docker run --rm -v dwdrill-src_dw-backups:/backups --entrypoint rm dw-backup:16 -f "/backups/$locked" "/backups/$locked.json"
 
 step "підміна копії на джерелі"
 seed "ransom: your backups are mine now"

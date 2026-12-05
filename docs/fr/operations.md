@@ -224,6 +224,8 @@ peut rien y écrire : s'y introduire ne permet donc ni d'effacer ni de modifier 
   si une copie arrive après un intervalle plus
   long que la limite d'âge, elle cesse de supprimer et reste en échec jusqu'à ce que vous vérifiiez l'horloge et supprimiez
   `/backups/clock-hold`. Gardez-la synchronisée (NTP).
+- Un fichier illisible à la source n'empêche pas les autres d'arriver. Un manifeste local abîmé par une coupure de courant
+  est mis de côté en `.damaged`, signalé une fois, et la copie est vérifiée à nouveau.
 - `dronewatch-backup check --pulled --out /backups` échoue si rien de nouveau n'est arrivé depuis 26 heures.
 
 **Notifications.** Sur chacune des deux machines, un webhook facultatif reçoit `{"text": "..."}` quand une sauvegarde ou une
