@@ -168,6 +168,11 @@ def pull(fetch: Callable[[Path], None], out: Path, *, keep_days: float = 30, max
     if newest is not None and now < newest - SKEW_S:
         raise BackupError("годинник цієї машини відстає від часу отримання збережених копій: нічого не взято й не стерто")
     gap = newest is not None and now - newest > max_age_hours * 3600   # стрибок годинника вперед чи довгий простій
+    hold = out / HOLD
+    ours = gap and not hold.exists()
+    if ours:   # ДО приймання: збій посередині не сміє лишити прийняте «після стрибка» без позначки
+        hold.write_text(HELD_BACK, encoding="utf-8")
+    before = {m["file"] for m in read_manifests(out)}
     staging = out / ".staging"
     shutil.rmtree(staging, ignore_errors=True)
     staging.mkdir()
@@ -187,8 +192,9 @@ def pull(fetch: Callable[[Path], None], out: Path, *, keep_days: float = 30, max
                 problems.append(str(e))
     finally:
         shutil.rmtree(staging, ignore_errors=True)
-    if gap and accepted:   # тепер найновіший received уже «після стрибка»: без позначки наступний забір стирав би
-        (out / HOLD).write_text(HELD_BACK, encoding="utf-8")
+        if ours and {m["file"] for m in read_manifests(out)} == before:
+            hold.unlink(missing_ok=True)   # нічого нового не записано: перерву видно й наступного разу
+    if gap and accepted:
         problems.append("попереднє отримання було давніше за межу віку: нічого не стерто")
     if not gap and not (out / HOLD).exists():
         _prune(out, keep_days, now)

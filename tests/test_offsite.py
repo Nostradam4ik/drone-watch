@@ -203,6 +203,40 @@ def test_after_a_jump_nothing_is_pruned_until_the_operator_confirms_the_clock(di
     assert len(held(out)) < 6
 
 
+def test_a_crash_in_the_middle_of_a_pull_after_a_gap_still_holds_pruning(dirs, monkeypatch):
+    source, out = dirs
+    for i in range(3):
+        put(source, i)
+    pull(dirs)
+    put(source, 3)
+    put(source, 4)
+    real = offsite._accept
+
+    def dies_on_the_last(staging, out, name, max_size, now):
+        if name == name_of(4):
+            raise OSError("диск скінчився")
+        return real(staging, out, name, max_size, now)
+
+    monkeypatch.setattr(offsite, "_accept", dies_on_the_last)
+    with pytest.raises(OSError, match="диск"):
+        pull(dirs, now=NOW + 365 * DAY)
+    assert name_of(3) in held(out) and (out / "clock-hold").exists()
+
+
+def test_a_gap_with_nothing_new_leaves_no_hold(dirs):
+    source, out = dirs
+    put(source, 1)
+    pull(dirs)
+
+    def broken(staging: Path) -> None:
+        raise backup.BackupError("немає звʼязку")
+
+    for fetch in (broken, fetch_from(source)):
+        with pytest.raises(backup.BackupError):
+            offsite.pull(fetch, out, now=NOW + 3 * DAY)
+        assert not (out / "clock-hold").exists()
+
+
 def test_a_clock_set_back_accepts_nothing(dirs):
     source, out = dirs
     put(source, 1)
