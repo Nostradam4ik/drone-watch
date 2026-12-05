@@ -221,8 +221,9 @@ peut rien y écrire : s'y introduire ne permet donc ni d'effacer ni de modifier 
   pas évincer les bonnes copies avec de nouvelles fausses. Sont gardées les deux copies valides les plus récentes, toutes les copies suspectes et, pendant un an, la première
   copie valide de chaque mois.
 - Si l'horloge de la seconde machine est en retard sur ce qu'elle a déjà enregistré, elle ne prend et ne supprime rien ;
-  après un intervalle plus long que la limite d'âge, elle ne supprime rien lors de cette récupération. Gardez-la
-  synchronisée (NTP).
+  si une copie arrive après un intervalle plus
+  long que la limite d'âge, elle cesse de supprimer et reste en échec jusqu'à ce que vous vérifiiez l'horloge et supprimiez
+  `/backups/clock-hold`. Gardez-la synchronisée (NTP).
 - `dronewatch-backup check --pulled --out /backups` échoue si rien de nouveau n'est arrivé depuis 26 heures.
 
 **Notifications.** Sur chacune des deux machines, un webhook facultatif reçoit `{"text": "..."}` quand une sauvegarde ou une
@@ -239,8 +240,7 @@ Mise en place et variables : [guide du cluster HA](../../deploy/ha-cluster/READM
   les copies mensuelles. Seule une restauration d'essai avec votre clé privée le révèle : restaurez la copie la plus récente
   **depuis la seconde machine** plus souvent que `PULL_KEEP_DAYS`.
 - Une source compromise peut aussi remplir le disque.
-- Une horloge qui saute loin en avant et y reste fait vieillir les copies trop tôt (les mensuelles et les deux dernières
-  survivent). Une fois le saut corrigé, les récupérations échouent tant que les fichiers `.json` dont le `received` est dans
+- Supprimer `clock-hold` alors que l'horloge est encore fausse fait vieillir les copies trop tôt. Une fois le saut corrigé, les récupérations échouent tant que les fichiers `.json` dont le `received` est dans
   le futur ne sont pas supprimés.
 - Repérer le silence demande un service extérieur ; le projet n'en fournit pas.
 - Jamais essayé sur de vrais serveurs ni sur un vrai second site.

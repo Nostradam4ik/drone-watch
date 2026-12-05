@@ -208,8 +208,9 @@ so breaking into the backup machine does not let anyone delete or change what th
   accepted copy is never overwritten, and a different file under a known name is a failure.
 - Retention is by age since received (30 days by default), not by count, so a source cannot push good copies out with new
   fake ones. The two newest good copies, all suspect ones, and for a year the first good copy of each month are kept.
-- If the second machine's clock is behind what it has already recorded, it takes and removes nothing; after a gap longer
-  than the age limit it removes nothing on that pull. Keep it synchronised (NTP).
+- If the second machine's clock is behind what it has already recorded, it takes and removes nothing; if a copy arrives after a gap longer
+  than the age limit, it stops removing anything and keeps failing until you check the clock and delete
+  `/backups/clock-hold`. Keep it synchronised (NTP).
 - `dronewatch-backup check --pulled --out /backups` fails when nothing new has arrived for 26 hours.
 
 **Notifications.** On either machine, an optional webhook receives `{"text": "..."}` when a backup or pull fails, and an
@@ -224,8 +225,7 @@ Setup and variables: [HA cluster guide](../../deploy/ha-cluster/README.md#second
   succeed, and after the retention period only the monthly copies from before remain. Only a trial restore with your private
   key can tell, so restore the newest copy **from the second machine** more often than `PULL_KEEP_DAYS`.
 - A broken-into source can also fill the disk.
-- A clock that jumps far ahead and stays there ages copies early (the monthly ones and the two newest survive). After a
-  jump is corrected, pulls fail until the `.json` files with a future `received` are removed.
+- Deleting `clock-hold` while the clock is still wrong ages copies early. After a jump is corrected, pulls fail until the `.json` files with a future `received` are removed.
 - Noticing silence needs an outside service; the project does not provide one.
 - Not tried on real servers or a real second site.
 

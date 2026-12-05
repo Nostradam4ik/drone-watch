@@ -46,7 +46,7 @@ backup or pull. URLs and passwords never appear in logs or messages.
 works and that the pull key cannot write, delete or open a shell.
 
 Added after the final review: the first good copy of each month is also kept for a year; a clock behind the recorded
-receive times blocks the pull, and a long gap skips pruning.
+receive times blocks the pull, and a copy arriving after a long gap holds pruning until the operator clears it.
 
 ## Limits to document
 - The second machine cannot tell whether an encrypted copy is really restorable; only the owner of the private key can.

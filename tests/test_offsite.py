@@ -184,6 +184,25 @@ def test_a_clock_jumping_ahead_prunes_nothing_and_stays_loud_afterwards(dirs):
         offsite.check_pulled(out, 26, now=NOW + 5 * DAY)
 
 
+def test_after_a_jump_nothing_is_pruned_until_the_operator_confirms_the_clock(dirs):
+    source, out = dirs
+    for i in range(5):
+        put(source, i)
+    pull(dirs)
+    put(source, 5)
+    with pytest.raises(backup.BackupError, match="нічого не стерто"):
+        pull(dirs, now=NOW + 365 * DAY)
+    for hour in (1, 2):   # годинник лишився «попереду»: наступні заборони не сміють тихо стерти старе
+        with pytest.raises(backup.BackupError, match="clock-hold"):
+            pull(dirs, now=NOW + 365 * DAY + hour * 3600)
+    with pytest.raises(backup.BackupError, match="clock-hold"):
+        offsite.check_pulled(out, 26, now=NOW + 365 * DAY + 3 * 3600)
+    assert len(held(out)) == 6
+    (out / "clock-hold").unlink()   # оператор перевірив час
+    pull(dirs, now=NOW + 365 * DAY + 4 * 3600)
+    assert len(held(out)) < 6
+
+
 def test_a_clock_set_back_accepts_nothing(dirs):
     source, out = dirs
     put(source, 1)

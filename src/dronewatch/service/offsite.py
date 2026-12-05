@@ -5,7 +5,8 @@
 найновіші добрі лишаються завжди, підозрілі (доказ) теж, і рік лишається перша добра копія кожного місяця: справно оформлені
 фальшивки тривоги не піднімають, а давнішої історії стерти не повинні. Розшифрувати копії тут нічим.
 
-Годинникові віримо лише поки він узгоджений зі збереженим: назад нічого не беремо, після довгої перерви нічого не стираємо."""
+Годинникові віримо лише поки він узгоджений зі збереженим: назад нічого не беремо; якщо після довгої перерви прийшло нове,
+нічого не стираємо, доки оператор не перевірить час і не прибере файл clock-hold."""
 import json
 import math
 import re
@@ -20,6 +21,8 @@ from dronewatch.service.backup import BackupError, Manifest, read_manifests, sha
 
 NAME = re.compile(r"dronewatch-\d{8}T\d{6,12}Z(-suspect)?\.dump\.age")
 MANIFEST_LIMIT = 64 * 1024
+HOLD = "clock-hold"   # поки файл є, нічого не стирається
+HELD_BACK = f"стирання зупинено після довгої перерви: перевірте час на цій машині й приберіть файл {HOLD}"
 PRUNED = "pruned.txt"   # назви стертих за віком: те саме джерело не сміє повернути їх як нові
 DAY_S = 86400.0
 TAIL_DAYS = 365   # скільки живе перша копія місяця
@@ -142,6 +145,8 @@ def check_pulled(out: Path, max_age_hours: float, now: float | None = None) -> M
     now = time.time() if now is None else now
     if float(manifests[-1]["received"]) > now + SKEW_S:   # інакше «майбутня» копія глушила б обидві тривоги нижче
         raise BackupError(f"годинник: {manifests[-1]['file']} отримана «в майбутньому»; перевірте час на цій машині")
+    if (out / HOLD).exists():
+        raise BackupError(HELD_BACK)
     if manifests[-1]["suspect"]:
         raise BackupError(f"найновіша копія підозріла: {manifests[-1]['file']}")
     latest = manifests[-1]
@@ -182,10 +187,11 @@ def pull(fetch: Callable[[Path], None], out: Path, *, keep_days: float = 30, max
                 problems.append(str(e))
     finally:
         shutil.rmtree(staging, ignore_errors=True)
-    if not gap:
+    if gap and accepted:   # тепер найновіший received уже «після стрибка»: без позначки наступний забір стирав би
+        (out / HOLD).write_text(HELD_BACK, encoding="utf-8")
+        problems.append("попереднє отримання було давніше за межу віку: нічого не стерто")
+    if not gap and not (out / HOLD).exists():
         _prune(out, keep_days, now)
-    elif accepted:
-        problems.append("попереднє отримання було давніше за межу віку: цього разу нічого не стерто, перевірте годинник")
     try:
         check_pulled(out, max_age_hours, now)
     except BackupError as e:
