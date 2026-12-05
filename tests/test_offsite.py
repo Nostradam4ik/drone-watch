@@ -10,7 +10,8 @@ import pytest
 from dronewatch.service import backup, notify, offsite
 
 DAY = 86400.0
-NOW = 1_800_000_000.0
+NOW = 1_800_000_000.0   # 2027-01-15 UTC
+FOREVER = 1e9
 
 
 def name_of(i: int, suspect: bool = False) -> str:
@@ -163,18 +164,48 @@ def test_retention_is_by_age_since_received_not_by_count(dirs):
     for p in source.iterdir():
         p.unlink()
     put(source, 40)
-    pull(dirs, now=NOW + 40 * DAY, keep_days=30)
-    assert held(out) == sorted([name_of(29), name_of(40), bad])
+    pull(dirs, now=NOW + 40 * DAY, keep_days=30, max_age_hours=FOREVER)
+    assert held(out) == sorted([old[0], name_of(29), name_of(40), bad])   # old[0] це перша копія свого місяця
 
 
-def test_a_clock_far_ahead_still_leaves_two_good_copies(dirs):
+def test_a_clock_jumping_ahead_prunes_nothing_and_stays_loud_afterwards(dirs):
     source, out = dirs
     for i in range(5):
         put(source, i)
     pull(dirs)
-    with pytest.raises(backup.BackupError, match="застаріла"):
-        pull(dirs, now=NOW + 10_000 * DAY)
-    assert held(out) == [name_of(3), name_of(4)]
+    put(source, 5)
+    with pytest.raises(backup.BackupError, match="нічого не стерто"):
+        pull(dirs, now=NOW + 365 * DAY)
+    assert len(held(out)) == 6 and not (out / "pruned.txt").exists()
+    # годинник виправили: копія, отримана «в майбутньому», не сміє глушити тривоги
+    with pytest.raises(backup.BackupError, match="годинник"):
+        pull(dirs, now=NOW + 3600)
+    with pytest.raises(backup.BackupError, match="годинник"):
+        offsite.check_pulled(out, 26, now=NOW + 5 * DAY)
+
+
+def test_a_clock_set_back_accepts_nothing(dirs):
+    source, out = dirs
+    put(source, 1)
+    pull(dirs)
+    put(source, 2)
+    with pytest.raises(backup.BackupError, match="годинник"):
+        pull(dirs, now=NOW - 60 * DAY)
+    assert held(out) == [name_of(1)]
+    assert pull(dirs, now=NOW + 3600) == [name_of(2)]
+
+
+def test_a_source_sending_fakes_for_months_cannot_erase_the_older_history(dirs):
+    source, out = dirs
+    real = put(source, 1)
+    pull(dirs)
+    for day in range(1, 101):
+        put(source, 100 + day, content=b"junk")
+        pull(dirs, now=NOW + day * DAY)
+    assert real in held(out) and len(held(out)) < 40   # перша копія кожного місяця плюс останні 30 днів
+    put(source, 900)
+    pull(dirs, now=NOW + 500 * DAY, max_age_hours=FOREVER)
+    assert real not in held(out)   # хвіст не вічний: рік
 
 
 def test_a_failed_fetch_prunes_nothing(dirs):
@@ -238,10 +269,11 @@ def test_a_pruned_copy_does_not_come_back_as_new(dirs):
     for i in range(5):
         put(source, i)
     pull(dirs)
-    for later in (100, 101):
-        with pytest.raises(backup.BackupError, match="застаріла"):
-            pull(dirs, now=NOW + later * DAY)
-        assert held(out) == [name_of(3), name_of(4)]
+    pull(dirs, now=NOW + 100 * DAY, max_age_hours=FOREVER)
+    assert held(out) == [name_of(0), name_of(3), name_of(4)]
+    with pytest.raises(backup.BackupError, match="застаріла"):
+        pull(dirs, now=NOW + 101 * DAY)
+    assert held(out) == [name_of(0), name_of(3), name_of(4)]
 
 
 # ---------- передача rsync і командний рядок ----------

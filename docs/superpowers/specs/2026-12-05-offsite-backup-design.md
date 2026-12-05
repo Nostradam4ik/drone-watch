@@ -45,6 +45,9 @@ backup or pull. URLs and passwords never appear in logs or messages.
 **Proof.** Unit tests for the rules above (including a hostile source); a drill script on `sim` showing that the pull
 works and that the pull key cannot write, delete or open a shell.
 
+Added after the final review: the first good copy of each month is also kept for a year; a clock behind the recorded
+receive times blocks the pull, and a long gap skips pruning.
+
 ## Limits to document
 - The second machine cannot tell whether an encrypted copy is really restorable; only the owner of the private key can.
 - A broken-into source can send rubbish as new copies and fill the disk. It cannot remove old ones before their age.

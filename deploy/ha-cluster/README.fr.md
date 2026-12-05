@@ -156,13 +156,16 @@ limites : [Exploitation](../../docs/fr/operations.md#seconde-copie-sur-une-autre
 `sh scripts/offsite_backup_drill.sh`, pas sur de vrais serveurs.
 
 1. **Sur la seconde machine**, créez une paire de clés réservée à la récupération, hors du dépôt :
+   `install -d -m 700 /etc/dronewatch`, puis
    `ssh-keygen -t ed25519 -N '' -f /etc/dronewatch/pull_key`, puis `chown 999 /etc/dronewatch/pull_key` et
    `chmod 600 /etc/dronewatch/pull_key` (le conteneur tourne avec l'uid 999).
 2. **Sur la machine de sauvegarde**, ajoutez à `backup/.env` : `PULL_PUBLIC_KEY` (la ligne de `pull_key.pub`), `EXPORT_BIND`
    (l'adresse que la seconde machine atteint, par exemple celle de WireGuard), au besoin `EXPORT_PORT` (2222). Démarrez avec
    les deux fichiers, et utilisez les deux dans les commandes suivantes :
    `docker compose -f docker-compose.backup.yml -f docker-compose.export.yml --env-file .env up -d --build`.
-   Dans le pare-feu, n'autorisez ce port que depuis la seconde machine.
+   Seule la seconde machine doit atteindre ce port. Les ports publiés par Docker contournent les règles habituelles du
+   pare-feu de l'hôte (`ufw`, chaîne `INPUT`) : liez `EXPORT_BIND` à une adresse WireGuard privée dont seule la seconde
+   machine est un pair, ou filtrez dans la chaîne `DOCKER-USER`.
 3. **Clé d'hôte.** Sur la machine de sauvegarde :
    `docker compose -f docker-compose.backup.yml -f docker-compose.export.yml --env-file .env exec export cat /hostkeys/known_hosts.line`.
    Reportez cette ligne dans un fichier de la seconde machine et remplacez `[АДРЕСА]:ПОРТ` (« adresse:port ») par
@@ -177,7 +180,10 @@ limites : [Exploitation](../../docs/fr/operations.md#seconde-copie-sur-une-autre
 avec `{"text": "..."}` à chaque tentative échouée, la seconde un GET après chaque succès. Traitez-les comme des secrets.
 
 **Restaurer depuis la seconde copie :** `docker compose -f docker-compose.pull.yml --env-file .env cp pull:/backups/NOM .`,
-puis suivez l'étape 1 ci-dessous. Une copie supprimée là-bas pour son âge est notée dans `/backups/pruned.txt` et n'est pas
+puis suivez l'étape 1 ci-dessous.
+Après une intrusion, choisissez la copie d'après `received` dans son `.json` (l'horloge de la seconde machine). Le nom du
+fichier et `created` viennent de la machine de sauvegarde : un attaquant peut envoyer de nouvelles données, chiffrées avec
+votre clé publique, sous une date ancienne. Une copie supprimée là-bas pour son âge est notée dans `/backups/pruned.txt` et n'est pas
 récupérée de nouveau.
 
 ### Restauration

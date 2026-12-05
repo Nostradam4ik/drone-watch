@@ -2,7 +2,10 @@
 
 Усе спершу лягає в .staging; приймається лише те, що сходиться з описом. Прийняте ніколи не перезаписується. Старе стирається за
 ВІКОМ від отримання (годинник цієї машини), а не за кількістю: інакше зламане джерело витіснило б добрі копії фальшивими. Дві
-найновіші добрі лишаються завжди, підозрілі (доказ) теж. Розшифрувати копії тут нічим."""
+найновіші добрі лишаються завжди, підозрілі (доказ) теж, і рік лишається перша добра копія кожного місяця: справно оформлені
+фальшивки тривоги не піднімають, а давнішої історії стерти не повинні. Розшифрувати копії тут нічим.
+
+Годинникові віримо лише поки він узгоджений зі збереженим: назад нічого не беремо, після довгої перерви нічого не стираємо."""
 import json
 import math
 import re
@@ -19,6 +22,8 @@ NAME = re.compile(r"dronewatch-\d{8}T\d{6,12}Z(-suspect)?\.dump\.age")
 MANIFEST_LIMIT = 64 * 1024
 PRUNED = "pruned.txt"   # назви стертих за віком: те саме джерело не сміє повернути їх як нові
 DAY_S = 86400.0
+TAIL_DAYS = 365   # скільки живе перша копія місяця
+SKEW_S = 300      # дозволене розходження годинника з уже записаним часом отримання
 FETCH_TIMEOUT_S = 6 * 3600   # уся передача; --timeout rsync ловить лише повну тишу
 
 
@@ -111,8 +116,16 @@ def _pruned(out: Path) -> set[str]:
 
 def _prune(out: Path, keep_days: float, now: float) -> None:
     good = sorted((m for m in read_manifests(out) if not m["suspect"]), key=_age_order)
+    months: set[tuple[int, int]] = set()
+    monthly: set[str] = set()
+    for m in good:
+        at = time.gmtime(float(m["received"]))
+        if (at.tm_year, at.tm_mon) not in months:
+            months.add((at.tm_year, at.tm_mon))
+            monthly.add(m["file"])
     for m in good[:-2]:
-        if float(m["received"]) >= now - keep_days * DAY_S:
+        received = float(m["received"])
+        if received >= now - keep_days * DAY_S or (m["file"] in monthly and received >= now - TAIL_DAYS * DAY_S):
             continue
         name = Path(m["file"]).name
         with (out / PRUNED).open("a", encoding="utf-8") as log:   # спершу запамʼятати, тоді стирати
@@ -126,10 +139,13 @@ def check_pulled(out: Path, max_age_hours: float, now: float | None = None) -> M
     manifests = sorted(read_manifests(out), key=_age_order)
     if not manifests:
         raise BackupError("копій немає")
+    now = time.time() if now is None else now
+    if float(manifests[-1]["received"]) > now + SKEW_S:   # інакше «майбутня» копія глушила б обидві тривоги нижче
+        raise BackupError(f"годинник: {manifests[-1]['file']} отримана «в майбутньому»; перевірте час на цій машині")
     if manifests[-1]["suspect"]:
         raise BackupError(f"найновіша копія підозріла: {manifests[-1]['file']}")
     latest = manifests[-1]
-    age = ((time.time() if now is None else now) - float(latest["received"])) / 3600
+    age = (now - float(latest["received"])) / 3600
     if age > max_age_hours:
         raise BackupError(f"найновіша копія застаріла: отримана {age:.1f} год тому, межа {max_age_hours:g}")
     path = out / Path(latest["file"]).name
@@ -143,6 +159,10 @@ def pull(fetch: Callable[[Path], None], out: Path, *, keep_days: float = 30, max
     """Один забір. fetch наповнює порожній каталог. Повертає назви прийнятих уперше; BackupError, якщо щось не так."""
     now = time.time() if now is None else now
     out.mkdir(parents=True, exist_ok=True)
+    newest = max((float(m["received"]) for m in read_manifests(out)), default=None)
+    if newest is not None and now < newest - SKEW_S:
+        raise BackupError("годинник цієї машини відстає від часу отримання збережених копій: нічого не взято й не стерто")
+    gap = newest is not None and now - newest > max_age_hours * 3600   # стрибок годинника вперед чи довгий простій
     staging = out / ".staging"
     shutil.rmtree(staging, ignore_errors=True)
     staging.mkdir()
@@ -162,7 +182,10 @@ def pull(fetch: Callable[[Path], None], out: Path, *, keep_days: float = 30, max
                 problems.append(str(e))
     finally:
         shutil.rmtree(staging, ignore_errors=True)
-    _prune(out, keep_days, now)
+    if not gap:
+        _prune(out, keep_days, now)
+    elif accepted:
+        problems.append("попереднє отримання було давніше за межу віку: цього разу нічого не стерто, перевірте годинник")
     try:
         check_pulled(out, max_age_hours, now)
     except BackupError as e:

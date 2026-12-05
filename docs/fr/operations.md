@@ -218,8 +218,11 @@ peut rien y écrire : s'y introduire ne permet donc ni d'effacer ni de modifier 
 - La seconde machine considère la source comme hostile : une copie n'est acceptée que si elle correspond à son manifeste
   (taille et SHA-256), une copie acceptée n'est jamais écrasée, et un fichier différent sous un nom connu est un échec.
 - La conservation se fait selon l'âge depuis la réception (30 jours par défaut) et non selon le nombre : une source ne peut
-  pas évincer les bonnes copies avec de nouvelles fausses. Les deux copies valides les plus récentes et toutes les copies
-  suspectes sont gardées.
+  pas évincer les bonnes copies avec de nouvelles fausses. Sont gardées les deux copies valides les plus récentes, toutes les copies suspectes et, pendant un an, la première
+  copie valide de chaque mois.
+- Si l'horloge de la seconde machine est en retard sur ce qu'elle a déjà enregistré, elle ne prend et ne supprime rien ;
+  après un intervalle plus long que la limite d'âge, elle ne supprime rien lors de cette récupération. Gardez-la
+  synchronisée (NTP).
 - `dronewatch-backup check --pulled --out /backups` échoue si rien de nouveau n'est arrivé depuis 26 heures.
 
 **Notifications.** Sur chacune des deux machines, un webhook facultatif reçoit `{"text": "..."}` quand une sauvegarde ou une
@@ -231,8 +234,14 @@ Mise en place et variables : [guide du cluster HA](../../deploy/ha-cluster/READM
 
 **Limites de la seconde copie**
 - Elle ne peut pas savoir si une copie est réellement restaurable : seul le détenteur de la clé privée le peut.
-- Une source compromise peut envoyer n'importe quoi comme nouvelles copies et remplir le disque. Si elle continue plus
-  longtemps que la durée de conservation et que les alarmes sont ignorées, les vraies copies expirent.
+- **De fausses copies bien formées ne déclenchent aucune alarme.** Une source compromise peut envoyer chaque jour n'importe
+  quoi avec un manifeste cohérent : les récupérations réussissent et, passé la durée de conservation, il ne reste d'avant que
+  les copies mensuelles. Seule une restauration d'essai avec votre clé privée le révèle : restaurez la copie la plus récente
+  **depuis la seconde machine** plus souvent que `PULL_KEEP_DAYS`.
+- Une source compromise peut aussi remplir le disque.
+- Une horloge qui saute loin en avant et y reste fait vieillir les copies trop tôt (les mensuelles et les deux dernières
+  survivent). Une fois le saut corrigé, les récupérations échouent tant que les fichiers `.json` dont le `received` est dans
+  le futur ne sont pas supprimés.
 - Repérer le silence demande un service extérieur ; le projet n'en fournit pas.
 - Jamais essayé sur de vrais serveurs ni sur un vrai second site.
 

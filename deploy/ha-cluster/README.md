@@ -147,13 +147,16 @@ A second machine, ideally at another site, pulls the encrypted copies. What it p
 not on real servers.
 
 1. **On the second machine**, make a key pair for pulling only, outside the repository:
+   `install -d -m 700 /etc/dronewatch`, then
    `ssh-keygen -t ed25519 -N '' -f /etc/dronewatch/pull_key`, then `chown 999 /etc/dronewatch/pull_key` and
    `chmod 600 /etc/dronewatch/pull_key` (the container runs as uid 999).
 2. **On the backup machine**, add to `backup/.env`: `PULL_PUBLIC_KEY` (the line from `pull_key.pub`), `EXPORT_BIND` (the
    address the second machine reaches, for example the WireGuard one), optionally `EXPORT_PORT` (2222). Start with both files,
    and use both in later commands too:
    `docker compose -f docker-compose.backup.yml -f docker-compose.export.yml --env-file .env up -d --build`.
-   Allow that port in the firewall only from the second machine.
+   Only the second machine should reach that port. Ports published by Docker bypass ordinary host firewall rules
+   (`ufw`, the `INPUT` chain): bind `EXPORT_BIND` to a private WireGuard address that only the second machine is a peer
+   of, or filter in the `DOCKER-USER` chain.
 3. **Host key.** On the backup machine:
    `docker compose -f docker-compose.backup.yml -f docker-compose.export.yml --env-file .env exec export cat /hostkeys/known_hosts.line`.
    Carry that line to a file on the second machine and replace `[АДРЕСА]:ПОРТ` ("address:port") with `[10.10.0.4]:2222`
@@ -167,8 +170,9 @@ not on real servers.
 `BACKUP_HEARTBEAT_URL`, on the second one `PULL_NOTIFY_URL` and `PULL_HEARTBEAT_URL`. The first of each pair receives a POST
 with `{"text": "..."}` on every failed attempt, the second a GET after every success. Treat them as secrets.
 
-**Restoring from the second copy:** `docker compose -f docker-compose.pull.yml --env-file .env cp pull:/backups/NAME .`, then
-continue with step 1 below. A copy removed there for age is listed in `/backups/pruned.txt` and is not fetched again.
+**Restoring from the second copy:** `docker compose -f docker-compose.pull.yml --env-file .env cp pull:/backups/NAME .`, then continue with step 1 below.
+After a break-in, choose the copy by `received` in its `.json` (the second machine's own clock). The file name and
+`created` come from the backup machine: an attacker can send new data, encrypted to your public key, under an old date. A copy removed there for age is listed in `/backups/pruned.txt` and is not fetched again.
 
 ### Restore
 Verified by a rehearsal on `sim` (`sh scripts/ha_backup_drill.sh`), not verified on real servers.

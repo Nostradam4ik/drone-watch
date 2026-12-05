@@ -237,3 +237,11 @@ def test_pull_machine_publishes_nothing_and_holds_no_cluster_secrets():
 def test_backup_notifications_are_optional():
     env = load(BACKUP)["services"]["backup"]["environment"]
     assert env["DRONEWATCH_NOTIFY_URL"] == "${BACKUP_NOTIFY_URL:-}" and env["DRONEWATCH_HEARTBEAT_URL"] == "${BACKUP_HEARTBEAT_URL:-}"
+
+
+@pytest.mark.parametrize("name", ["README.md", "README.fr.md"])
+def test_second_copy_setup_warns_about_what_goes_wrong_when_followed_literally(name):
+    guide = text(name)
+    assert guide.index("install -d -m 700 /etc/dronewatch") < guide.index("ssh-keygen -t ed25519")   # інакше ssh-keygen падає
+    assert "DOCKER-USER" in guide                       # порт Docker обходить звичайні правила фаєрвола
+    assert "`received`" in guide and "`created`" in guide   # якому часу вірити, обираючи копію після зламу
