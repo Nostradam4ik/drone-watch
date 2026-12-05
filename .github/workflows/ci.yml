@@ -111,6 +111,8 @@ jobs:
         run: docker build -f docker/service.Dockerfile -t dronewatch-service .
       - name: Образ резервних копій
         run: docker build -f deploy/ha-cluster/backup/Dockerfile -t dw-backup:16 .
+      - name: Репетиція другої копії (віддача, забір, заборони ключа)
+        run: sh scripts/offsite_backup_drill.sh
       - name: Образ емулятора
         run: docker build -f docker/emulator.Dockerfile -t dronewatch-emulator .
       - name: Сервіс стартує без TLS-змінних лише в fail-closed режимі
