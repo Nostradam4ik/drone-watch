@@ -2,11 +2,12 @@
 import hashlib
 import json
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
 
-from dronewatch.service import backup, offsite
+from dronewatch.service import backup, notify, offsite
 
 DAY = 86400.0
 NOW = 1_800_000_000.0
@@ -241,3 +242,72 @@ def test_a_pruned_copy_does_not_come_back_as_new(dirs):
         with pytest.raises(backup.BackupError, match="застаріла"):
             pull(dirs, now=NOW + later * DAY)
         assert held(out) == [name_of(3), name_of(4)]
+
+
+# ---------- передача rsync і командний рядок ----------
+def args(**kw):
+    options = {"ssh_key": Path("/k/id"), "known_hosts": Path("/k/hosts"), "ssh_port": 2222, "max_size": 1000, **kw}
+    return offsite.rsync_args("dwexport@10.10.0.4:", Path("/out/.staging"), Path("/out"), **options)
+
+
+def test_rsync_never_deletes_follows_links_or_trusts_unknown_hosts():
+    a = args()
+    assert a[0] == "rsync" and {"--recursive", "--times", "--exclude=*", "--max-size=1000"} <= set(a)
+    assert f"--compare-dest={Path('/out').resolve()}" in a
+    assert a.index("--include=dronewatch-*.dump.age.json") < a.index("--exclude=*")
+    assert not any(x in ("-a", "--archive", "-l", "--links", "-L", "--copy-links") or x.startswith("--delete") for x in a)
+    ssh = a[a.index("-e") + 1]
+    for part in ("-p 2222", "-i ", "StrictHostKeyChecking=yes", "BatchMode=yes", "IdentitiesOnly=yes", "UserKnownHostsFile="):
+        assert part in ssh
+    assert a[-2:] == ["dwexport@10.10.0.4:./", f"{Path('/out/.staging')}/"]
+    assert "-e" not in args(ssh_key=None, known_hosts=None)
+
+
+@pytest.fixture
+def calls(monkeypatch):
+    made: list[tuple] = []
+    monkeypatch.setattr(notify, "failed", lambda command, code: made.append(("failed", command, code)))
+    monkeypatch.setattr(notify, "succeeded", lambda: made.append(("succeeded",)))
+    return made
+
+
+@pytest.mark.parametrize("extra", [["--from=-e", ], ["--from", "h:", "--ssh-key", "k"], ["--from", "h:", "--known-hosts", "k"],
+                                   ["--from", "h:", "--keep-days", "0"]])
+def test_a_bad_setup_is_a_configuration_error(tmp_path, calls, monkeypatch, extra):
+    monkeypatch.setattr("subprocess.run", lambda *a, **k: pytest.fail("не мало запускатись"))
+    assert backup.main(["pull", "--out", str(tmp_path), *extra]) == 2
+    assert calls == [("failed", "pull", 2)]
+
+
+def test_unreachable_source_fails_notifies_and_prunes_nothing(dirs, calls, monkeypatch):
+    source, out = dirs
+    for i in range(5):
+        put(source, i)
+    pull(dirs, now=1000.0)   # давно: за віком уже стиралось би
+    monkeypatch.setattr("subprocess.run", lambda a, **k: subprocess.CompletedProcess(a, 255, "", "ssh: no route"))
+    assert backup.main(["pull", "--out", str(out), "--from", "dwexport@10.10.0.4:"]) == 1
+    assert calls == [("failed", "pull", 1)] and len(held(out)) == 5
+
+
+def test_a_successful_pull_and_check(dirs, calls, monkeypatch, capsys):
+    source, out = dirs
+    name = put(source, 1)
+
+    def run(a, **kw):
+        shutil.copytree(source, a[-1], dirs_exist_ok=True)
+        return subprocess.CompletedProcess(a, 0, "", "")
+
+    monkeypatch.setattr("subprocess.run", run)
+    assert backup.main(["pull", "--out", str(out), "--from", "h:"]) == 0
+    assert calls == [("succeeded",)]
+    assert backup.main(["check", "--pulled", "--out", str(out)]) == 0
+    assert name in capsys.readouterr().out and calls == [("succeeded",)]
+
+
+@pytest.mark.skipif(not shutil.which("rsync"), reason="немає rsync")
+def test_pull_between_two_local_directories(dirs):
+    source, out = dirs
+    name = put(source, 1)
+    fetch = offsite.rsync_fetch(str(source), out, ssh_key=None, known_hosts=None, ssh_port=22, max_size=1000)
+    assert offsite.pull(fetch, out, now=NOW) == [name]
+    assert offsite.pull(fetch, out, now=NOW) == []

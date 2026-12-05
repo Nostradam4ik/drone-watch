@@ -2,7 +2,8 @@
 """dronewatch-backup: зашифровані резервні копії PostgreSQL, кожна з пробним відновленням.
 
     dronewatch-backup run   --dsn ... --out КАТАЛОГ --recipient age1... --scratch-dsn ... [--keep 14]
-    dronewatch-backup check --out КАТАЛОГ [--max-age-hours 26]
+    dronewatch-backup check --out КАТАЛОГ [--max-age-hours 26] [--pulled]
+    dronewatch-backup pull --from ДЖЕРЕЛО --out КАТАЛОГ [--ssh-key ФАЙЛ --known-hosts ФАЙЛ] [--keep-days 30]   # на ДРУГІЙ машині
 
 Копія зараховується лише так: pg_dump -> відновлення в тимчасову БД на ОКРЕМОМУ одноразовому сервері (--scratch-dsn) -> перевірка
 таблиць і ланцюжка хешів журналу дій -> журнал продовжує той, що був у попередній копії -> шифрування age відкритим ключем.
@@ -230,13 +231,22 @@ def main(argv: list[str] | None = None) -> int:
                      help="одноразово: журнал законно не продовжує попередню копію (базу відновили зі старішої)")
     chk = sub.add_parser("check", help="чи є свіжа добра копія (для моніторингу)")
     chk.add_argument("--max-age-hours", type=float, default=26.0)
-    for s in (run, chk):
+    chk.add_argument("--pulled", action="store_true", help="каталог другої машини: вік рахувати від отримання")
+    pul = sub.add_parser("pull", help="забрати копії з машини копій (на другій машині)")
+    pul.add_argument("--from", dest="source", required=True, help="джерело rsync, напр. dwexport@10.10.0.4:")
+    pul.add_argument("--ssh-key", type=Path, help="приватний ключ SSH для забирання (разом із --known-hosts)")
+    pul.add_argument("--known-hosts", type=Path, help="відомий ключ машини копій")
+    pul.add_argument("--ssh-port", type=int, default=2222)
+    pul.add_argument("--keep-days", type=float, default=30.0, help="скільки днів від отримання зберігати добрі копії")
+    pul.add_argument("--max-age-hours", type=float, default=26.0)
+    pul.add_argument("--max-size-mb", type=int, default=10240, help="більший файл не приймається")
+    for s in (run, chk, pul):
         s.add_argument("--out", type=Path, required=True, help="каталог копій")
     a = p.parse_args(argv)
     if a.command == "check":   # healthcheck кожні кілька хвилин: нічого не надсилає
         return _check(a)
     try:
-        code = _run(a)
+        code = _run(a) if a.command == "run" else _pull(a)
     except Exception:
         notify.failed(a.command, 1)
         raise
@@ -248,12 +258,38 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _check(a: argparse.Namespace) -> int:
+    from dronewatch.service.offsite import check_pulled  # тут, бо offsite сам імпортує цей модуль
+
     try:
-        m = check_fresh(a.out, a.max_age_hours)
+        m = (check_pulled if a.pulled else check_fresh)(a.out, a.max_age_hours)
     except BackupError as e:
         print(f"ЗБІЙ КОПІЇ: {e}", file=sys.stderr)
         return 1
     print(f"OK: {m['file']}, записів журналу дій {m.get('audit_rows')}")
+    return 0
+
+
+def _pull(a: argparse.Namespace) -> int:
+    from dronewatch.service.offsite import pull, rsync_fetch
+
+    problem = None
+    if a.source.startswith("-"):
+        problem = "--from не може починатися з дефіса"
+    elif (a.ssh_key is None) != (a.known_hosts is None):
+        problem = "--ssh-key і --known-hosts задаються лише разом"
+    elif not (a.keep_days > 0 and a.max_age_hours > 0 and a.max_size_mb > 0):
+        problem = "--keep-days, --max-age-hours і --max-size-mb мають бути додатними"
+    if problem:
+        print(f"Помилка налаштування: {problem}")
+        return 2
+    max_size = a.max_size_mb * 2**20
+    fetch = rsync_fetch(a.source, a.out, ssh_key=a.ssh_key, known_hosts=a.known_hosts, ssh_port=a.ssh_port, max_size=max_size)
+    try:
+        accepted = pull(fetch, a.out, keep_days=a.keep_days, max_age_hours=a.max_age_hours, max_size=max_size)
+    except BackupError as e:
+        print(f"ЗБІЙ КОПІЇ: {e}", file=sys.stderr)
+        return 1
+    print(f"OK: нових копій {len(accepted)}: {', '.join(accepted) or '-'}")
     return 0
 
 

@@ -6,7 +6,9 @@
 import json
 import math
 import re
+import shlex
 import shutil
+import subprocess
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -17,6 +19,31 @@ NAME = re.compile(r"dronewatch-\d{8}T\d{6,12}Z(-suspect)?\.dump\.age")
 MANIFEST_LIMIT = 64 * 1024
 PRUNED = "pruned.txt"   # назви стертих за віком: те саме джерело не сміє повернути їх як нові
 DAY_S = 86400.0
+
+
+def rsync_args(source: str, staging: Path, held: Path, *, ssh_key: Path | None, known_hosts: Path | None, ssh_port: int,
+               max_size: int) -> list[str]:
+    """Лише нові чи змінені файли копій. Без --links і --delete: посилання не переносяться, на боці джерела нічого не чіпається."""
+    args = ["rsync", "--recursive", "--times", f"--compare-dest={held.resolve()}", f"--max-size={max_size}", "--timeout=300",
+            "--include=dronewatch-*.dump.age", "--include=dronewatch-*.dump.age.json", "--exclude=*"]
+    if ssh_key is not None:
+        args += ["-e", shlex.join(["ssh", "-p", str(ssh_port), "-i", str(ssh_key), "-o", f"UserKnownHostsFile={known_hosts}",
+                                   "-o", "StrictHostKeyChecking=yes", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes"])]
+    return [*args, source + "./" if source.endswith(":") else source.rstrip("/") + "/", f"{staging}/"]
+
+
+def rsync_fetch(source: str, held: Path, *, ssh_key: Path | None, known_hosts: Path | None, ssh_port: int,
+                max_size: int) -> Callable[[Path], None]:
+    def fetch(staging: Path) -> None:
+        args = rsync_args(source, staging, held, ssh_key=ssh_key, known_hosts=known_hosts, ssh_port=ssh_port, max_size=max_size)
+        try:
+            done = subprocess.run(args, capture_output=True, text=True, errors="replace")
+        except OSError as e:
+            raise BackupError(f"не вдалося запустити rsync: {e.strerror}") from e
+        if done.returncode != 0:
+            raise BackupError(f"rsync завершився з кодом {done.returncode}: {done.stderr.strip()[-500:]}")
+
+    return fetch
 
 
 def _regular(path: Path) -> bool:
