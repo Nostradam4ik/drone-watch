@@ -1,6 +1,7 @@
 """Друга копія на іншій машині: джерело вважається зламаним. Передачу тут замінює копіювання з каталогу, правила справжні."""
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -212,13 +213,13 @@ def test_a_crash_in_the_middle_of_a_pull_after_a_gap_still_holds_pruning(dirs, m
     put(source, 4)
     real = offsite._accept
 
-    def dies_on_the_last(staging, out, name, max_size, now):
+    def dies_on_the_last(staging, out, name, *rest):
         if name == name_of(4):
-            raise OSError("диск скінчився")
-        return real(staging, out, name, max_size, now)
+            raise RuntimeError("процес упав")
+        return real(staging, out, name, *rest)
 
     monkeypatch.setattr(offsite, "_accept", dies_on_the_last)
-    with pytest.raises(OSError, match="диск"):
+    with pytest.raises(RuntimeError, match="упав"):
         pull(dirs, now=NOW + 365 * DAY)
     assert name_of(3) in held(out) and (out / "clock-hold").exists()
 
@@ -407,3 +408,90 @@ def test_pull_between_two_local_directories(dirs):
     fetch = offsite.rsync_fetch(str(source), out, ssh_key=None, known_hosts=None, ssh_port=22, max_size=1000)
     assert offsite.pull(fetch, out, now=NOW) == [name]
     assert offsite.pull(fetch, out, now=NOW) == []
+
+
+# ---------- дрібниці з фінальної перевірки ----------
+def test_one_unreadable_file_does_not_stop_the_others(dirs, monkeypatch):
+    source, out = dirs
+    bad, good = put(source, 1), put(source, 2)
+    real = offsite.sha256_of
+
+    def unreadable(path):
+        if path.name == bad:
+            raise PermissionError(13, "Permission denied")
+        return real(path)
+
+    monkeypatch.setattr(offsite, "sha256_of", unreadable)
+    with pytest.raises(backup.BackupError, match=bad):
+        pull(dirs)
+    assert held(out) == [good]
+
+
+def test_a_partial_transfer_keeps_what_arrived_and_prunes_nothing(dirs):
+    source, out = dirs
+    for i in range(4):
+        put(source, i)
+    pull(dirs)
+    new = put(source, 9)
+
+    def partial(staging: Path) -> None:
+        fetch_from(source)(staging)
+        raise offsite.PartialFetch("rsync: один файл не віддано")
+
+    with pytest.raises(backup.BackupError, match="не віддано"):
+        offsite.pull(partial, out, now=NOW + 3600, keep_days=0.001)
+    assert new in held(out) and len(held(out)) == 5
+
+
+@pytest.mark.parametrize(("code", "partial"), [(23, True), (24, True), (255, False), (12, False)])
+def test_only_a_partial_rsync_exit_lets_the_pull_continue(tmp_path, monkeypatch, code, partial):
+    monkeypatch.setattr("subprocess.run", lambda a, **k: subprocess.CompletedProcess(a, code, "", "x"))
+    with pytest.raises(backup.BackupError) as e:
+        offsite.rsync_fetch("h:", tmp_path, ssh_key=None, known_hosts=None, ssh_port=22, max_size=1)(tmp_path)
+    assert isinstance(e.value, offsite.PartialFetch) is partial
+
+
+def test_received_files_are_readable_whatever_mode_the_source_claims():
+    assert "--chmod=F600" in args()
+
+
+def test_text_from_the_source_cannot_forge_log_lines(tmp_path, monkeypatch):
+    nasty = "boom\nOK: нових копій 1\r\x1b[2Jкінець"
+    monkeypatch.setattr("subprocess.run", lambda a, **k: subprocess.CompletedProcess(a, 255, "", nasty))
+    with pytest.raises(backup.BackupError) as e:
+        offsite.rsync_fetch("h:", tmp_path, ssh_key=None, known_hosts=None, ssh_port=22, max_size=1)(tmp_path)
+    assert str(e.value).isprintable() and "boom" in str(e.value) and "кінець" in str(e.value)
+
+
+def test_manifests_are_not_reread_for_every_copy(dirs, monkeypatch):
+    source = dirs[0]
+    for i in range(30):
+        put(source, i)
+    pull(dirs)
+    reads = []
+    real = offsite.read_manifests
+    monkeypatch.setattr(offsite, "read_manifests", lambda d: reads.append(1) or real(d))
+    pull(dirs, now=NOW + 3600)
+    assert len(reads) <= 6
+
+
+def test_a_copy_is_flushed_to_disk_before_it_counts(dirs, monkeypatch):
+    source, _ = dirs
+    put(source, 1)
+    flushed = []
+    real = os.fsync
+    monkeypatch.setattr(os, "fsync", lambda fd: flushed.append(1) or real(fd))
+    pull(dirs)
+    assert len(flushed) >= 2   # дані й опис
+
+
+@pytest.mark.parametrize("damage", ["", "\x00" * 40, "{}"])
+def test_a_manifest_damaged_here_does_not_block_pulls_forever(dirs, damage):
+    source, out = dirs
+    name = put(source, 1)
+    pull(dirs)
+    (out / (name + ".json")).write_text(damage, encoding="utf-8")
+    with pytest.raises(backup.BackupError, match="пошкоджен"):
+        pull(dirs, now=NOW + 3600)
+    assert offsite.check_pulled(out, 26, now=NOW + 3600)["file"] == name and (out / name).read_bytes() == b"data"
+    assert pull(dirs, now=NOW + 7200) == []

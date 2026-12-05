@@ -1,6 +1,8 @@
 """Повідомлення про копії: збій шле POST, успіх запитує «пульс»; жодна біда з ними не міняє результат і не друкує адресу."""
 import json
+import socket
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -107,3 +109,30 @@ def test_main_reports_the_result_and_keeps_the_exit_code(tmp_path, monkeypatch, 
 def test_check_sends_nothing(tmp_path, calls):
     assert backup.main(["check", "--out", str(tmp_path)]) == 1
     assert calls == []
+
+
+def test_a_trickling_webhook_cannot_hold_the_loop(monkeypatch, capsys):
+    """Тайм-аут сокета діє на кожне читання: байт раз на пів секунди тримав би запит без кінця."""
+    listener = socket.create_server(("127.0.0.1", 0))
+    stop = threading.Event()
+
+    def trickle():
+        connection, _ = listener.accept()
+        with connection:
+            for byte in b"HTTP/1.1 200 OK\r\n" * 20:
+                if stop.wait(0.3):
+                    return
+                connection.send(bytes([byte]))
+
+    threading.Thread(target=trickle, daemon=True).start()
+    monkeypatch.setattr(notify, "TIMEOUT_S", 1)
+    monkeypatch.setenv("DRONEWATCH_NOTIFY_URL", f"http://127.0.0.1:{listener.getsockname()[1]}/SECRETTOKEN")
+    started = time.monotonic()
+    try:
+        notify.failed("run", 1)
+        assert time.monotonic() - started < 4
+        err = capsys.readouterr().err
+        assert err and "SECRETTOKEN" not in err
+    finally:
+        stop.set()
+        listener.close()
