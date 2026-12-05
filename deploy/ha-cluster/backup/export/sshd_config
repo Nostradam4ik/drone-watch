@@ -1,0 +1,22 @@
+# Лише вхід за ключем і лише примусова команда з authorized_keys. Без паролів, PTY, переадресацій і sftp.
+Port 2222
+HostKey /hostkeys/ssh_host_ed25519_key
+AuthorizedKeysFile /tmp/authorized_keys
+PidFile none
+UsePAM no
+AllowUsers dwexport
+PermitRootLogin no
+PubkeyAuthentication yes
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+AuthenticationMethods publickey
+StrictModes no
+AllowTcpForwarding no
+AllowAgentForwarding no
+AllowStreamLocalForwarding no
+X11Forwarding no
+PermitTunnel no
+PermitTTY no
+PermitUserEnvironment no
+MaxAuthTries 3
+LogLevel VERBOSE

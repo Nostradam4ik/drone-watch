@@ -195,3 +195,45 @@ def test_restore_never_loads_the_dump_as_superuser():
         restores = [line for line in joined.splitlines() if re.search(r"\bpg_restore\b.*--exit-on-error", line)]
         assert restores and all("pg_restore -U postgres" not in line and "$OWNER_CONN" in line for line in restores)
         assert "user=dw_owner" in text_ and "sslmode=verify-full" in text_
+
+
+# ---------- друга копія ----------
+def one_service(name: str) -> tuple[str, dict]:
+    [(service, spec)] = load(CL / "backup" / name)["services"].items()
+    return service, spec
+
+
+@pytest.mark.parametrize("name", ["docker-compose.export.yml", "docker-compose.pull.yml"])
+def test_offsite_containers_are_hardened(name):
+    _, svc = one_service(name)
+    assert svc["read_only"] is True and svc["cap_drop"] == ["ALL"] and "no-new-privileges:true" in svc["security_opt"]
+    assert svc.get("network_mode") != "host"
+
+
+def test_export_is_read_only_and_bound_to_one_address():
+    service, svc = one_service("docker-compose.export.yml")
+    assert service == "export" and load(CL / "backup" / "docker-compose.export.yml")["name"] == load(BACKUP)["name"]
+    [port] = svc["ports"]
+    assert port.startswith("${EXPORT_BIND:?")
+    assert "dw-backups:/backups:ro" in svc["volumes"]
+    assert set(svc["environment"]) == {"PULL_PUBLIC_KEY"}
+    entry = text("backup/export/entrypoint.sh")
+    assert 'restrict,command="/usr/bin/rrsync -ro /backups"' in entry
+    sshd = text("backup/export/sshd_config")
+    for line in ("PasswordAuthentication no", "AllowTcpForwarding no", "PermitTTY no", "UsePAM no", "AuthenticationMethods publickey"):
+        assert re.search(rf"^{line}$", sshd, re.M), line
+    assert "Subsystem" not in sshd
+
+
+def test_pull_machine_publishes_nothing_and_holds_no_cluster_secrets():
+    service, svc = one_service("docker-compose.pull.yml")
+    assert service == "pull" and "ports" not in svc
+    env = set(svc["environment"])
+    assert not env & {"BACKUP_RECIPIENT", "DRONEWATCH_PG_PASSWORD", "BACKUP_DSN"}
+    assert not any("dw-backups" in str(v) for v in svc["volumes"])
+    assert "--pulled" in svc["healthcheck"]["test"]
+
+
+def test_backup_notifications_are_optional():
+    env = load(BACKUP)["services"]["backup"]["environment"]
+    assert env["DRONEWATCH_NOTIFY_URL"] == "${BACKUP_NOTIFY_URL:-}" and env["DRONEWATCH_HEARTBEAT_URL"] == "${BACKUP_HEARTBEAT_URL:-}"

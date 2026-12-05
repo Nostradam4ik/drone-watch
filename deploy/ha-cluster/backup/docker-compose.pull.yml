@@ -1,0 +1,36 @@
+# ДРУГА машина: забирає копії з машини копій і зберігає власні. Назовні не слухає нічого, паролів бази й ключа age не має.
+# Приватний ключ SSH має читатися uid 999 (chown 999 і chmod 600). Запуск з цього каталогу:
+#   docker compose -f docker-compose.pull.yml --env-file .env up -d --build
+name: dw-pull
+
+services:
+  pull:
+    build: {context: ../../.., dockerfile: deploy/ha-cluster/backup/Dockerfile}
+    image: dw-backup:16
+    entrypoint: ["/opt/dw/pull-entrypoint.sh"]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:mode=1777"]
+    environment:
+      PULL_SOURCE: ${PULL_SOURCE:?задайте PULL_SOURCE (dwexport@АДРЕСА:) у .env}
+      PULL_SSH_PORT: ${PULL_SSH_PORT:-2222}
+      PULL_INTERVAL_S: ${PULL_INTERVAL_S:-3600}
+      PULL_KEEP_DAYS: ${PULL_KEEP_DAYS:-30}
+      PULL_MAX_AGE_H: ${PULL_MAX_AGE_H:-26}
+      DRONEWATCH_NOTIFY_URL: ${PULL_NOTIFY_URL:-}
+      DRONEWATCH_HEARTBEAT_URL: ${PULL_HEARTBEAT_URL:-}
+    volumes:
+      - dw-pulled:/backups
+      - ${PULL_SSH_KEY:?задайте PULL_SSH_KEY (файл приватного ключа SSH) у .env}:/keys/id:ro
+      - ${PULL_KNOWN_HOSTS:?задайте PULL_KNOWN_HOSTS (файл known_hosts з ключем машини копій) у .env}:/keys/known_hosts:ro
+    healthcheck:
+      # Нездоровий = тут немає свіжої доброї копії.
+      test: ["CMD", "dronewatch-backup", "check", "--pulled", "--out", "/backups", "--max-age-hours", "${PULL_MAX_AGE_H:-26}"]
+      interval: 5m
+      timeout: 2m
+      start_period: 10m
+
+volumes:
+  dw-pulled:
