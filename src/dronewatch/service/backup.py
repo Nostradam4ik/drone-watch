@@ -32,6 +32,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from dronewatch.service import notify
 from dronewatch.service.audit import AuditLog
 from dronewatch.service.store import PostgresStore, StoreError, check_pg_dsn
 
@@ -232,11 +233,32 @@ def main(argv: list[str] | None = None) -> int:
     for s in (run, chk):
         s.add_argument("--out", type=Path, required=True, help="каталог копій")
     a = p.parse_args(argv)
+    if a.command == "check":   # healthcheck кожні кілька хвилин: нічого не надсилає
+        return _check(a)
     try:
-        if a.command == "check":
-            m = check_fresh(a.out, a.max_age_hours)
-            print(f"OK: {m['file']}, записів журналу дій {m.get('audit_rows')}")
-            return 0
+        code = _run(a)
+    except Exception:
+        notify.failed(a.command, 1)
+        raise
+    if code:
+        notify.failed(a.command, code)
+    else:
+        notify.succeeded()
+    return code
+
+
+def _check(a: argparse.Namespace) -> int:
+    try:
+        m = check_fresh(a.out, a.max_age_hours)
+    except BackupError as e:
+        print(f"ЗБІЙ КОПІЇ: {e}", file=sys.stderr)
+        return 1
+    print(f"OK: {m['file']}, записів журналу дій {m.get('audit_rows')}")
+    return 0
+
+
+def _run(a: argparse.Namespace) -> int:
+    try:
         try:
             check_pg_dsn(a.dsn)
             check_recipient(a.recipient)
