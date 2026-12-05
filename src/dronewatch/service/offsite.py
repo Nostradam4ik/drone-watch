@@ -1,0 +1,142 @@
+"""Друга копія на ІНШІЙ машині: вона сама забирає зашифровані копії з машини копій і вважає ту машину зламаною.
+
+Усе спершу лягає в .staging; приймається лише те, що сходиться з описом. Прийняте ніколи не перезаписується. Старе стирається за
+ВІКОМ від отримання (годинник цієї машини), а не за кількістю: інакше зламане джерело витіснило б добрі копії фальшивими. Дві
+найновіші добрі лишаються завжди, підозрілі (доказ) теж. Розшифрувати копії тут нічим."""
+import json
+import math
+import re
+import shutil
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+from dronewatch.service.backup import BackupError, Manifest, read_manifests, sha256_of
+
+NAME = re.compile(r"dronewatch-\d{8}T\d{6,12}Z(-suspect)?\.dump\.age")
+MANIFEST_LIMIT = 64 * 1024
+PRUNED = "pruned.txt"   # назви стертих за віком: те саме джерело не сміє повернути їх як нові
+DAY_S = 86400.0
+
+
+def _regular(path: Path) -> bool:
+    return path.is_file() and not path.is_symlink()
+
+
+def _source_manifest(path: Path, name: str) -> Manifest:
+    """Опис від джерела, перевірений до останнього поля, яким тут користуються."""
+    try:
+        if not _regular(path) or path.stat().st_size > MANIFEST_LIMIT:
+            raise ValueError("не файл або завеликий")
+        m = json.loads(path.read_text(encoding="utf-8"))
+        created, size = m["created"], m["size"]
+        ok = (m["file"] == name and m["suspect"] is ("-suspect" in name) and isinstance(m["sha256"], str)
+              and type(size) is int and type(created) in (int, float) and math.isfinite(created))
+        if not ok:
+            raise ValueError("поля не сходяться")
+    except (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError) as e:
+        raise BackupError(f"{name}: непридатний опис копії") from e
+    return m
+
+
+def _held(out: Path, name: str) -> Manifest | None:
+    return next((m for m in read_manifests(out) if m["file"] == name), None)
+
+
+def _accept(staging: Path, out: Path, name: str, max_size: int, now: float) -> bool:
+    """True, якщо копію прийнято вперше. BackupError: з нею щось не так."""
+    fetched, target, described = staging / name, out / name, staging / (name + ".json")
+    held = _held(out, name)
+    if held is not None:
+        changed = _regular(fetched) and sha256_of(fetched) != held["sha256"]
+        if changed or (described.exists() and _source_manifest(described, name)["sha256"] != held["sha256"]):
+            raise BackupError(f"{name}: джерело має під цією назвою інший вміст; тутешню копію не змінено")
+        return False
+    if not described.exists():
+        return False   # дані без опису: джерело ще пише
+    m = _source_manifest(described, name)
+    data = fetched if fetched.exists() or fetched.is_symlink() else target   # target без опису: збій між двома записами
+    if not _regular(data):
+        raise BackupError(f"{name}: є опис, але немає файла копії")
+    size = data.stat().st_size
+    if size != m["size"] or size > max_size or sha256_of(data) != m["sha256"]:
+        raise BackupError(f"{name}: файл не відповідає опису або більший за межу")
+    if data != target:
+        data.replace(target)
+    target.chmod(0o600)
+    meta = out / (name + ".json")
+    meta.with_suffix(".tmp").write_text(json.dumps({**m, "received": now}, indent=1), encoding="utf-8")
+    meta.with_suffix(".tmp").replace(meta)
+    return True
+
+
+def _age_order(m: Manifest) -> tuple[float, float]:
+    return float(m["received"]), m["created"]
+
+
+def _pruned(out: Path) -> set[str]:
+    path = out / PRUNED
+    return set(path.read_text(encoding="utf-8").split()) if path.exists() else set()
+
+
+def _prune(out: Path, keep_days: float, now: float) -> None:
+    good = sorted((m for m in read_manifests(out) if not m["suspect"]), key=_age_order)
+    for m in good[:-2]:
+        if float(m["received"]) >= now - keep_days * DAY_S:
+            continue
+        name = Path(m["file"]).name
+        with (out / PRUNED).open("a", encoding="utf-8") as log:   # спершу запамʼятати, тоді стирати
+            log.write(name + "\n")
+        (out / (name + ".json")).unlink(missing_ok=True)
+        (out / name).unlink(missing_ok=True)
+
+
+def check_pulled(out: Path, max_age_hours: float, now: float | None = None) -> Manifest:
+    """Для моніторингу другої машини: вік рахується від отримання, бо часу з джерела тут не довіряють."""
+    manifests = sorted(read_manifests(out), key=_age_order)
+    if not manifests:
+        raise BackupError("копій немає")
+    if manifests[-1]["suspect"]:
+        raise BackupError(f"найновіша копія підозріла: {manifests[-1]['file']}")
+    latest = manifests[-1]
+    age = ((time.time() if now is None else now) - float(latest["received"])) / 3600
+    if age > max_age_hours:
+        raise BackupError(f"найновіша копія застаріла: отримана {age:.1f} год тому, межа {max_age_hours:g}")
+    path = out / Path(latest["file"]).name
+    if not path.is_file() or sha256_of(path) != latest["sha256"]:
+        raise BackupError(f"файл копії {path.name} відсутній або пошкоджений")
+    return latest
+
+
+def pull(fetch: Callable[[Path], None], out: Path, *, keep_days: float = 30, max_age_hours: float = 26, max_size: int = 10 * 2**30,
+         now: float | None = None) -> list[str]:
+    """Один забір. fetch наповнює порожній каталог. Повертає назви прийнятих уперше; BackupError, якщо щось не так."""
+    now = time.time() if now is None else now
+    out.mkdir(parents=True, exist_ok=True)
+    staging = out / ".staging"
+    shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir()
+    accepted: list[str] = []
+    problems: list[str] = []
+    try:
+        fetch(staging)
+        pruned = _pruned(out)
+        names = sorted({p.name.removesuffix(".json") for p in staging.iterdir()})
+        for name in names:
+            if not NAME.fullmatch(name) or name in pruned:
+                continue
+            try:
+                if _accept(staging, out, name, max_size, now):
+                    accepted.append(name)
+            except BackupError as e:
+                problems.append(str(e))
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+    _prune(out, keep_days, now)
+    try:
+        check_pulled(out, max_age_hours, now)
+    except BackupError as e:
+        problems.append(str(e))
+    if problems:
+        raise BackupError("; ".join(problems))
+    return accepted
