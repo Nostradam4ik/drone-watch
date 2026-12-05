@@ -109,10 +109,8 @@ considéré comme **non fiable** : la restauration d'essai et la vérification s
 privilège, de sorte qu'un code placé dans la base par un cluster compromis n'obtient aucun droit sur la machine de sauvegarde.
 
 **Ce que cela ne fait pas.** Ce sont des instantanés planifiés, pas une archive WAL continue : après un sinistre, tout ce qui a
-été écrit depuis la dernière sauvegarde est perdu (typiquement jusqu'à une journée ; pour plus souvent : `BACKUP_INTERVAL_S`). Les
-sauvegardes résident sur cette même machine : mettez en place vous-même une seconde copie ailleurs (autre fournisseur, disque
-hors ligne), les fichiers sont déjà chiffrés. Aucune notification n'est envoyée : l'état n'est visible que dans le healthcheck et
-le journal, branchez-y donc votre propre supervision.
+été écrit depuis la dernière sauvegarde est perdu (typiquement jusqu'à une journée ; pour plus souvent : `BACKUP_INTERVAL_S`). À elles seules, les sauvegardes résident sur cette même
+machine, et un échec n'est visible que dans le healthcheck et le journal : voir « Seconde copie et notifications » ci-dessous.
 
 ### Configuration
 1. **Clé** sur une machine de confiance (PAS sur la machine de sauvegarde) : `age-keygen -o dw-backup.key`. Gardez le fichier de
@@ -151,6 +149,36 @@ disparaît donc pas d'elle-même. Seulement une fois la cause comprise et légit
 sauvegarde plus ancienne) :
 `docker compose -f docker-compose.backup.yml run --rm backup once --accept-history-change`. Une chaîne rompue n'est pas acceptée
 ainsi. Les sauvegardes suspectes ne sont pas nettoyées automatiquement : si l'alarme dure, surveillez l'espace disque.
+
+### Seconde copie et notifications
+Une seconde machine, de préférence sur un autre site, récupère les copies chiffrées. Ce contre quoi elle protège et ses
+limites : [Exploitation](../../docs/fr/operations.md#seconde-copie-sur-une-autre-machine). Testé avec
+`sh scripts/offsite_backup_drill.sh`, pas sur de vrais serveurs.
+
+1. **Sur la seconde machine**, créez une paire de clés réservée à la récupération, hors du dépôt :
+   `ssh-keygen -t ed25519 -N '' -f /etc/dronewatch/pull_key`, puis `chown 999 /etc/dronewatch/pull_key` et
+   `chmod 600 /etc/dronewatch/pull_key` (le conteneur tourne avec l'uid 999).
+2. **Sur la machine de sauvegarde**, ajoutez à `backup/.env` : `PULL_PUBLIC_KEY` (la ligne de `pull_key.pub`), `EXPORT_BIND`
+   (l'adresse que la seconde machine atteint, par exemple celle de WireGuard), au besoin `EXPORT_PORT` (2222). Démarrez avec
+   les deux fichiers, et utilisez les deux dans les commandes suivantes :
+   `docker compose -f docker-compose.backup.yml -f docker-compose.export.yml --env-file .env up -d --build`.
+   Dans le pare-feu, n'autorisez ce port que depuis la seconde machine.
+3. **Clé d'hôte.** Sur la machine de sauvegarde :
+   `docker compose -f docker-compose.backup.yml -f docker-compose.export.yml --env-file .env exec export cat /hostkeys/known_hosts.line`.
+   Reportez cette ligne dans un fichier de la seconde machine et remplacez `[АДРЕСА]:ПОРТ` (« adresse:port ») par
+   `[10.10.0.4]:2222` (vos valeurs ; pour le port 22, l'adresse seule). Ne récupérez pas la clé avec un `ssh-keyscan` non vérifié.
+4. **Sur la seconde machine**, dans `deploy/ha-cluster/backup/.env` : `PULL_SOURCE` (`dwexport@10.10.0.4:`), `PULL_SSH_KEY`,
+   `PULL_KNOWN_HOSTS` (les chemins des deux fichiers) ; au besoin `PULL_SSH_PORT` (2222, comme `EXPORT_PORT`),
+   `PULL_INTERVAL_S` (3600), `PULL_KEEP_DAYS` (30), `PULL_MAX_AGE_H` (26). Puis :
+   `docker compose -f docker-compose.pull.yml --env-file .env up -d --build`. Le journal montre une ligne `OK:`.
+
+**Notifications**, toutes facultatives, URL `http(s)` dans `.env` : sur la machine de sauvegarde `BACKUP_NOTIFY_URL` et
+`BACKUP_HEARTBEAT_URL`, sur la seconde `PULL_NOTIFY_URL` et `PULL_HEARTBEAT_URL`. La première de chaque paire reçoit un POST
+avec `{"text": "..."}` à chaque tentative échouée, la seconde un GET après chaque succès. Traitez-les comme des secrets.
+
+**Restaurer depuis la seconde copie :** `docker compose -f docker-compose.pull.yml --env-file .env cp pull:/backups/NOM .`,
+puis suivez l'étape 1 ci-dessous. Une copie supprimée là-bas pour son âge est notée dans `/backups/pruned.txt` et n'est pas
+récupérée de nouveau.
 
 ### Restauration
 Vérifiée par une répétition sur `sim` (`sh scripts/ha_backup_drill.sh`), pas sur de vrais serveurs.

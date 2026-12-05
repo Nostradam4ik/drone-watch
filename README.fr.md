@@ -33,7 +33,8 @@ et déclenche des alertes que l'opérateur confirme ou rejette.
   utilisée d'abord, un sélecteur figure dans l'en-tête, et l'assistant répond dans la même langue.
 - Décision de l'opérateur sur chaque alerte, rejeu des incidents (une minute avant et après), état des capteurs.
 - [Sauvegardes PostgreSQL](docs/fr/operations.md#sauvegardes-postgresql) chiffrées : chacune est restaurée à l'essai et
-  comparée au journal d'audit précédent.
+  comparée au journal d'audit précédent. Une seconde machine peut en récupérer sa propre copie,
+  et les échecs peuvent envoyer un message.
 - Secours à chaud sur un nœud, ou deux nœuds de données plus un témoin avec PostgreSQL (Patroni) et Redis Sentinel.
 - Un assistant optionnel qui répond aux questions sur les données en direct et les incidents passés (RAG sur Qdrant, appels
   d'outils sur Mistral).

@@ -170,7 +170,8 @@ cause est connue et légitime (par exemple, la base a été restaurée depuis un
 - La machine de sauvegarde ne détient que la clé **publique** : elle ne peut pas lire ses propres copies. Gardez la clé privée
   hors ligne, à deux endroits : **sans elle, les copies sont impossibles à restaurer.**
 - Le dump en clair et les données restaurées ne vivent qu'en mémoire (tmpfs). Le conteneur est en lecture seule, abandonne
-  toutes ses capacités et n'ouvre aucun port.
+  toutes ses capacités et n'ouvre aucun port. (L'export facultatif pour une seconde copie, ci-dessous, est un conteneur
+  distinct qui en ouvre un.)
 - Le rôle `dw_backup` n'a qu'un accès en lecture.
 - Un dump est considéré comme **non fiable** : après une intrusion, il peut contenir du code étranger. La restauration d'essai et
   ses contrôles se connectent avec un rôle jetable sans aucun privilège. Pour la même raison, une vraie restauration charge le
@@ -188,8 +189,7 @@ cause est connue et légitime (par exemple, la base a été restaurée depuis un
 4. Depuis `deploy/ha-cluster/backup` : `docker compose -f docker-compose.backup.yml --env-file .env up -d --build`.
 
 **Supervision.** Le conteneur passe à l'état **unhealthy** quand il n'y a pas de copie valide récente (périmée, suspecte ou endommagée).
-Le même contrôle à la main : `dronewatch-backup check --out /backups`. Aucune notification n'est envoyée : branchez votre propre
-supervision sur l'état du conteneur.
+Le même contrôle à la main : `dronewatch-backup check --out /backups`. Un échec peut aussi envoyer un message (ci-dessous).
 
 **Restauration.** Suivez la procédure pas à pas du [guide du cluster HA](../../deploy/ha-cluster/README.fr.md). L'ancienne base est renommée, pas supprimée. Après une intrusion, utilisez une copie
 faite **avant** celle-ci. Tous les quelques mois, restaurez une copie récente sur un système de test avec votre clé hors ligne :
@@ -202,12 +202,41 @@ de tout cela n'a été essayé sur de vrais serveurs.**
 **Limites**
 - Ce sont des instantanés planifiés, sans archivage continu des WAL : après une panne, tout ce qui a été écrit depuis la dernière
   copie est perdu (jusqu'à un jour par défaut ; `BACKUP_INTERVAL_S` réduit ce délai).
-- Les copies restent sur la machine de sauvegarde. Organisez vous-même une seconde copie ailleurs ; les fichiers sont déjà
-  chiffrés.
+- Sans la seconde copie (ci-dessous), les copies n'existent que sur la machine de sauvegarde.
 - Une modification du contenu des lignes d'incidents qui ne change pas leur nombre n'est pas détectée par la comparaison des
   copies.
 - Les copies suspectes ne sont pas supprimées automatiquement : surveillez l'espace disque si une alarme dure.
 - Le contenu d'un dump n'est pas filtré par une liste d'autorisation.
+
+### Seconde copie sur une autre machine
+
+Facultatif. Une seconde machine **récupère** les copies chiffrées par SSH et conserve les siennes. La machine de sauvegarde ne
+peut rien y écrire : s'y introduire ne permet donc ni d'effacer ni de modifier ce que la seconde détient déjà.
+
+- La machine de sauvegarde exécute un conteneur d'export en plus : `rrsync` en lecture seule, une seule clé autorisée, pas de
+  shell, pas de redirection de port. C'est l'unique port que cette machine ouvre alors ; ne l'autorisez que depuis la seconde.
+- La seconde machine considère la source comme hostile : une copie n'est acceptée que si elle correspond à son manifeste
+  (taille et SHA-256), une copie acceptée n'est jamais écrasée, et un fichier différent sous un nom connu est un échec.
+- La conservation se fait selon l'âge depuis la réception (30 jours par défaut) et non selon le nombre : une source ne peut
+  pas évincer les bonnes copies avec de nouvelles fausses. Les deux copies valides les plus récentes et toutes les copies
+  suspectes sont gardées.
+- `dronewatch-backup check --pulled --out /backups` échoue si rien de nouveau n'est arrivé depuis 26 heures.
+
+**Notifications.** Sur chacune des deux machines, un webhook facultatif reçoit `{"text": "..."}` quand une sauvegarde ou une
+récupération échoue, et une URL de signal de vie facultative est appelée après chaque succès. Faites pointer ce signal vers un
+service qui s'alarme quand il cesse, pour repérer une machine devenue muette. Les messages ne contiennent aucun détail : lisez
+le journal.
+
+Mise en place et variables : [guide du cluster HA](../../deploy/ha-cluster/README.fr.md#seconde-copie-et-notifications).
+
+**Limites de la seconde copie**
+- Elle ne peut pas savoir si une copie est réellement restaurable : seul le détenteur de la clé privée le peut.
+- Une source compromise peut envoyer n'importe quoi comme nouvelles copies et remplir le disque. Si elle continue plus
+  longtemps que la durée de conservation et que les alarmes sont ignorées, les vraies copies expirent.
+- Repérer le silence demande un service extérieur ; le projet n'en fournit pas.
+- Jamais essayé sur de vrais serveurs ni sur un vrai second site.
+
+**Exercice de la seconde copie :** `sh scripts/offsite_backup_drill.sh` (seul Docker est nécessaire, tourne en CI).
 
 ## Évaluer la qualité du pistage
 

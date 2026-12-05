@@ -162,7 +162,7 @@ accept it once with `--accept-history-change`. A broken hash chain cannot be acc
 - The backup machine holds only the **public** key, so it cannot read its own copies. Keep the private key offline, in two
   places: **without it the copies cannot be restored.**
 - The plain dump and the restored data live in memory only (tmpfs). The container is read-only, drops all capabilities and
-  opens no ports.
+  opens no ports. (The optional export for a second copy, below, is a separate container that does open one.)
 - The role `dw_backup` has read access only.
 - A dump is treated as **untrusted**: after a break-in it may contain someone else's code. The trial restore and its checks log
   in as a throwaway role with no privileges. For the same reason, a real restore loads the dump while logged in as the schema
@@ -179,7 +179,7 @@ accept it once with `--accept-history-change`. A broken hash chain cannot be acc
 4. From `deploy/ha-cluster/backup`: `docker compose -f docker-compose.backup.yml --env-file .env up -d --build`.
 
 **Monitoring.** The container becomes **unhealthy** when there is no fresh good copy (stale, suspect or damaged). The same check by
-hand: `dronewatch-backup check --out /backups`. No notifications are sent: connect your own monitoring to the container health.
+hand: `dronewatch-backup check --out /backups`. A failure can also send a message (below).
 
 **Restoring.** Follow the step-by-step procedure in the [HA cluster guide](../../deploy/ha-cluster/README.md). The old database is renamed, not deleted. After a break-in, use a copy made **before** it.
 Every few months, restore a recent copy on a test system with your offline key: the daily trial restore proves the dump is sound,
@@ -192,10 +192,38 @@ servers.**
 **Limits**
 - These are scheduled snapshots, with no continuous WAL archive: after a failure, everything written since the last copy is lost
   (up to a day by default; `BACKUP_INTERVAL_S` shortens it).
-- Copies stay on the backup machine. Arrange a second, off-site copy yourself; the files are already encrypted.
+- Without the second copy (below), the copies exist only on the backup machine.
 - A change to the contents of incident rows that leaves their number unchanged is not detected by comparing copies.
 - Suspect copies are not removed automatically: watch the disk space if an alarm lasts.
 - The contents of a dump are not filtered against an allow list.
+
+### Second copy on another machine
+
+Optional. A second machine **pulls** the encrypted copies over SSH and keeps its own. The backup machine cannot write to it,
+so breaking into the backup machine does not let anyone delete or change what the second one already holds.
+
+- The backup machine runs an extra export container: `rrsync` read-only, one allowed key, no shell, no port forwarding. This
+  is the one port that machine then opens; allow it only from the second machine.
+- The second machine treats the source as hostile: a copy is accepted only if it matches its manifest (size and SHA-256), an
+  accepted copy is never overwritten, and a different file under a known name is a failure.
+- Retention is by age since received (30 days by default), not by count, so a source cannot push good copies out with new
+  fake ones. The two newest good copies and all suspect ones are kept.
+- `dronewatch-backup check --pulled --out /backups` fails when nothing new has arrived for 26 hours.
+
+**Notifications.** On either machine, an optional webhook receives `{"text": "..."}` when a backup or pull fails, and an
+optional heartbeat URL is requested after each success. Point the heartbeat at a service that complains when it stops, to
+notice a machine that has gone silent. Messages carry no details: read the log.
+
+Setup and variables: [HA cluster guide](../../deploy/ha-cluster/README.md#second-copy-and-notifications).
+
+**Limits of the second copy**
+- It cannot tell whether a copy can really be restored: only the holder of the private key can.
+- A broken-into source can send rubbish as new copies and fill the disk. If it keeps doing so for longer than the retention
+  and the alarms are ignored, the real copies expire.
+- Noticing silence needs an outside service; the project does not provide one.
+- Not tried on real servers or a real second site.
+
+**Rehearsal of the second copy:** `sh scripts/offsite_backup_drill.sh` (needs only Docker, runs in CI).
 
 ## Evaluating tracking quality
 
