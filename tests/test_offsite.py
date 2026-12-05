@@ -495,3 +495,19 @@ def test_a_manifest_damaged_here_does_not_block_pulls_forever(dirs, damage):
         pull(dirs, now=NOW + 3600)
     assert offsite.check_pulled(out, 26, now=NOW + 3600)["file"] == name and (out / name).read_bytes() == b"data"
     assert pull(dirs, now=NOW + 7200) == []
+
+
+@pytest.mark.parametrize("damaged", [True, False], ids=["damaged_manifest", "no_manifest"])
+def test_a_held_data_file_is_never_replaced_even_without_a_good_manifest(dirs, damaged):
+    """Копія без придатного опису тут (пошкодження чи збій) не стає «невідомою»: джерело не сміє підсунути на її місце своє."""
+    source, out = dirs
+    name = put(source, 1)
+    pull(dirs)
+    if damaged:
+        (out / (name + ".json")).write_text("", encoding="utf-8")
+    else:
+        (out / (name + ".json")).unlink()
+    put(source, 1, content=b"ransom")
+    with pytest.raises(backup.BackupError, match=name):
+        pull(dirs, now=NOW + 3600)
+    assert (out / name).read_bytes() == b"data" and not (out / (name + ".json")).exists()

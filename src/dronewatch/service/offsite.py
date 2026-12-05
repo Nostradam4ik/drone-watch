@@ -131,16 +131,22 @@ def _accept(staging: Path, out: Path, name: str, max_size: int, now: float, know
     if not described.exists():
         return False   # дані без опису: джерело ще пише
     m = _source_manifest(described, name)
-    data = fetched if fetched.exists() or fetched.is_symlink() else target   # target без опису: збій між двома записами
+    # файл, що вже лежить тут, НІКОЛИ не замінюється, навіть без придатного опису (збій між записами, пошкодження): тоді перевіряється
+    # саме він, і опис джерела приймається лише якщо сходиться з ним
+    data = target if target.exists() or target.is_symlink() else fetched
+    if data == target and _regular(fetched) and sha256_of(fetched) != m["sha256"]:
+        raise BackupError(f"{name}: джерело має під цією назвою інший вміст; тутешній файл не змінено")
+    if data == target and _regular(target) and sha256_of(target) != m["sha256"]:
+        raise BackupError(f"{name}: тутешній файл без опису не збігається з тим, що каже джерело; його не змінено")
     if not _regular(data):
         raise BackupError(f"{name}: є опис, але немає файла копії")
     size = data.stat().st_size
     if size != m["size"] or size > max_size or sha256_of(data) != m["sha256"]:
         raise BackupError(f"{name}: файл не відповідає опису або більший за межу")
+    data.chmod(0o600)
+    _flush(data)
     if data != target:
         data.replace(target)
-    target.chmod(0o600)
-    _flush(target)
     meta = out / (name + ".json")
     local = {**m, "received": now}
     meta.with_suffix(".tmp").write_text(json.dumps(local, indent=1), encoding="utf-8")
