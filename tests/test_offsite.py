@@ -261,6 +261,17 @@ def test_rsync_never_deletes_follows_links_or_trusts_unknown_hosts():
         assert part in ssh
     assert a[-2:] == ["dwexport@10.10.0.4:./", f"{Path('/out/.staging')}/"]
     assert "-e" not in args(ssh_key=None, known_hosts=None)
+    assert a.index("--exclude=*/") < a.index("--include=dronewatch-*.dump.age")   # жодних тек, навіть із «правильною» назвою
+
+
+def test_a_transfer_that_never_ends_is_cut_off(tmp_path, monkeypatch):
+    def run(a, **kw):
+        assert kw["timeout"] == offsite.FETCH_TIMEOUT_S
+        raise subprocess.TimeoutExpired(a, kw["timeout"])
+
+    monkeypatch.setattr("subprocess.run", run)
+    with pytest.raises(backup.BackupError, match="тривала"):
+        offsite.rsync_fetch("h:", tmp_path, ssh_key=None, known_hosts=None, ssh_port=22, max_size=1)(tmp_path)
 
 
 @pytest.fixture
