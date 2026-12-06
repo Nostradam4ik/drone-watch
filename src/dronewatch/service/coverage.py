@@ -5,6 +5,7 @@ from typing import Any
 import numpy as np
 
 from dronewatch.fusion.models import Sensor
+from dronewatch.service import accuracy as acc
 from dronewatch.service.engine import Zone
 from dronewatch.service.layout import derive_zones
 from dronewatch.service.occlusion import LineOfSight
@@ -47,8 +48,18 @@ def _floor_info(lowest: Any) -> dict[str, Any]:
     return {"floor": meters, "floor_stats": share}
 
 
+def _accuracy_info(h: Any, v: Any) -> dict[str, Any]:
+    """Похибки по клітинках (None: не бачить жоден), частки груп (BINS_M і «100 м і більше»; останнє «немає позиції») і медіана."""
+    fin = np.isfinite(h)
+    groups = [len(acc.BINS_M) + 1 if not f else int(sum(x > e for e in acc.BINS_M)) for x, f in zip(h, fin, strict=True)]
+    share = [round(groups.count(k) / len(groups) * 100, 1) if groups else 0.0 for k in range(len(acc.BINS_M) + 2)]
+    rnd = lambda arr: [round(float(x), 1) if np.isfinite(x) else None for x in arr]   # noqa: E731
+    return {"h": rnd(h), "v": rnd(v), "bins_m": list(acc.BINS_M), "stats": share,
+            "median_h_m": round(float(np.median(h[fin])), 1) if fin.any() else None}
+
+
 def coverage(sensors: list[Sensor], zones: list[Zone] | None = None, los: LineOfSight | None = None,
-             target_alt: float = TARGET_ALT_M, floor: bool = False) -> dict[str, Any]:
+             target_alt: float = TARGET_ALT_M, floor: bool = False, accuracy: bool = False) -> dict[str, Any]:
     """Клас кожної клітинки буферних зон (зони виводяться з радарів, див. layout.derive_zones):
     strong: радар І (тріангуляція пеленгами або другий радар) І RF, тобто позиція з висотою, запасний канал і ідентифікація;
     good: є радар (позиція й висота); weak: покриває лише пеленговий датчик чи пара без надійного перетину (грубо, без висоти);
@@ -59,11 +70,15 @@ def coverage(sensors: list[Sensor], zones: list[Zone] | None = None, los: LineOf
     каже про це: los false, а buildings/terrain показують, що саме враховано.
     floor: ще й для кожної клітинки найменша висота цілі над землею (м, вгору до цілого), з якої її бачить хоч один радар чи RF
     (None: ні з якої до FLOOR_CEIL_M). Акустика не рахується: вона не затуляється й сховала б усі дірки. Вертикальний сектор
-    радара не моделюється."""
+    радара не моделюється.
+    accuracy: ще й теоретична похибка позиції цілі на висоті target_alt у кожній клітинці (accuracy.position_sigma): h, v в метрах
+    (None: не бачить жоден), частки груп за BINS_M і медіана. Це межа для одного скану без систематичних похибок."""
     zones = [z for z in (derive_zones(sensors) if zones is None else zones) if z.level == "WARNING"]
     if not zones:
         empty = dict.fromkeys(CLASS_NAMES, 0.0) | {"total": 0, "ident": 0.0}
-        none = {"floor": [], "floor_stats": [0.0] * (len(FLOOR_BINS_M) + 2)} if floor else {}
+        none: dict[str, Any] = {"floor": [], "floor_stats": [0.0] * (len(FLOOR_BINS_M) + 2)} if floor else {}
+        if accuracy:
+            none["accuracy"] = _accuracy_info(np.array([]), np.array([]))
         return {"cell": 0.0, "cells": [], **_los_info(los), "target_alt_m": target_alt, "stats": empty, **none}
     size = _grid_size(zones)
     x0 = math.floor(min(z.center[0] - z.radius for z in zones) / size)
@@ -81,6 +96,7 @@ def coverage(sensors: list[Sensor], zones: list[Zone] | None = None, los: LineOf
     radars = np.zeros(n, int)
     rf = np.zeros(n, bool)
     lowest = np.full(n, np.inf)
+    seen_by: list[Any] = []   # що бачить кожен датчик (для карти точності)
     bearings: list[tuple[Any, Any]] = []   # (покриває?, напрямок на датчик) для кожного пеленгового датчика
     for s in sensors:
         dx, dy = s.pos[0] - cx, s.pos[1] - cy
@@ -97,6 +113,7 @@ def coverage(sensors: list[Sensor], zones: list[Zone] | None = None, los: LineOf
         if los is not None and s.label in ("radar", "rf") and seen.any():
             idx = np.flatnonzero(seen)
             seen[idx] = los.visible(s.pos, cx[idx], cy[idx], target_alt)
+        seen_by.append(seen.copy())
         if s.kind == "radar":
             radars += seen
         else:
@@ -119,4 +136,5 @@ def coverage(sensors: list[Sensor], zones: list[Zone] | None = None, los: LineOf
     stats["total"] = n
     stats["ident"] = round(float(np.mean(rf)) * 100, 1) if n else 0.0   # частка зони, де RF може визначити модель дрона
     return {"cell": size, "cells": [[int(a), int(b), int(c)] for a, b, c in zip(ix, iy, cls, strict=True)],
-            **_los_info(los), "target_alt_m": target_alt, "stats": stats, **(_floor_info(lowest) if floor else {})}
+            **_los_info(los), "target_alt_m": target_alt, "stats": stats, **(_floor_info(lowest) if floor else {}),
+            **({"accuracy": _accuracy_info(*acc.position_sigma(sensors, seen_by, cx, cy, target_alt))} if accuracy else {})}

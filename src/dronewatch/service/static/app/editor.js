@@ -50,13 +50,25 @@ const FLOOR = [
 ];
 const floorColor = m => (m === null ? FLOOR[FLOOR.length - 1] : FLOOR.find(f => m <= f.max)).color;
 const floorOn = () => document.getElementById("cov-floor").checked;
+// Карта точності: похибка позиції (1σ, м) за межами BINS_M на сервері (accuracy.py); перед останньою групою «немає позиції»
+const ACC = [
+  { max: 5,        color: "#33e6c2", label: t("acc.5") },
+  { max: 10,       color: "#9be564", label: t("acc.10") },
+  { max: 25,       color: "#ffd84d", label: t("acc.25") },
+  { max: 50,       color: "#ff9330", label: t("acc.50") },
+  { max: 100,      color: "#d9542b", label: t("acc.100") },
+  { max: Infinity, color: "#8a1f3d", label: t("acc.high") },
+  { max: null,     color: "#ff3b63", label: t("acc.none") },
+];
+const accColor = m => (m === null ? ACC[ACC.length - 1] : ACC.find(f => m <= f.max)).color;
+const accOn = () => document.getElementById("cov-acc").checked;
 const treesOn = () => document.getElementById("cov-trees").checked;
 const coverageUrl = () => {
-  const q = [floorOn() && "floor=true", treesOn() && "trees=true"].filter(Boolean).join("&");
+  const q = [floorOn() && "floor=true", accOn() && "accuracy=true", treesOn() && "trees=true"].filter(Boolean).join("&");
   return "/api/coverage" + (q ? "?" + q : "");
 };
 let covSig = "", covPending = "", covTimer = null, covSeq = 0;   // covSig: намальоване, covPending: те, що зараз летить
-const covSignature = () => JSON.stringify([floorOn(), treesOn(), S.cfg.sensors.map(s => [s.id, s.type, s.pos, s.heading_deg, s.height])]);
+const covSignature = () => JSON.stringify([floorOn(), accOn(), treesOn(), S.cfg.sensors.map(s => [s.id, s.type, s.pos, s.heading_deg, s.height])]);
 
 function clearCoverage() {
   if (S.map && S.map.getSource("coverage")) S.map.getSource("coverage").setData(fc([]));
@@ -95,12 +107,20 @@ function drawCoverage(c, askedTrees) {
   const s = c.cell;
   S.map.getSource("coverage").setData(fc(c.cells.map(([ix, iy, k], i) => feat({ type: "Polygon", coordinates: [[
     toLL(ix * s, iy * s), toLL((ix + 1) * s, iy * s), toLL((ix + 1) * s, (iy + 1) * s), toLL(ix * s, (iy + 1) * s), toLL(ix * s, iy * s)]] },
-    { color: c.floor ? floorColor(c.floor[i]) : COVERAGE[k].color }))));
+    { color: c.accuracy ? accColor(c.accuracy.h[i]) : c.floor ? floorColor(c.floor[i]) : COVERAGE[k].color }))));
   const counted = [c.terrain && t("cov.terrain_word"), c.buildings && t("cov.buildings_word")].filter(Boolean).join(t("cov.and"));
   const grounded = c.terrain || c.buildings;   // справжні дані; самі лише дерева їх не замінюють
   // Дерева: або чесно «гірший випадок з припущеною висотою», або чесно «не враховано», хоч галочка стоїть
   const treeNote = !askedTrees ? "" : `<div class="sub" style="color:var(--warn)">${esc(c.trees ? t("cov.trees_worst", { h: c.tree_height_m }) : t("cov.trees_missing"))}</div>`;
   const missed = c.trees ? t("cov.missed_wires") : t("cov.missed_all");
+  if (c.accuracy) {
+    const a = c.accuracy;
+    document.getElementById("cov-stats").innerHTML = ACC.map((f, i) =>
+      `<div><i style="background:${f.color}"></i>${esc(f.label)}<b>${a.stats[i]} %</b></div>`).join("") +
+      `<div class="sub">${esc(t("cov.acc_median", { m: a.median_h_m === null ? "-" : a.median_h_m, alt: c.target_alt_m }))}</div>` +
+      `<div class="sub">${esc(t("cov.acc_limits"))}</div>`;
+    return true;
+  }
   if (c.floor) {
     document.getElementById("cov-stats").innerHTML = FLOOR.map((f, i) =>
       `<div><i style="background:${f.color}"></i>${esc(f.label)}<b>${c.floor_stats[i]} %</b></div>`).join("") +
@@ -293,8 +313,11 @@ document.getElementById("catalog-body").addEventListener("dragstart", e => {
   });
 })();
 document.getElementById("cov-on").addEventListener("change", () => { clearCoverage(); scheduleCoverage(); });
-for (const id of ["cov-floor", "cov-trees"]) document.getElementById(id).addEventListener("change", e => {
-  if (e.target.checked) document.getElementById("cov-on").checked = true;   // обидві галочки міняють той самий шар підсвітки
+for (const id of ["cov-floor", "cov-acc", "cov-trees"]) document.getElementById(id).addEventListener("change", e => {
+  if (e.target.checked) document.getElementById("cov-on").checked = true;   // галочки міняють той самий шар підсвітки
+  // висоти й точність показують різне в тих самих клітинках: одночасно лише одне
+  if (e.target.checked && id === "cov-floor") document.getElementById("cov-acc").checked = false;
+  if (e.target.checked && id === "cov-acc") document.getElementById("cov-floor").checked = false;
   clearCoverage(); scheduleCoverage();
 });
 document.getElementById("palette").addEventListener("click", e => {

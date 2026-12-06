@@ -43,7 +43,7 @@ différentes. `POST /api/ai/ask` accepte `lang` (`en`, `fr`, `uk` ; `uk` par dé
 | GET | `/api/state` | pistes actuelles et état des capteurs |
 | GET | `/api/sensors` | santé des capteurs : `OK` / `WAITING` / `LOST` |
 | GET | `/api/config` | capteurs et zones |
-| GET | `/api/coverage` | couverture de la zone ; `?floor=true`, `?trees=true` (voir [carte et couverture](map-and-coverage.md)) |
+| GET | `/api/coverage` | couverture de la zone ; `?floor=true`, `?accuracy=true`, `?trees=true` (voir [carte et couverture](map-and-coverage.md)) |
 | GET | `/api/incidents` | journal des alertes (SQLite ; `DB_PATH`, par défaut `./data/incidents.db`) ; `?status=new\|confirmed\|dismissed` |
 | POST | `/api/incidents/{id}/review` | décision de l'opérateur `{status, note?}` : confirmer ou rejeter (auteur tiré de la session, historique conservé). Elle ne fait qu'étiqueter l'alerte : elle ne supprime aucune alerte future et ne modifie ni le pisteur ni les zones |
 | GET | `/api/incidents/{id}/replay` | enregistrement de rejeu (images des cibles avant et après l'alerte, disposition des capteurs et zones à ce moment) ; 404 s'il n'y en a pas |
