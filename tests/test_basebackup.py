@@ -270,3 +270,17 @@ def test_tablespace_map_in_the_base_copy_is_refused(archive):
     with pytest.raises(BackupError, match="табличні простори"):
         basebackup.pitr_restore(archive.out, at(archive.now - 60), archive.key, archive.tmp / "restored")
     assert not (archive.tmp / "restored").exists()
+
+
+def test_tablespace_map_hidden_behind_dot_segments_is_refused(archive, tmp_path):
+    import io
+    import tarfile as tf
+
+    buf = io.BytesIO()
+    with tf.open(fileobj=buf, mode="w") as t:
+        info = tf.TarInfo("./x/../tablespace_map")
+        info.size = 5
+        t.addfile(info, io.BytesIO(b"1 /a\n\n"[:5]))
+    buf.seek(0)
+    with pytest.raises(BackupError, match="табличні простори"):
+        basebackup._extract_safe(buf, tmp_path / "d")

@@ -9,6 +9,7 @@ import contextlib
 import getpass
 import json
 import os
+import posixpath
 import re
 import secrets
 import shutil
@@ -124,13 +125,19 @@ def _extract_safe(source: IO[bytes], dest: Path) -> None:
             for member in tf:
                 if not (member.isfile() or member.isdir()):
                     raise BackupError(f"у базовій копії неприпустимий запис {member.name!r} (посилання чи пристрій)")
-                name = member.name.removeprefix("./").rstrip("/")
+                name = posixpath.normpath(member.name)   # так само, як це зробить розпаковка: "./a/../tablespace_map" -> "tablespace_map"
+                if name == ".." or name.startswith(("/", "../")):
+                    raise BackupError(f"у базовій копії неприпустимий шлях {member.name!r}")
                 if name == "tablespace_map" or name.startswith("pg_tblspc/"):
                     # tablespace_map сервер при старті перетворює на символічні посилання на довільні шляхи
                     raise BackupError("у базовій копії є табличні простори (tablespace_map, pg_tblspc): не підтримується")
                 tf.extract(member, dest, filter="data")
     except (tarfile.TarError, OSError) as e:
         raise BackupError(f"розпакувати базову копію не вдалось: {e}") from e
+    # другий рубіж, незалежно від імен у архіві: ні tablespace_map, ні вмісту pg_tblspc
+    tblspc = dest / "pg_tblspc"
+    if (dest / "tablespace_map").exists() or (tblspc.exists() and (tblspc.is_symlink() or any(tblspc.iterdir()))):
+        raise BackupError("у базовій копії є табличні простори (tablespace_map, pg_tblspc): не підтримується")
 
 
 def _write_fresh(path: Path, text: str) -> None:
