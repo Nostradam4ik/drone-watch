@@ -242,6 +242,11 @@ def main(argv: list[str] | None = None) -> int:
     bb.add_argument("--keep", type=int, default=14, help="скільки добрих базових копій зберігати")
     bb.add_argument("--accept-history-change", action="store_true", help="одноразово: журнал законно не продовжує попередню копію")
     bb.add_argument("--wal-wait-s", type=float, default=90.0, help="скільки чекати, поки приймач допише сегменти копії в архів")
+    pr = sub.add_parser("pitr-restore", help="зібрати каталог даних для відновлення на задану мить (де є приватний ключ age)")
+    pr.add_argument("--target-time", required=True, help="мить ISO з поясом, напр. 2026-12-06T16:30:00Z")
+    pr.add_argument("--key-file", type=Path, required=True, help="приватний ключ age (лише на офлайн-машині)")
+    pr.add_argument("--into", type=Path, required=True, help="новий порожній каталог даних")
+    pr.add_argument("--base", default="auto", help="мітка базової копії або auto (найновіша до цієї миті)")
     ws = sub.add_parser("wal-ship", help="шифрувати закриті сегменти WAL з вхідної теки в архів (цикл, або --once)")
     ws.add_argument("--in", dest="source", type=Path, required=True, help="тека pg_receivewal (tmpfs)")
     ws.add_argument("--out", type=Path, required=True, help="архів WAL (зазвичай /backups/wal)")
@@ -256,11 +261,13 @@ def main(argv: list[str] | None = None) -> int:
     pul.add_argument("--keep-days", type=float, default=30.0, help="скільки днів від отримання зберігати добрі копії")
     pul.add_argument("--max-age-hours", type=float, default=26.0)
     pul.add_argument("--max-size-mb", type=int, default=10240, help="більший файл не приймається")
-    for s in (run, chk, pul, bb):
+    for s in (run, chk, pul, bb, pr):
         s.add_argument("--out", type=Path, required=True, help="каталог копій")
     a = p.parse_args(argv)
     if a.command == "check":   # healthcheck кожні кілька хвилин: нічого не надсилає
         return _check(a)
+    if a.command == "pitr-restore":
+        return _pitr_restore(a)
     if a.command == "wal-ship":   # довгий цикл: збій одного проходу не зупиняє його, видно в логу й у перевірці архіву
         return _wal_ship(a)
     try:
@@ -312,6 +319,26 @@ def _basebackup(a: argparse.Namespace) -> int:
         print(f"ЗБІЙ КОПІЇ: {e}", file=sys.stderr)
         return 1
     print(f"OK: {describe(m)}, пробне відновлення пройшло")
+    return 0
+
+
+def _pitr_restore(a: argparse.Namespace) -> int:
+    from datetime import datetime
+
+    from dronewatch.service.basebackup import pitr_restore
+
+    try:
+        try:
+            target = datetime.fromisoformat(a.target_time)
+        except ValueError:
+            print("Помилка налаштування: --target-time має вигляд 2026-12-06T16:30:00Z")
+            return 2
+        r = pitr_restore(a.out, target, a.key_file, a.into, base=a.base)
+    except BackupError as e:
+        print(f"ЗБІЙ ВІДНОВЛЕННЯ: {e}", file=sys.stderr)
+        return 1
+    print(f"OK: каталог даних {r['datadir']} з копії {r['base']}, відновлення до {r['target']} UTC")
+    print(f"Далі: {r['start']}  (сервер слухає лише локальний сокет; перевірте дані, зробіть pg_dump потрібного)")
     return 0
 
 

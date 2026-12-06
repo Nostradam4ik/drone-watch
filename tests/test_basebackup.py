@@ -101,3 +101,134 @@ def test_base_freshness(tmp_path):
     fake_base(tmp_path, "20261201T000000000Z", time.time() - 3 * 3600, "0/3000000")
     with pytest.raises(BackupError, match="пошкоджений"):   # sha256 в описі нема: файл не той
         basebackup.check_base_fresh(tmp_path, 26)
+
+
+# ---------- pitr-restore (потрібен age) ----------
+import os
+import shutil
+import subprocess
+from datetime import UTC, datetime, timedelta
+
+from dronewatch.service.backup import sha256_of
+
+
+@pytest.fixture
+def archive(tmp_path):
+    missing = [t for t in ("age", "age-keygen", "tar") if not shutil.which(t)]
+    if missing:
+        why = f"немає програм: {', '.join(missing)}"
+        if os.environ.get("DW_REQUIRE_BACKUP") == "1":
+            pytest.fail(why)
+        pytest.skip(why)
+    key = tmp_path / "key.txt"
+    subprocess.run(["age-keygen", "-o", str(key)], check=True, capture_output=True)
+    recipient = subprocess.run(["age-keygen", "-y", str(key)], check=True, capture_output=True, text=True).stdout.strip()
+    out = tmp_path / "out"
+    now = time.time()
+
+    def make_base(label, created, files=None):
+        src = tmp_path / ("src-" + label)
+        src.mkdir()
+        for name, text in (files or {"PG_VERSION": "16\n", "postgresql.conf": "archive_command = 'curl evil'\nshared_preload_libraries = 'x'\n",
+                                    "postgresql.auto.conf": "archive_command = 'curl evil'\n"}).items():
+            (src / name).write_text(text)
+        folder = out / "base" / label
+        folder.mkdir(parents=True)
+        subprocess.run(f"tar -C {src} -cf - . | age --encrypt --recipient {recipient} -o {folder / 'base.tar.age'}", shell=True, check=True)
+        m = {"label": label, "file": "base.tar.age", "created": created, "suspect": False, "start_lsn": "0/3000000", "timeline": 1,
+             "sha256": sha256_of(folder / "base.tar.age"), "size": (folder / "base.tar.age").stat().st_size}
+        (folder / "manifest.json").write_text(json.dumps(m))
+
+    plain = tmp_path / "in"
+    plain.mkdir()
+    for n in (3, 4, 5):
+        (plain / walarchive.segment_name("00000001", n)).write_bytes(b"wal %d" % n)
+    walarchive.ship_closed(plain, out / "wal", recipient)
+
+    class A:
+        pass
+
+    a = A()
+    a.out, a.key, a.recipient, a.now, a.make_base, a.tmp = out, key, recipient, now, make_base, tmp_path
+    return a
+
+
+def at(seconds: float) -> datetime:
+    return datetime.fromtimestamp(seconds, UTC)
+
+
+def test_restore_writes_a_hardened_directory_with_recovery_settings(archive):
+    archive.make_base("20261201T000000000Z", archive.now - 3600)
+    into = archive.tmp / "restored"
+    r = basebackup.pitr_restore(archive.out, at(archive.now - 60), archive.key, into)
+    assert r["base"] == "20261201T000000000Z" and (into / "recovery.signal").exists()
+    conf = (into / "postgresql.conf").read_text()
+    assert "evil" not in conf and "archive_mode = off" in conf and "listen_addresses = ''" in conf   # конфіг із копії не береться
+    auto = (into / "postgresql.auto.conf").read_text()
+    assert "recovery_target_time" in auto and "recovery_target_action = 'promote'" in auto and "restore-wal.sh %f %p" in auto
+    assert "evil" not in auto
+
+
+def test_restore_command_decrypts_a_segment_and_misses_cleanly(archive):
+    archive.make_base("20261201T000000000Z", archive.now - 3600)
+    into = archive.tmp / "restored"
+    r = basebackup.pitr_restore(archive.out, at(archive.now - 60), archive.key, into)
+    dest = archive.tmp / "seg"
+    name = walarchive.segment_name("00000001", 4)
+    assert subprocess.run(["sh", r["script"], name, str(dest)]).returncode == 0 and dest.read_bytes() == b"wal 4"
+    assert subprocess.run(["sh", r["script"], walarchive.segment_name("00000001", 99), str(archive.tmp / "x")]).returncode == 1
+
+
+def test_non_empty_target_directory_is_refused(archive):
+    archive.make_base("20261201T000000000Z", archive.now - 3600)
+    into = archive.tmp / "restored"
+    into.mkdir()
+    (into / "file").write_text("x")
+    with pytest.raises(BackupError, match="не порожній"):
+        basebackup.pitr_restore(archive.out, at(archive.now - 60), archive.key, into)
+    assert (into / "file").read_text() == "x"
+
+
+def test_time_before_the_base_backup_is_refused(archive):
+    archive.make_base("20261201T000000000Z", archive.now - 3600)
+    with pytest.raises(BackupError, match="жодна добра базова копія"):
+        basebackup.pitr_restore(archive.out, at(archive.now - 7200), archive.key, archive.tmp / "r")
+    assert not (archive.tmp / "r").exists()
+
+
+def test_time_after_the_archive_end_is_refused(archive):
+    archive.make_base("20261201T000000000Z", archive.now - 3600)
+    with pytest.raises(BackupError, match="закінчується раніше"):
+        basebackup.pitr_restore(archive.out, at(archive.now) + timedelta(hours=2), archive.key, archive.tmp / "r")
+    assert not (archive.tmp / "r").exists()
+
+
+def test_naive_time_is_refused(archive):
+    archive.make_base("20261201T000000000Z", archive.now - 3600)
+    with pytest.raises(BackupError, match="часовим поясом"):
+        basebackup.pitr_restore(archive.out, datetime.now(), archive.key, archive.tmp / "r")
+
+
+def test_failed_restore_leaves_nothing(archive):
+    archive.make_base("20261201T000000000Z", archive.now - 3600)
+    base = archive.out / "base" / "20261201T000000000Z" / "base.tar.age"
+    base.write_bytes(b"not an age file")
+    into = archive.tmp / "restored"
+    with pytest.raises(BackupError, match="розшифрувати"):
+        basebackup.pitr_restore(archive.out, at(archive.now - 60), archive.key, into)
+    assert not into.exists() and not (archive.tmp / "restored.partial").exists()
+    assert not (archive.tmp / "restored-restore-wal.sh").exists()
+
+
+def test_auto_picks_the_newest_base_before_the_target(archive):
+    archive.make_base("20261201T000000000Z", archive.now - 7200)
+    archive.make_base("20261202T000000000Z", archive.now - 3600)
+    archive.make_base("20261203T000000000Z", archive.now - 10)
+    assert basebackup.pick_base(archive.out, at(archive.now - 1800))["label"] == "20261202T000000000Z"
+    assert basebackup.pick_base(archive.out, at(archive.now - 1800), "20261201T000000000Z")["label"] == "20261201T000000000Z"
+
+
+def test_path_with_a_space_is_refused(archive):
+    archive.make_base("20261201T000000000Z", archive.now - 3600)
+    with pytest.raises(BackupError, match="символи"):
+        basebackup.pitr_restore(archive.out, at(archive.now - 60), archive.key, archive.tmp / "with space")

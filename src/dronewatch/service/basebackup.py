@@ -105,9 +105,9 @@ def _clean_env() -> dict[str, str]:
     return {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LANG": "C"}
 
 
-def _run(args: list[str], env: dict[str, str]) -> None:
+def _run(args: list[str], env: dict[str, str], stdin: str | None = None) -> None:
     try:
-        done = subprocess.run(args, env=env, capture_output=True, text=True, errors="replace")
+        done = subprocess.run(args, env=env, input=stdin, capture_output=True, text=True, errors="replace")
     except OSError as e:
         raise BackupError(f"не вдалося запустити {args[0]}: {e.strerror}") from e
     if done.returncode != 0:
@@ -117,8 +117,6 @@ def _run(args: list[str], env: dict[str, str]) -> None:
 @contextlib.contextmanager
 def scratch_server(datadir: Path, work: Path, database: str = "dronewatch") -> Iterator[tuple[str, str]]:
     """Запускає PostgreSQL на розпакованій копії (лише unix-сокет, конфіги наші) і дає (conninfo, пароль) ролі без привілеїв."""
-    import psycopg
-
     sock = work / "sock"
     sock.mkdir(mode=0o700)
     for stale in ("recovery.signal", "standby.signal", "recovery.conf", "postmaster.pid", "postmaster.opts"):
@@ -135,16 +133,15 @@ def scratch_server(datadir: Path, work: Path, database: str = "dronewatch") -> I
     env = _clean_env()
     password = secrets.token_hex(24)
     try:
+        # Роль і право входу створюються в однокористувацькому режимі на template0: суперкористувач НЕ підключається до баз із копії
+        # (подієві тригери, налаштування ролей і функції з копії виконувались би з його правами). Каталоги ролей спільні для всіх баз.
+        setup = "\n".join([
+            f"CREATE ROLE {VERIFY_ROLE} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD '{password}';",
+            f"GRANT pg_read_all_data TO {VERIFY_ROLE};",
+            f"ALTER ROLE {VERIFY_ROLE} SET statement_timeout = '{STATEMENT_TIMEOUT_S}s';",
+            f"GRANT CONNECT ON DATABASE {database} TO {VERIFY_ROLE};", ""])
+        _run(["postgres", "--single", "-D", str(datadir), "template0"], env, stdin=setup)
         _run(["pg_ctl", "-D", str(datadir), "-w", "-t", "300", "-l", str(log), "start"], env)
-        try:
-            with psycopg.connect(host=str(sock), user="postgres", dbname="postgres", autocommit=True) as admin:
-                admin.execute(f"CREATE ROLE {VERIFY_ROLE} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD '{password}'")
-                admin.execute(f"GRANT pg_read_all_data TO {VERIFY_ROLE}")
-                admin.execute(f"ALTER ROLE {VERIFY_ROLE} SET statement_timeout = '{STATEMENT_TIMEOUT_S}s'")
-            with psycopg.connect(host=str(sock), user="postgres", dbname=database, autocommit=True) as admin:
-                admin.execute(f"GRANT CONNECT ON DATABASE {database} TO {VERIFY_ROLE}")
-        except psycopg.Error as e:
-            raise BackupError(f"копія не відновилась у працюючу базу ({type(e).__name__})") from None
         yield f"host={sock} dbname={database} user={VERIFY_ROLE}", password
     finally:
         with contextlib.suppress(BackupError):
@@ -162,6 +159,22 @@ def _encrypt_tree(src: Path, dest: Path, recipient: str) -> None:
     tar_err = tar.stderr.read() if tar.stderr else b""
     if tar.wait() != 0 or age.returncode != 0:
         raise BackupError(f"шифрування базової копії не вдалось: {(tar_err + age_err).decode(errors='replace').strip()[-300:]}")
+
+
+def _fetch_base(dsn: str, password: str | None, work: Path) -> Path:
+    """pg_basebackup у форматі tar, а не plain: plain кладе табличні простори за їхніми абсолютними шляхами з джерела, тобто будь-де
+    на машині копій. У tar вони лежать окремими файлами <oid>.tar у нашому каталозі; такі копії не підтримуються й відхиляються."""
+    tars = work / "tar"
+    _tool(["pg_basebackup", f"--dbname={dsn}", "-D", str(tars), "-Ft", "-X", "fetch", "-c", "fast", "--no-password"], password)
+    extra = sorted(p.name for p in tars.iterdir() if p.name not in ("base.tar", "backup_manifest"))
+    if extra or not (tars / "base.tar").is_file():
+        what = ", ".join(extra) or "немає base.tar"
+        raise BackupError(f"у кластері є власні табличні простори або незвична копія ({what}): не підтримується")
+    data = work / "data"
+    data.mkdir(mode=0o700)
+    _run(["tar", "-xf", str(tars / "base.tar"), "-C", str(data), "--no-same-owner", "--no-same-permissions"], _clean_env())
+    (tars / "base.tar").unlink()   # з -X fetch WAL лежить усередині base.tar
+    return data
 
 
 def _archive_has(out: Path, names: list[str]) -> list[str]:
@@ -185,8 +198,7 @@ def run_basebackup(dsn: str, password: str | None, out: Path, recipient: str, *,
     try:
         with tempfile.TemporaryDirectory(prefix="dw-base-") as tmp:
             work = Path(tmp)
-            data = work / "data"
-            _tool(["pg_basebackup", f"--dbname={dsn}", "-D", str(data), "-Fp", "-X", "fetch", "-c", "fast", "--no-password"], password)
+            data = _fetch_base(dsn, password, work)
             start_lsn, timeline = parse_backup_label((data / "backup_label").read_text(encoding="utf-8"))
             last_wal = max((p.name for p in (data / "pg_wal").iterdir() if walarchive.SEGMENT.fullmatch(p.name)), default=None)
             if last_wal is None:
@@ -253,3 +265,100 @@ def check_base_fresh(out: Path, max_age_hours: float, now: float | None = None) 
 
 def describe(m: dict[str, Any]) -> str:
     return f"base/{m['label']} (з {m['start_lsn']}, лінія {m['timeline']}, {m['size']} байт), записів журналу дій {m['audit_rows']}"
+
+
+SAFE_PATH = re.compile(r"[A-Za-z0-9_./:\\-]+")
+RESTORE_SCRIPT = """#!/bin/sh
+# restore_command для PITR: розшифровує сегмент WAL (чи файл історії) з архіву. Використання: restore-wal.sh %f %p
+f="$1"; p="$2"; tl="$(printf '%s' "$f" | cut -c1-8)"
+src="{archive}/$tl/$f.age"
+[ -f "$src" ] || src="{archive}/$tl/$f.partial.age"   # відкритий сегмент старої часової лінії, що лишився після перемикання
+[ -f "$src" ] || exit 1
+exec age --decrypt -i "{key}" -o "$p" "$src"
+"""
+
+
+def _wal_end(out: Path) -> float:
+    ends = []
+    for meta in (out / "wal").glob("*/*.age.json"):
+        try:
+            ends.append(float(json.loads(meta.read_text(encoding="utf-8"))["created"]))
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            raise BackupError(f"пошкоджений опис файлу архіву WAL {meta.name}") from e
+    if not ends:
+        raise BackupError("архіву WAL немає")
+    return max(ends)
+
+
+def pick_base(out: Path, target: datetime, label: str = "auto") -> Manifest:
+    """Базова копія для відновлення на мить target: за міткою, або (auto) найновіша добра, зроблена до цієї миті."""
+    good = [m for m in read_base_manifests(out) if not m["suspect"]]
+    if label != "auto":
+        found = next((m for m in good if m["label"] == label), None)
+        if found is None:
+            raise BackupError(f"доброї базової копії {label} немає")
+        chosen = found
+    else:
+        earlier = [m for m in good if m["created"] <= target.timestamp()]
+        if not earlier:
+            raise BackupError("жодна добра базова копія не зроблена до цієї миті")
+        chosen = earlier[-1]
+    if target.timestamp() < chosen["created"]:
+        raise BackupError(f"мить {target.isoformat()} раніше за кінець базової копії {chosen['label']}")
+    return chosen
+
+
+def pitr_restore(out: Path, target: datetime, key_file: Path, into: Path, *, base: str = "auto") -> dict[str, Any]:
+    """Збирає каталог даних для відновлення на мить target. Нічого не запускає й не чіпає працюючий кластер.
+    Запускати там, де є приватний ключ age (офлайн-машина). Недописаний результат не лишається."""
+    if target.tzinfo is None:
+        raise BackupError("мить відновлення потрібна з часовим поясом, напр. 2026-12-06T16:30:00Z")
+    for p in (out, key_file, into):
+        if not SAFE_PATH.fullmatch(str(p.resolve())):
+            raise BackupError(f"шлях {p} має символи, яких тут не приймаємо (пробіли, лапки): оберіть простіший")
+    if into.exists() and (not into.is_dir() or any(into.iterdir())):
+        raise BackupError(f"{into} уже існує й не порожній")
+    if not key_file.is_file():
+        raise BackupError("файл приватного ключа age не знайдено")
+    chosen = pick_base(out, target, base)
+    if target.timestamp() > _wal_end(out):
+        raise BackupError(f"архів WAL закінчується раніше за {target.isoformat()}: відновити на цю мить неможливо")
+    archive = (out / "wal").resolve()
+    work = into.with_name(into.name + ".partial")
+    if work.exists():
+        raise BackupError(f"{work} лишився від попередньої спроби: приберіть його")
+    try:
+        work.mkdir(parents=True, mode=0o700)
+        tar = subprocess.Popen(["tar", "-C", str(work), "-xf", "-"], stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+        age = subprocess.Popen(["age", "--decrypt", "-i", str(key_file), str(out / "base" / chosen["label"] / chosen["file"])],
+                               stdout=tar.stdin, stderr=subprocess.PIPE)
+        assert tar.stdin is not None
+        tar.stdin.close()
+        age_err = age.communicate()[1]
+        tar_err = tar.stderr.read() if tar.stderr else b""
+        if age.returncode != 0 or tar.wait() != 0:
+            raise BackupError(f"розшифрувати базову копію не вдалось: {(age_err + tar_err).decode(errors='replace').strip()[-300:]}")
+        script = into.with_name(into.name + "-restore-wal.sh")
+        script.write_text(RESTORE_SCRIPT.format(archive=archive, key=key_file.resolve()), encoding="utf-8")
+        script.chmod(0o700)
+        for stale in ("postgresql.conf", "postgresql.auto.conf", "pg_hba.conf", "pg_ident.conf", "postmaster.pid", "standby.signal"):
+            (work / stale).unlink(missing_ok=True)
+        (work / "postgresql.conf").write_text(
+            "listen_addresses = ''\nunix_socket_directories = '/tmp'\nssl = off\narchive_mode = off\nshared_preload_libraries = ''\n"
+            "hot_standby = off\n", encoding="utf-8")
+        when = target.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S+00")
+        (work / "postgresql.auto.conf").write_text(
+            f"restore_command = '{script} %f %p'\nrecovery_target_time = '{when}'\nrecovery_target_action = 'promote'\n"
+            "recovery_target_timeline = 'latest'\n", encoding="utf-8")
+        (work / "pg_hba.conf").write_text("local all all peer\n", encoding="utf-8")
+        (work / "pg_ident.conf").write_text("", encoding="utf-8")
+        (work / "recovery.signal").write_text("", encoding="utf-8")
+        work.chmod(0o700)
+        work.rename(into)
+    except BaseException:
+        shutil.rmtree(work, ignore_errors=True)
+        if "script" in locals():
+            script.unlink(missing_ok=True)
+        raise
+    return {"base": chosen["label"], "target": when, "datadir": str(into), "script": str(script),
+            "start": f"pg_ctl -D {into} -o \"-c unix_socket_directories=/tmp\" -w start"}
