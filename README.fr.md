@@ -111,8 +111,12 @@ figurer dans `APP_FILES` (`app.py`), sinon le serveur ne le sert pas ; un test l
 
 - **Toutes les mesures proviennent d'un simulateur.** Le dépôt ne contient aucun enregistrement de capteurs réels.
   [`dronewatch-eval`](docs/fr/operations.md#évaluer-la-qualité-du-pistage) (OSPA, RMSE, pistes manquées et fausses,
-  changements d'identifiant) fait tourner le vrai moteur sur un enregistrement et est prêt pour des données réelles, mais
-  **aucune précision sur du matériel réel n'est revendiquée**.
+  changements d'identifiant, fausses alertes par heure) fait tourner le vrai moteur sur un enregistrement et est prêt pour des
+  données réelles, mais **aucune précision sur du matériel réel n'est revendiquée**.
+- **Aucune défense contre les oiseaux pour l'instant.** Le radar voit un oiseau comme un petit drone et les capteurs RF et
+  acoustiques ne l'entendent pas : en simulation, presque chaque oiseau déclenche une alerte, soit
+  [environ 400 fausses alertes par heure](docs/fr/operations.md#oiseaux-et-fausses-alertes-par-heure) pour une densité supposée de
+  60 groupes d'oiseaux par heure. Les fausses détections aléatoires seules n'en ont déclenché aucune en 3 heures simulées.
 - La visibilité liée au relief, aux bâtiments et aux arbres n'a pas été vérifiée sur un site réel. La hauteur des arbres est
   une hypothèse.
 - Cibles rapides (à réaction), en simulation seulement : une cible qui passe en ligne droite devant un radar à 450-1000 km/h
