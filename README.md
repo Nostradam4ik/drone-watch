@@ -106,8 +106,12 @@ only `main.js`). Interface texts live in `lang_en.js`, `lang_fr.js` and `lang_uk
 ## Limits, stated plainly
 
 - **Every measurement comes from a simulator.** The repository contains no real sensor recordings.
-  [`dronewatch-eval`](docs/en/operations.md#evaluating-tracking-quality) (OSPA, RMSE, missed and false tracks, ID switches)
-  runs the real engine on a recording and is ready for real data, but **no accuracy on real hardware is claimed**.
+  [`dronewatch-eval`](docs/en/operations.md#evaluating-tracking-quality) (OSPA, RMSE, missed and false tracks, ID switches,
+  false alarms per hour) runs the real engine on a recording and is ready for real data, but **no accuracy on real hardware is
+  claimed**.
+- **No defence against birds yet.** The radar sees a bird like a small drone and RF and acoustic sensors do not hear it, so in
+  simulation almost every bird raises an alarm: [about 400 false alarms per hour](docs/en/operations.md#birds-and-false-alarms-per-hour)
+  at an assumed 60 bird groups per hour. Random false detections alone raised none in 3 simulated hours.
 - Terrain, building and tree visibility has not been checked against a real site. Tree heights are an assumption.
 - Fast (jet) targets, in simulation only: one target flying straight past one radar at 450-1000 km/h is picked up, typically
   within 1.5-2 s and in the worst of 100 runs within 13 s. It spends only 10-45 s inside a 1.5-3 km radar. Several fast

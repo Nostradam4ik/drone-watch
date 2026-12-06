@@ -1,6 +1,6 @@
 """Симулятор: траєкторії цілей, шум датчиків, пропуски, хибні детекції, bias і затримки."""
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 
@@ -127,12 +127,16 @@ def make_sensor(type_id: str, name: str, x: float, y: float, heading_deg: float 
 
 
 class Target:
-    """Рух по вершинах [(t, x, y, z), ...] з лінійною інтерполяцією: різкі повороти = маневри."""
+    """Рух по вершинах [(t, x, y, z), ...] з лінійною інтерполяцією: різкі повороти = маневри.
+    kind='bird': птах, його бачить лише радар (див. bird_targets)."""
 
-    def __init__(self, name: str, waypoints: Waypoints, model: str | None = None) -> None:
+    def __init__(self, name: str, waypoints: Waypoints | Floats, model: str | None = None, *, kind: Literal["drone", "bird"] = "drone",
+                 rel: float | None = None) -> None:
         self.name = name
         self.model = model   # ключ моделі з service/catalog.py, яку «розпізнає» RF-датчик; None = без ідентифікації
-        self.rel = detection.rel_of(model)   # відносна помітність для радара (клас розміру); без моделі: еталонний дрон
+        self.kind = kind
+        # відносна помітність для радара (клас розміру); без моделі: еталонний дрон
+        self.rel = detection.rel_of(model) if rel is None else rel
         self.wp = np.array(waypoints, float)
 
     def active(self, t: float) -> bool:
@@ -182,6 +186,93 @@ def swarm_targets(n: int = 8, seed: int = 7, models: bool = False, dive: bool = 
     return targets
 
 
+# Птахи: головне джерело хибних тривог протидронового радара. Радар бачить птаха так само, як дрон, бо їхні ЕПР одного
+# порядку, а RF-детектор і акустика птаха не чують (він не випромінює радіо й не гуде пропелерами). Як і в каталозі датчиків,
+# кожне число або виміряне (known), або чесно позначене припущенням (assumed).
+BIRD_REF_RCS = 0.01   # м², ЕПР еталонного дрона (rel = 1, мікро 0,9 кг): порядок DJI Phantom з вимірювань нижче; припущення
+BIRD: dict[str, Any] = {
+    "rcs_m2": (0.001, 0.1),         # лог-рівномірно: від горобця до мартина
+    "speed_ms": (8.0, 20.0),        # повітряна швидкість транзитного польоту
+    "alt_m": (10.0, 150.0),
+    "flock": (1, 5),                # птахів у групі (рівномірно)
+    "spacing_m": (10.0, 30.0),      # відстань між сусідами в зграї
+    "turn_deg_s": 4.0,              # σ блукання курсу за секунду: птах летить не по лінійці
+    "circling_share": 0.2,          # частка груп, що кружляють над точкою (мартини, хижі на висхідних потоках), а потім сідають
+    "circle_radius_m": (30.0, 90.0),
+    "circle_speed_ms": (7.0, 11.0),
+    "circle_s": (60.0, 300.0),
+    "wind_ms": (0.0, 3.0),          # знос кола вітром
+    "known": {"rcs_m2": "ЕПР птахів і малих дронів перекриваються (X-діапазон: голуб ≈0,001-0,01 м², DJI Phantom ≈0,01-0,02 м², "
+                        "малі дрони 0,001-0,1 м²); за самою ЕПР їх не розрізнити",
+              "speed_ms": "середні повітряні швидкості видів 8-23 м/с (радарні вимірювання 138 видів); 8-20 м/с тут: місцеві "
+                          "перельоти повільніші за міграцію"},
+    "assumed": ["rcs_m2 (розподіл)", "alt_m", "flock", "spacing_m", "turn_deg_s", "circling_share", "circle_radius_m",
+                "circle_speed_ms", "circle_s", "wind_ms", "густота (груп за годину): її треба порахувати на місці"],
+    "sources": ["https://discovery.ucl.ac.uk/id/eprint/1492763/1/Radar_2016_Birds_Paper_Final_Draft.pdf",
+                "https://pmc.ncbi.nlm.nih.gov/articles/PMC1914071 (Alerstam et al. 2007, швидкості 138 видів)",
+                "Bruderer & Boldt 2001, Ibis 143: 178-204 (швидкості 139 видів)"],
+}
+BIRD_STEP_S = 1.0     # крок вершин шляху птаха
+BIRD_MAX_S = 1800.0   # транзитний птах, що закружляв і не вилетів, зникає за стільки секунд (сів)
+
+
+def _bird_transit(rng: np.random.Generator, t0: float, radius: float) -> Floats:
+    """Транзит: входить із краю кола radius, летить у бік випадкової точки всередині, курс і швидкість трохи блукають,
+    зникає, коли вилетить за коло. Вершини (t, x, y, z)."""
+    a = rng.uniform(-np.pi, np.pi)
+    p = 1.05 * radius * np.array([np.cos(a), np.sin(a)])
+    aim = 0.7 * radius * np.sqrt(rng.uniform()) * np.array([np.cos(b := rng.uniform(-np.pi, np.pi)), np.sin(b)])
+    head = float(np.arctan2(*(aim - p)[::-1]))
+    v, z = rng.uniform(*BIRD["speed_ms"]), rng.uniform(*BIRD["alt_m"])
+    wp, t = [(t0, p[0], p[1], z)], t0
+    while t - t0 < BIRD_MAX_S:
+        head += np.radians(BIRD["turn_deg_s"]) * np.sqrt(BIRD_STEP_S) * rng.normal()
+        step = v * (1 + 0.05 * rng.normal()) * BIRD_STEP_S
+        p = p + step * np.array([np.cos(head), np.sin(head)])
+        z = float(np.clip(z + 0.5 * rng.normal(), 5.0, 200.0))
+        t += BIRD_STEP_S
+        wp.append((t, p[0], p[1], z))
+        if np.linalg.norm(p) > 1.1 * radius:
+            break
+    return np.array(wp)
+
+
+def _bird_circling(rng: np.random.Generator, t0: float, radius: float) -> Floats:
+    """Кружляння над точкою всередині кола radius зі зносом вітром і повільним набором висоти, потім птах сідає (зникає)."""
+    c = 0.8 * radius * np.sqrt(rng.uniform()) * np.array([np.cos(b := rng.uniform(-np.pi, np.pi)), np.sin(b)])
+    rc, v, dur = rng.uniform(*BIRD["circle_radius_m"]), rng.uniform(*BIRD["circle_speed_ms"]), rng.uniform(*BIRD["circle_s"])
+    w = rng.uniform(*BIRD["wind_ms"]) * np.array([np.cos(d := rng.uniform(-np.pi, np.pi)), np.sin(d)])
+    phi, z0, climb = rng.uniform(-np.pi, np.pi), rng.uniform(30.0, BIRD["alt_m"][1]), rng.uniform(0.0, 1.0)
+    ts = np.arange(0.0, dur + 1e-9, BIRD_STEP_S)
+    ang = phi + rng.choice([-1.0, 1.0]) * v / rc * ts
+    xy = c + np.outer(ts, w) + rc * np.column_stack([np.cos(ang), np.sin(ang)])
+    return np.column_stack([t0 + ts, xy, np.minimum(z0 + climb * ts, 300.0)])
+
+
+def bird_targets(duration: float, per_hour: float, radius: float = 1600.0, seed: int = 1) -> list[Target]:
+    """Птахи за `duration` секунд: групи (поодинокі птахи й зграї) прилітають пуассонівським потоком `per_hour` груп на годину
+    в коло радіуса `radius` м навколо (0, 0). Частина груп кружляє (BIRD["circling_share"]), решта летить транзитом.
+    Члени зграї летять тим самим шляхом зі сталим зсувом; ЕПР у кожного своя, помітність rel = ЕПР / BIRD_REF_RCS.
+    Генератор випадкових чисел свій: той самий seed дає тих самих птахів, хоч би що ще було в сценарії."""
+    rng = np.random.default_rng(seed)
+    out: list[Target] = []
+    log_rcs = np.log(BIRD["rcs_m2"])
+    for g in range(int(rng.poisson(max(per_hour, 0.0) * duration / 3600.0))):
+        t0 = rng.uniform(0.0, duration)
+        path = _bird_circling(rng, t0, radius) if rng.random() < BIRD["circling_share"] else _bird_transit(rng, t0, radius)
+        lo, hi = BIRD["flock"]
+        for m in range(int(rng.integers(lo, hi + 1))):
+            wp = path.copy()
+            if m:   # сусіди в зграї: сталий зсув, далі від ведучого ті, хто в хвості
+                d = rng.uniform(*BIRD["spacing_m"]) * np.sqrt(m)
+                a = rng.uniform(-np.pi, np.pi)
+                wp[:, 1:] += (d * np.cos(a), d * np.sin(a), rng.uniform(-5.0, 5.0))
+                wp[:, 3] = np.maximum(wp[:, 3], 5.0)
+            rcs = float(np.exp(rng.uniform(*log_rcs)))
+            out.append(Target(f"B{g}.{m}", wp, kind="bird", rel=rcs / BIRD_REF_RCS))
+    return out
+
+
 def simulate(sensors: list[Sensor], targets: list[Target], duration: float = 90.0, dt: float = 0.5, seed: int = 1) -> list[Step]:
     """Повертає список (t, [(sensor_name, z), ...], {target: pos}) у порядку часу."""
     rng = np.random.default_rng(seed)
@@ -192,7 +283,7 @@ def simulate(sensors: list[Sensor], targets: list[Target], duration: float = 90.
         for s in sensors:
             for tg in targets:
                 tm = t - s.latency  # вимірювання зроблене раніше, але мітка часу = t
-                if not tg.active(tm):
+                if not tg.active(tm) or (tg.kind == "bird" and s.kind != "radar"):   # птаха чує лише радар
                     continue
                 pos = tg.pos(tm)
                 dist = float(np.linalg.norm(pos - s.pos))
