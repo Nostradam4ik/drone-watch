@@ -545,6 +545,7 @@ class Engine:
             ages = [min(max(now - ts, 0.0), self.scan_dt) for _, _, ts in buffered]
             self.tracker.step(t, [(name, z) for name, z, _ in buffered], heard=heard, down=down, ages=ages)
             self._assign_idents()
+            self._backfill_models_locked()
             self._update_dives(t)
             self._track_losses(t, down)
             for k, v in self.tracker.dropped.items():
@@ -619,6 +620,33 @@ class Engine:
         for (tid, sid), models in scan.items():
             if len(models) == 1:
                 self.idents.setdefault(tid, {}).setdefault(sid, Counter())[next(iter(models))] += 1
+
+    def _backfill_models_locked(self) -> None:
+        """Тривога піднімається, щойно ціль зайшла в зону, а RF-датчик може назвати модель пізніше. Без цього тривога лишалась би
+        без моделі назавжди: на екрані мітку брали б з живого треку (зникає разом із ним), а журнал, аудит і AI-асистент
+        не мали б її взагалі. Дописуємо лише порожнє: назване раніше (і рішення оператора) не міняємо. Під self.lock.
+        Тривога без запису (pending) отримує модель лише в памʼяті й піде в журнал уже з нею. Якщо запис у журнал зараз
+        неможливий (не лідер, інший epoch, сховище лежить), тривога лишається без моделі, спроба повториться в наступному скані."""
+        todo = {id(a): a for a in (*self.alerts, *self.pending) if a["model"] is None and a["track_id"] in self.idents}
+        found = [(a, ident) for a in todo.values() if (ident := self._identity(a["track_id"]))["model"] is not None]
+        if not found:
+            return
+        stored = [(a, i) for a, i in found if a["id"] > 0]
+        if stored:
+            try:
+                self._fence_locked()
+                for a, i in stored:
+                    self.db.execute("UPDATE incidents SET model=?, model_name=?, side=? WHERE id=? AND model IS NULL",
+                                    (i["model"], i["model_name"], i["side"], a["id"]))
+                self.db.commit()
+            except (NotActiveError, FencedError, StoreError):
+                with contextlib.suppress(sqlite3.Error, StoreError):
+                    self.db.rollback()
+                found = [(a, i) for a, i in found if a["id"] == 0]
+            finally:
+                self._end_txn()
+        for a, i in found:
+            a["model"], a["model_name"], a["side"] = i["model"], i["model_name"], i["side"]
 
     @staticmethod
     def _is_diving(vx: float, vy: float, vz: float, z: float) -> bool:
