@@ -211,6 +211,8 @@ so breaking into the backup machine does not let anyone delete or change what th
 - If the second machine's clock is behind what it has already recorded, it takes and removes nothing; if a copy arrives after a gap longer
   than the age limit, it stops removing anything and keeps failing until you check the clock and delete
   `/backups/clock-hold`. Keep it synchronised (NTP).
+- An unreadable file at the source does not stop the others from arriving. A local manifest damaged by a power loss is set
+  aside as `.damaged`, reported once, and the copy is checked again.
 - `dronewatch-backup check --pulled --out /backups` fails when nothing new has arrived for 26 hours.
 
 **Notifications.** On either machine, an optional webhook receives `{"text": "..."}` when a backup or pull fails, and an
