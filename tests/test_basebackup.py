@@ -232,3 +232,28 @@ def test_path_with_a_space_is_refused(archive):
     archive.make_base("20261201T000000000Z", archive.now - 3600)
     with pytest.raises(BackupError, match="символи"):
         basebackup.pitr_restore(archive.out, at(archive.now - 60), archive.key, archive.tmp / "with space")
+
+
+def test_symlink_in_the_base_copy_is_refused(archive):
+    archive.make_base("20261201T000000000Z", archive.now - 3600)
+    src = archive.tmp / "evil"
+    src.mkdir()
+    (src / "PG_VERSION").write_text("16\n")
+    (src / "postgresql.conf").symlink_to(archive.tmp / "victim")
+    folder = archive.out / "base" / "20261201T000000000Z"
+    subprocess.run(f"tar -C {src} -cf - . | age --encrypt --recipient {archive.recipient} -o {folder / 'base.tar.age'}", shell=True, check=True)
+    into = archive.tmp / "restored"
+    with pytest.raises(BackupError, match="посилання"):
+        basebackup.pitr_restore(archive.out, at(archive.now - 60), archive.key, into)
+    assert not (archive.tmp / "victim").exists() and not into.exists() and not (archive.tmp / "restored.sock").exists()
+
+
+def test_restore_uses_a_private_socket_directory_and_a_narrow_hba(archive):
+    archive.make_base("20261201T000000000Z", archive.now - 3600)
+    into = archive.tmp / "restored"
+    r = basebackup.pitr_restore(archive.out, at(archive.now - 60), archive.key, into)
+    sock = Path(r["socket_dir"])
+    assert sock.is_dir() and (sock.stat().st_mode & 0o077) == 0 and "unix_socket_directories = '/tmp'" not in (into / "postgresql.conf").read_text()
+    assert f"unix_socket_directories = '{sock}'" in (into / "postgresql.conf").read_text()
+    assert (into / "pg_hba.conf").read_text() == "local all postgres peer map=restore\n"
+    assert (into / "pg_ident.conf").read_text().startswith("restore ")

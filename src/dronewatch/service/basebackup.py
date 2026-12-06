@@ -6,18 +6,20 @@
 до її кінця. Каталог даних недовіренний так само, як дамп: хто зламав кластер, міг покласти в нього postgresql.conf чи
 postgresql.auto.conf із archive_command, shared_preload_libraries тощо, тож конфіги НЕ беруться з копії, а пишуться заново."""
 import contextlib
+import getpass
 import json
 import os
 import re
 import secrets
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import time
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 from dronewatch.service import walarchive
 from dronewatch.service.backup import (
@@ -114,6 +116,27 @@ def _run(args: list[str], env: dict[str, str], stdin: str | None = None) -> None
         raise BackupError(f"{args[0]} завершився з кодом {done.returncode}: {done.stderr.strip()[-500:]}")
 
 
+def _extract_safe(source: IO[bytes], dest: Path) -> None:
+    """Розпаковує tar із потоку. Лише звичайні файли й каталоги: жодних символічних чи жорстких посилань і пристроїв
+    (інакше наші конфіги потрапили б за межі каталогу), шляхи не виходять за dest (filter='data')."""
+    try:
+        with tarfile.open(fileobj=source, mode="r|") as tf:
+            for member in tf:
+                if not (member.isfile() or member.isdir()):
+                    raise BackupError(f"у базовій копії неприпустимий запис {member.name!r} (посилання чи пристрій)")
+                tf.extract(member, dest, filter="data")
+    except (tarfile.TarError, OSError) as e:
+        raise BackupError(f"розпакувати базову копію не вдалось: {e}") from e
+
+
+def _write_fresh(path: Path, text: str) -> None:
+    """Створює наш файл наново: старий (хай і посилання) видаляється, а запис не йде за посиланням."""
+    path.unlink(missing_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
 @contextlib.contextmanager
 def scratch_server(datadir: Path, work: Path, database: str = "dronewatch") -> Iterator[tuple[str, str]]:
     """Запускає PostgreSQL на розпакованій копії (лише unix-сокет, конфіги наші) і дає (conninfo, пароль) ролі без привілеїв."""
@@ -121,13 +144,13 @@ def scratch_server(datadir: Path, work: Path, database: str = "dronewatch") -> I
     sock.mkdir(mode=0o700)
     for stale in ("recovery.signal", "standby.signal", "recovery.conf", "postmaster.pid", "postmaster.opts"):
         (datadir / stale).unlink(missing_ok=True)
-    (datadir / "postgresql.conf").write_text(
+    _write_fresh(datadir / "postgresql.conf",
         f"listen_addresses = ''\nunix_socket_directories = '{sock}'\nunix_socket_permissions = 0700\nssl = off\narchive_mode = off\n"
         "shared_preload_libraries = ''\nfsync = off\nsynchronous_commit = off\nfull_page_writes = off\n"
-        f"max_connections = 20\nstatement_timeout = '{STATEMENT_TIMEOUT_S}s'\n", encoding="utf-8")
-    (datadir / "postgresql.auto.conf").write_text("", encoding="utf-8")
-    (datadir / "pg_ident.conf").write_text("", encoding="utf-8")
-    (datadir / "pg_hba.conf").write_text(f"local all postgres peer\nlocal all {VERIFY_ROLE} scram-sha-256\n", encoding="utf-8")
+        f"max_connections = 20\nstatement_timeout = '{STATEMENT_TIMEOUT_S}s'\n")
+    _write_fresh(datadir / "postgresql.auto.conf", "")
+    _write_fresh(datadir / "pg_ident.conf", "")
+    _write_fresh(datadir / "pg_hba.conf", f"local all postgres peer\nlocal all {VERIFY_ROLE} scram-sha-256\n")
     datadir.chmod(0o700)
     log = work / "server.log"
     env = _clean_env()
@@ -172,7 +195,8 @@ def _fetch_base(dsn: str, password: str | None, work: Path) -> Path:
         raise BackupError(f"у кластері є власні табличні простори або незвична копія ({what}): не підтримується")
     data = work / "data"
     data.mkdir(mode=0o700)
-    _run(["tar", "-xf", str(tars / "base.tar"), "-C", str(data), "--no-same-owner", "--no-same-permissions"], _clean_env())
+    with (tars / "base.tar").open("rb") as f:
+        _extract_safe(f, data)
     (tars / "base.tar").unlink()   # з -X fetch WAL лежить усередині base.tar
     return data
 
@@ -327,38 +351,54 @@ def pitr_restore(out: Path, target: datetime, key_file: Path, into: Path, *, bas
     work = into.with_name(into.name + ".partial")
     if work.exists():
         raise BackupError(f"{work} лишився від попередньої спроби: приберіть його")
+    script = into.with_name(into.name + "-restore-wal.sh")
+    sock = into.with_name(into.name + ".sock")   # окремий закритий каталог для сокета, не /tmp
     try:
         work.mkdir(parents=True, mode=0o700)
-        tar = subprocess.Popen(["tar", "-C", str(work), "-xf", "-"], stdin=subprocess.PIPE, stderr=subprocess.PIPE)
         age = subprocess.Popen(["age", "--decrypt", "-i", str(key_file), str(out / "base" / chosen["label"] / chosen["file"])],
-                               stdout=tar.stdin, stderr=subprocess.PIPE)
-        assert tar.stdin is not None
-        tar.stdin.close()
-        age_err = age.communicate()[1]
-        tar_err = tar.stderr.read() if tar.stderr else b""
-        if age.returncode != 0 or tar.wait() != 0:
-            raise BackupError(f"розшифрувати базову копію не вдалось: {(age_err + tar_err).decode(errors='replace').strip()[-300:]}")
-        script = into.with_name(into.name + "-restore-wal.sh")
-        script.write_text(RESTORE_SCRIPT.format(archive=archive, key=key_file.resolve()), encoding="utf-8")
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        assert age.stdout is not None
+        bad: BackupError | None = None
+        try:
+            _extract_safe(age.stdout, work)
+        except BackupError as e:
+            bad = e
+            if age.poll() is None:
+                age.kill()   # розпакування відхилило вміст, а age ще пише: зупиняємо
+        age_err = age.stderr.read() if age.stderr else b""
+        age.wait()
+        if bad is not None:
+            if age.returncode not in (0, -9):   # age сам упав (напр., не той ключ): це важливіше за порожній потік
+                raise BackupError(f"розшифрувати базову копію не вдалось: {age_err.decode(errors='replace').strip()[-300:]}") from None
+            raise bad
+        if age.returncode != 0:
+            raise BackupError(f"розшифрувати базову копію не вдалось: {age_err.decode(errors='replace').strip()[-300:]}")
+        sock.mkdir(mode=0o700, exist_ok=True)
+        sock.chmod(0o700)
+        _write_fresh(script, RESTORE_SCRIPT.format(archive=archive, key=key_file.resolve()))
         script.chmod(0o700)
-        for stale in ("postgresql.conf", "postgresql.auto.conf", "pg_hba.conf", "pg_ident.conf", "postmaster.pid", "standby.signal"):
+        for stale in ("postgresql.conf", "postgresql.auto.conf", "pg_hba.conf", "pg_ident.conf", "postmaster.pid", "standby.signal",
+                      "recovery.conf", "recovery.signal"):
             (work / stale).unlink(missing_ok=True)
-        (work / "postgresql.conf").write_text(
-            "listen_addresses = ''\nunix_socket_directories = '/tmp'\nssl = off\narchive_mode = off\nshared_preload_libraries = ''\n"
-            "hot_standby = off\n", encoding="utf-8")
+        _write_fresh(work / "postgresql.conf",
+                     f"listen_addresses = ''\nunix_socket_directories = '{sock}'\nunix_socket_permissions = 0700\nssl = off\n"
+                     "archive_mode = off\nshared_preload_libraries = ''\nhot_standby = off\n")
         when = target.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S+00")
-        (work / "postgresql.auto.conf").write_text(
-            f"restore_command = '{script} %f %p'\nrecovery_target_time = '{when}'\nrecovery_target_action = 'promote'\n"
-            "recovery_target_timeline = 'latest'\n", encoding="utf-8")
-        (work / "pg_hba.conf").write_text("local all all peer\n", encoding="utf-8")
-        (work / "pg_ident.conf").write_text("", encoding="utf-8")
-        (work / "recovery.signal").write_text("", encoding="utf-8")
+        _write_fresh(work / "postgresql.auto.conf",
+                     f"restore_command = '{script} %f %p'\nrecovery_target_time = '{when}'\nrecovery_target_action = 'promote'\n"
+                     "recovery_target_timeline = 'latest'\n")
+        user = getpass.getuser()
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", user):
+            raise BackupError("імʼя користувача ОС має незвичні символи")
+        _write_fresh(work / "pg_hba.conf", "local all postgres peer map=restore\n")   # лише цей користувач ОС і лише як postgres
+        _write_fresh(work / "pg_ident.conf", f"restore {user} postgres\n")
+        _write_fresh(work / "recovery.signal", "")
         work.chmod(0o700)
         work.rename(into)
     except BaseException:
         shutil.rmtree(work, ignore_errors=True)
-        if "script" in locals():
-            script.unlink(missing_ok=True)
+        shutil.rmtree(sock, ignore_errors=True)
+        script.unlink(missing_ok=True)
         raise
-    return {"base": chosen["label"], "target": when, "datadir": str(into), "script": str(script),
-            "start": f"pg_ctl -D {into} -o \"-c unix_socket_directories=/tmp\" -w start"}
+    return {"base": chosen["label"], "target": when, "datadir": str(into), "script": str(script), "socket_dir": str(sock),
+            "start": f"pg_ctl -D {into} -w start   # потім: psql -h {sock} -U postgres"}
