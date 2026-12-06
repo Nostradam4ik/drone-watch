@@ -3,9 +3,16 @@ import math
 import time
 from typing import Any
 
+import numpy as np
+
 from dronewatch.fusion.models import Floats, Sensor
-from dronewatch.fusion.sim import default_sensors, reference_flight_calibration, simulate, swarm_targets
+from dronewatch.fusion.sim import Target, default_sensors, reference_flight_calibration, simulate, swarm_targets
 from dronewatch.service.engine import math_to_compass
+from dronewatch.service.occlusion import Buildings
+
+ROOF_MARGIN_M = 5.0   # на скільки метрів над дахом летить дрон, коли під ним будинок
+CLIMB_MPS = 8.0       # найбільша швидкість набору/зниження, яку додає підйом над дахом
+ROOF_STEP_S = 0.25    # крок вибірки траєкторії: 20 м/с це 5 м за крок, тож вужчий за це будинок не проскочить
 
 
 def make_sensors() -> list[Sensor]:
@@ -23,6 +30,28 @@ def to_event(sensor: Sensor, z: Floats, ts: float) -> dict[str, Any]:
         return {"sensor_id": sensor.name, "ts": ts, "range_m": float(z[0]),
                 "azimuth_deg": math_to_compass(z[1]), "elevation_deg": math.degrees(z[2])}
     return {"sensor_id": sensor.name, "ts": ts, "azimuth_deg": math_to_compass(z[0])}
+
+
+def lift_over_roofs(target: Target, buildings: Buildings, margin_m: float = ROOF_MARGIN_M,
+                    climb_mps: float = CLIMB_MPS, step_s: float = ROOF_STEP_S) -> Target:
+    """Та сама траєкторія, але над будинком дрон не нижче даху + margin_m. Підйом плавний (не швидший за climb_mps):
+    починається ще до будинку й закінчується після нього; на самому краю між двома відліками запас
+    може бути менший на climb_mps * step_s. Без будинку під точкою висота лишається як була, зокрема піке до землі.
+    Піке над будинком закінчується на даху. Випадкових чисел немає: шум симуляції не змінюється."""
+    ts = np.append(np.arange(target.wp[0, 0], target.wp[-1, 0], step_s), target.wp[-1, 0])
+    pts = np.array([target.pos(float(t)) for t in ts])
+    lift = np.zeros(len(ts))
+    for i, (x, y, z) in enumerate(pts):
+        ids = buildings.containing(float(x), float(y))
+        if ids:
+            lift[i] = max(0.0, max(float(buildings.height[j - 1]) for j in ids) + margin_m - float(z))
+    rate = climb_mps * step_s
+    for i in range(len(lift) - 2, -1, -1):   # назад: підйом починається заздалегідь
+        lift[i] = max(lift[i], lift[i + 1] - rate)
+    for i in range(1, len(lift)):            # вперед: зниження після будинку теж не різке
+        lift[i] = max(lift[i], lift[i - 1] - rate)
+    wp = [(float(t), float(p[0]), float(p[1]), float(p[2] + d)) for t, p, d in zip(ts, pts, lift, strict=True)]
+    return Target(target.name, wp, target.model)
 
 
 RF_MATCH = math.radians(15)       # скільки RF-детекція може відхилятися від справжнього пеленга цілі, щоб це вважалось «її»
