@@ -12,6 +12,7 @@
 Далі в конфігу: map.dem і map.buildings на нові файли. Ділянка має містити origin конфігу (точку (0, 0)) і всі датчики.
 """
 import argparse
+import http.client
 import math
 import sys
 import urllib.error
@@ -72,7 +73,7 @@ def _download(url: str) -> bytes:
         try:
             with urllib.request.urlopen(req, timeout=120) as r:
                 return bytes(r.read())
-        except (urllib.error.URLError, TimeoutError, OSError) as e:
+        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as e:   # IncompleteRead це HTTPException
             last = e
     raise IgnError(f"не вдалося отримати дані IGN: {last}")
 
@@ -143,7 +144,10 @@ def building_heights(data: dict[str, np.ndarray], grid: Grid, mnt: Arr, mns: Arr
         if min_height[b] >= roof:
             min_height[b] = 0.0
         changed += 1
-    return {**data, "height": height, "min_height": min_height}, changed, len(height) - changed
+    out = {**data, "height": height, "min_height": min_height}
+    if "assumed" in data and changed == len(height):   # кожен будинок має висоту з IGN: припущеної 10 м більше нема ніде
+        out["assumed"] = np.zeros_like(data["assumed"])
+    return out, changed, len(height) - changed
 
 
 def _load_buildings(path: Path) -> dict[str, np.ndarray]:
@@ -156,6 +160,25 @@ def _load_buildings(path: Path) -> dict[str, np.ndarray]:
     except (OSError, ValueError, KeyError, zipfile.BadZipFile) as e:
         raise IgnError(f"{path}: не вдалося прочитати файл будинків (його робить dronewatch-buildings): {e}") from None
     return data
+
+
+def _outside_area(cfg_path: Path, lat: float, lon: float, radius_km: float) -> list[str]:
+    """Що з конфігу не вміщується в квадрат: початок координат, датчики, зони (з радіусом). Порожній список = усе всередині."""
+    from dronewatch.service.config import load  # лише для --config: решті команди конфіг не потрібен
+    cfg = load(cfg_path)
+    west, south, east, north = bbox(lat, lon, radius_km)
+    m_lat = 111320.0
+    m_lon = m_lat * math.cos(math.radians(cfg.origin.lat))
+
+    def inside(x: float, y: float, margin: float = 0.0) -> bool:
+        la, lo = cfg.origin.lat + y / m_lat, cfg.origin.lon + x / m_lon
+        return (south <= la - margin / m_lat and la + margin / m_lat <= north
+                and west <= lo - margin / m_lon and lo + margin / m_lon <= east)
+
+    bad = [] if inside(0.0, 0.0) else ["origin"]
+    bad += [f"датчик {s.id}" for s in cfg.sensors if not inside(s.position[0], s.position[1])]
+    bad += [f"зона {z.name}" for z in cfg.zones if not inside(z.center[0], z.center[1], z.radius_m)]
+    return bad
 
 
 def _save(path: Path, data: dict[str, np.ndarray]) -> Path:
@@ -176,6 +199,8 @@ def main(argv: list[str] | None = None, fetch: Fetcher | None = None) -> int:
     ap.add_argument("--lon", type=float, required=True, help="довгота центру ділянки")
     ap.add_argument("--radius-km", type=float, default=DEFAULT_RADIUS_KM, help=f"пів-сторони квадрата, км (до {MAX_RADIUS_KM:g})")
     ap.add_argument("--buildings", type=Path, default=Path("data/map/buildings.npz"), help="файл від dronewatch-buildings")
+    ap.add_argument("--config", type=Path,
+                    help="конфіг сервісу: до скачування перевірити, що origin, датчики й зони (з радіусом) лежать у квадраті")
     ap.add_argument("--out-dem", type=Path, default=Path("data/map/dem-ign.npz"))
     ap.add_argument("--out-buildings", type=Path, default=Path("data/map/buildings-ign.npz"))
     a = ap.parse_args(argv)
@@ -188,6 +213,11 @@ def main(argv: list[str] | None = None, fetch: Fetcher | None = None) -> int:
         outputs = {a.out_dem.resolve(), a.out_buildings.resolve()}
         if len(outputs) < 2 or a.buildings.resolve() in outputs:
             raise IgnError("вихідні файли мають бути різні й не збігатися з --buildings")
+        if a.config is not None:
+            bad = _outside_area(a.config, a.lat, a.lon, a.radius_km)
+            if bad:
+                raise IgnError(f"поза квадратом (центр {a.lat}, {a.lon}, пів-сторони {a.radius_km:g} км): {', '.join(bad)}; "
+                               "змініть --lat/--lon чи --radius-km (до " f"{MAX_RADIUS_KM:g}) або приберіть те, що не потрібне")
         data = _load_buildings(a.buildings)
         grid = grid_for(a.lat, a.lon, a.radius_km)
         mnt = fetch_raster(grid, "MNT", fetch or _download)

@@ -1,5 +1,7 @@
 """dronewatch-ign: земля й висоти будинків з IGN LiDAR HD. Мережі в тестах нема: сервер WMS підмінений функцією висоти."""
+import http.client
 import math
+import urllib.error
 import urllib.parse
 
 import numpy as np
@@ -150,7 +152,8 @@ def test_input_is_not_modified():
     new, _, _ = ign_build.building_heights(data, GRID, mnt, mns)
     assert data["height"] == pytest.approx([15.0])
     assert data["min_height"] == pytest.approx([30.0])
-    assert new["assumed"] == pytest.approx([10.0])
+    assert data["assumed"] == pytest.approx([10.0])
+    assert new["assumed"] == pytest.approx([0.0])   # увесь будинок з IGN
 
 
 # ---------- команда ----------
@@ -175,7 +178,7 @@ def test_command_writes_both_files(tmp_path, capsys):
     assert float(Terrain.load(tmp_path / "out" / "dem.npz", ORIGIN).elevation(np.array(0.0), np.array(0.0))) == pytest.approx(50.0)
     built = Buildings.load(tmp_path / "out" / "bld.npz", ORIGIN)
     assert built.height == pytest.approx([25.0])
-    assert built.assumed_height == 10.0
+    assert built.assumed_height == 0.0   # усі будинки з висотою IGN: припущених 10 м не лишилось
     out = capsys.readouterr().out
     assert "змінено 1" in out
     assert "лишилось 0" in out
@@ -242,3 +245,77 @@ def test_failed_replacement_never_leaves_new_ground_with_old_buildings_or_temp_f
 def test_summary_says_what_happens_to_the_tracker_outside_the_area(tmp_path, capsys):
     assert run(tmp_path) == 0
     assert "пласк" in capsys.readouterr().out
+
+
+# ---------- дрібниці: обірване скачування, припущена висота, перевірка --config ----------
+class FakeResponse:
+    def __init__(self, error=None, body=b"ok"):
+        self.error, self.body = error, body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def read(self):
+        if self.error:
+            raise self.error
+        return self.body
+
+
+def test_cut_download_is_retried_then_reported_without_traceback(monkeypatch):
+    calls = []
+
+    def urlopen(req, timeout):
+        calls.append(1)
+        return FakeResponse(http.client.IncompleteRead(b"ab", 10)) if len(calls) < 3 else FakeResponse()
+
+    monkeypatch.setattr(ign_build.urllib.request, "urlopen", urlopen)
+    assert ign_build._download("https://example.invalid/x") == b"ok"
+    assert len(calls) == 3
+    monkeypatch.setattr(ign_build.urllib.request, "urlopen", lambda req, timeout: FakeResponse(http.client.IncompleteRead(b"", 1)))
+    with pytest.raises(ign_build.IgnError, match="IGN"):
+        ign_build._download("https://example.invalid/x")
+
+
+def test_assumed_height_stays_while_some_building_keeps_its_old_height():
+    mnt, mns = surfaces((100, 100, 110, 110, 4.0))
+    mns[100:110, 100:106] = np.nan
+    new, changed, kept = ign_build.building_heights(buildings((100, 100, 110, 110), height=25.0), GRID, mnt, mns)
+    assert (changed, kept) == (0, 1)
+    assert new["assumed"] == pytest.approx([10.0])
+
+
+CONFIG = """origin: {{lat: {lat}, lon: {lon}}}
+sensors:
+  - {{id: r1, type: radar, position: [{x}, {y}], max_range: 1000}}
+zones:
+  - {{name: z, radius_m: {r}, level: WARNING, center: [0, 0]}}
+"""
+
+
+def config_file(tmp_path, x=100, y=200, r=300):
+    path = tmp_path / "config.yaml"
+    path.write_text(CONFIG.format(lat=ORIGIN[0], lon=ORIGIN[1], x=x, y=y, r=r), encoding="utf-8")
+    return str(path)
+
+
+def test_config_inside_the_square_is_accepted(tmp_path):
+    assert run(tmp_path, "--config", config_file(tmp_path)) == 0
+
+
+@pytest.mark.parametrize(("kwargs", "what"), [({"x": 5000}, "датчик r1"), ({"y": -5000}, "датчик r1"), ({"r": 5000}, "зона z")])
+def test_config_outside_the_square_is_refused_before_downloading(tmp_path, capsys, kwargs, what):
+    log = []
+    assert run(tmp_path, "--config", config_file(tmp_path, **kwargs), fetch=server(log=log)) == 2
+    assert log == []
+    assert not (tmp_path / "out").exists()
+    assert what in capsys.readouterr().err
+
+
+def test_origin_of_config_far_from_the_centre_is_refused(tmp_path, capsys):
+    path = tmp_path / "config.yaml"
+    path.write_text(CONFIG.format(lat=ORIGIN[0] + 0.5, lon=ORIGIN[1], x=0, y=0, r=10), encoding="utf-8")
+    assert run(tmp_path, "--config", str(path)) == 2
+    assert "origin" in capsys.readouterr().err
