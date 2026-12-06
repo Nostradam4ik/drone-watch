@@ -4,6 +4,7 @@ from typing import Any
 
 import numpy as np
 
+from dronewatch.fusion import detection
 from dronewatch.fusion.models import Sensor
 from dronewatch.service import accuracy as acc
 from dronewatch.service.engine import Zone
@@ -75,7 +76,8 @@ def _accuracy_info(h: Any, v: Any) -> dict[str, Any]:
 
 
 def coverage(sensors: list[Sensor], zones: list[Zone] | None = None, los: LineOfSight | None = None,
-             target_alt: float = TARGET_ALT_M, floor: bool = False, accuracy: bool = False) -> dict[str, Any]:
+             target_alt: float = TARGET_ALT_M, floor: bool = False, accuracy: bool = False,
+             target: str = detection.REF_SIZE) -> dict[str, Any]:
     """Клас кожної клітинки буферних зон (зони виводяться з радарів, див. layout.derive_zones):
     strong: радар І (тріангуляція пеленгами або другий радар) І RF, тобто позиція з висотою, запасний канал і ідентифікація;
     good: є радар (позиція й висота); weak: покриває лише пеленговий датчик чи пара без надійного перетину (грубо, без висоти);
@@ -88,15 +90,20 @@ def coverage(sensors: list[Sensor], zones: list[Zone] | None = None, los: LineOf
     (None: ні з якої до FLOOR_CEIL_M). Акустика не рахується: вона не затуляється й сховала б усі дірки.
     Вертикальний промінь датчика (vfov, tilt) враховано: ціль нижче чи вище променя він не бачить. Біля радара з вузьким
     променем над ним «конус» без огляду; карта висот показує нижню межу, а вище верхнього краю променя ціль теж невидима.
+    target: клас розміру дрона (fusion.detection.SIZES: nano, micro, mini, small). Радар бачить клітинку, якщо ймовірність
+    виявлення за скан там не менша за PD_SEEN; для малого дрона це ближче за max_range (max_range даташита для мікро).
     accuracy: ще й теоретична похибка позиції цілі на висоті target_alt у кожній клітинці (accuracy.position_sigma): h, v в метрах
     (None: не бачить жоден), частки груп за BINS_M і медіана. Це межа для одного скану без систематичних похибок."""
+    if target not in detection.SIZES:
+        raise ValueError(f"невідомий клас дрона {target!r}: {', '.join(detection.SIZES)}")
+    rel = detection.SIZES[target]
     zones = [z for z in (derive_zones(sensors) if zones is None else zones) if z.level == "WARNING"]
     if not zones:
         empty = dict.fromkeys(CLASS_NAMES, 0.0) | {"total": 0, "ident": 0.0}
         none: dict[str, Any] = {"floor": [], "floor_stats": [0.0] * (len(FLOOR_BINS_M) + 2)} if floor else {}
         if accuracy:
             none["accuracy"] = _accuracy_info(np.array([]), np.array([]))
-        return {"cell": 0.0, "cells": [], **_los_info(los), "target_alt_m": target_alt, "stats": empty, **none}
+        return {"cell": 0.0, "cells": [], **_los_info(los), "target_alt_m": target_alt, "target": target, "stats": empty, **none}
     size = _grid_size(zones)
     x0 = math.floor(min(z.center[0] - z.radius for z in zones) / size)
     x1 = math.ceil(max(z.center[0] + z.radius for z in zones) / size)
@@ -122,6 +129,7 @@ def coverage(sensors: list[Sensor], zones: list[Zone] | None = None, los: LineOf
         # уся дальність, а не tracker.RADAR_COVER (90%): тут питання «чи дасть датчик позицію», а 90% це запас лише для
         # правила «радар мав побачити, інакше трек хибний». На краю (90-100%) радар позицію дає, але це правило там не діє.
         seen = np.hypot(dx, dy) <= s.max_range
+        seen &= s.pd_at(np.hypot(dx, dy), rel) >= detection.PD_SEEN   # малий дрон радар ловить лише ближче
         if s.fov < 2 * np.pi - 1e-9:   # секторний датчик бачить лише в межах свого кута огляду
             off = np.abs((np.arctan2(-dy, -dx) - s.heading + np.pi) % (2 * np.pi) - np.pi)
             seen &= off <= s.fov / 2
@@ -165,5 +173,5 @@ def coverage(sensors: list[Sensor], zones: list[Zone] | None = None, los: LineOf
     stats["total"] = n
     stats["ident"] = round(float(np.mean(rf)) * 100, 1) if n else 0.0   # частка зони, де RF може визначити модель дрона
     return {"cell": size, "cells": [[int(a), int(b), int(c)] for a, b, c in zip(ix, iy, cls, strict=True)],
-            **_los_info(los), "target_alt_m": target_alt, "stats": stats, **(_floor_info(lowest) if floor else {}),
-            **({"accuracy": _accuracy_info(*acc.position_sigma(sensors, seen_by, cx, cy, target_alt))} if accuracy else {})}
+            **_los_info(los), "target_alt_m": target_alt, "target": target, "stats": stats, **(_floor_info(lowest) if floor else {}),
+            **({"accuracy": _accuracy_info(*acc.position_sigma(sensors, seen_by, cx, cy, target_alt, rel))} if accuracy else {})}

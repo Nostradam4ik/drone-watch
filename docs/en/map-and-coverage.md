@@ -206,6 +206,33 @@ editor a sector sensor has a white handle on its viewing axis: drag it to rotate
 (parameters of the medium radar; not a specific model). In `mode: live` the sector is set with `heading_deg` and `fov_deg` next
 to the sensor (default 360, all around); the emulator reads them from `/api/config`.
 
+## Detection probability and drone size
+
+A sensor does not see a drone with the same probability at every distance. The simulator, the emulator and coverage use the
+radar equation: the signal-to-noise ratio falls as R⁴ for a radar (out and back) and R² for RF and acoustic sensors (they
+receive what the drone emits). The drone is a fluctuating target (Swerling I), so for one detection
+Pd = Pfa^(1/(1+SNR)). Calibration: at the sensor's `max_range`, for the reference drone, Pd equals the catalogue `pd`. Closer
+it is higher, further it falls: a radar with pd 0.9 at 1500 m has 0.99 at 750 m and 0.22 at 3000 m (where `max_range` still
+cuts it off).
+
+Drone size changes what a radar sees (not RF or sound). Classes and their relative visibility come from the IRIS datasheet
+(field tests): nano (up to 250 g) 1.1 km, micro (0.9 kg) 3.1 km, mini (2.9 kg) 3.7 km, small aircraft and Shahed types 7.6 km.
+With R⁴ a nano drone is about 63 times less visible than a micro one. The R⁴ law itself is confirmed by the Blighter datasheet:
+its ranges for RCS 0.01, 0.1, 1 and 10 m² differ exactly by the fourth root of the RCS. Each drone in the catalogue has a class
+(an assumption by type and size, not a measured RCS; where unsure, the smaller class, so coverage is not overstated).
+
+Measurement noise is the datasheet value at best (it does not improve closer). When the signal is weaker than for the reference
+drone at `max_range`, the error grows as 1/√SNR, so a small drone far away is located more coarsely.
+
+The legend has a drone size selector (`/api/coverage?target=nano|micro|mini|small`, micro by default). A cell counts as seen
+by a radar when it detects that drone at least every second scan (Pd ≥ 0.5). For example, a 1500 m radar sees a nano drone that
+often only up to about 860 m. The accuracy map uses the same noise model.
+
+Assumptions: the reference drone for every `max_range` is micro (IRIS states it; EchoGuard and Blighter quote a DJI Phantom,
+close to micro; generic sensors by assumption); Pfa = 1e-6 per resolution cell (a textbook value, no datasheet gives it); `pd`
+at `max_range` is still an assumption (no datasheet gives a probability with its range). The tracker still uses the datasheet
+noise: real radars may report SNR per detection, ours do not, so for a weak target the tracker is somewhat overconfident.
+
 ## Vertical beam
 
 A radar also sees only within a vertical beam: width `vfov_deg` (from the datasheet) and tilt `tilt_deg` (degrees up from the

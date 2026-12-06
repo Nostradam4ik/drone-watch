@@ -147,6 +147,7 @@ def get_runtime(conn: HTTPConnection) -> Runtime:
 
 
 RuntimeDep = Annotated[Runtime, Depends(get_runtime)]
+DroneSize = Literal["nano", "micro", "mini", "small"]   # класи fusion.detection.SIZES: для якого дрона рахувати покриття
 # Ролі маршрутів (viewer < operator < admin). Кожен маршрут, крім allowlist у tests/test_roles.py, мусить мати require_role
 OperatorDep = Annotated[Identity, Depends(require_role("operator"))]
 AdminDep = Annotated[Identity, Depends(require_role("admin"))]
@@ -640,19 +641,20 @@ async def put_layout(ident: AdminDep, request: Request, body: layout.Layout, rt:
 
 
 @app.get("/api/coverage", dependencies=[Depends(require_role("viewer"))])
-def get_coverage(rt: RuntimeDep, floor: bool = False, trees: bool = False, accuracy: bool = False) -> dict[str, Any]:
+def get_coverage(rt: RuntimeDep, floor: bool = False, trees: bool = False, accuracy: bool = False,
+                 target: DroneSize = "micro") -> dict[str, Any]:
     """Покриття буферної зони поточними датчиками рушія (будь-який режим): те, що дашборд підсвічує за замовчуванням."""
     return coverage.coverage(list(rt.engine.sensors.values()), rt.engine.zones, coverage_sight(rt, trees), rt.target_alt, floor,
-                             accuracy)
+                             accuracy, target)
 
 
 @app.post("/api/coverage", dependencies=[Depends(json_post_guard)])
 async def post_coverage(_: AdminDep, body: layout.Layout, rt: RuntimeDep, floor: bool = False,
-                        trees: bool = False, accuracy: bool = False) -> dict[str, Any]:
+                        trees: bool = False, accuracy: bool = False, target: DroneSize = "micro") -> dict[str, Any]:
     """Що покриває ця розстановка в буферній зоні (клітинки з класом). Нічого не змінює: лише рахує для підсвітки в редакторі.
     Лише для admin (інструмент редактора), але в журнал не пишеться: стану не змінює, а редактор кличе його щокілька сотень мс
     під час перетягування, і журнал (та SQLite-коміти в циклі подій) потонули б у попередніх переглядах."""
-    return coverage.coverage(layout.build(body), None, coverage_sight(rt, trees), rt.target_alt, floor, accuracy)
+    return coverage.coverage(layout.build(body), None, coverage_sight(rt, trees), rt.target_alt, floor, accuracy, target)
 
 
 @app.delete("/api/layout", dependencies=[Depends(same_origin_guard)])

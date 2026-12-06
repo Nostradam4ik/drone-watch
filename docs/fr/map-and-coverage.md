@@ -224,6 +224,35 @@ l'éditeur, un capteur à secteur porte une poignée blanche sur son axe de vis�
 propose un « radar sectoriel 120° » générique (paramètres du radar moyen ; aucun modèle précis). En `mode: live`, le secteur se
 règle avec `heading_deg` et `fov_deg` à côté du capteur (360 par défaut, tout autour) ; l'émulateur les lit dans `/api/config`.
 
+## Probabilité de détection et taille du drone
+
+Un capteur ne voit pas un drone avec la même probabilité à toute distance. Le simulateur, l'émulateur et la couverture
+utilisent l'équation radar : le rapport signal sur bruit décroît en R⁴ pour un radar (aller et retour) et en R² pour les
+capteurs RF et acoustiques (ils reçoivent ce que le drone émet). Le drone est une cible fluctuante (Swerling I), donc pour une
+détection Pd = Pfa^(1/(1+SNR)). Étalonnage : à la `max_range` du capteur, pour le drone de référence, Pd vaut le `pd` du
+catalogue. Plus près elle est plus haute, plus loin elle chute : un radar à pd 0,9 à 1500 m a 0,99 à 750 m et 0,22 à 3000 m
+(où `max_range` le coupe de toute façon).
+
+La taille du drone change ce que voit un radar (pas le RF ni le son). Les classes et leur visibilité relative viennent de la
+fiche IRIS (essais réels) : nano (jusqu'à 250 g) 1,1 km, micro (0,9 kg) 3,1 km, mini (2,9 kg) 3,7 km, petits avions et type
+Shahed 7,6 km. Avec R⁴, un nano est environ 63 fois moins visible qu'un micro. La loi en R⁴ elle-même est confirmée par la
+fiche Blighter : ses portées pour une SER de 0,01, 0,1, 1 et 10 m² diffèrent exactement de la racine quatrième de la SER.
+Chaque drone du catalogue a une classe (hypothèse d'après le type et la taille, pas une SER mesurée ; en cas de doute, la
+classe inférieure, pour ne pas surestimer la couverture).
+
+Le bruit de mesure vaut au mieux celui de la fiche (il ne s'améliore pas de près). Quand le signal est plus faible que pour le
+drone de référence à `max_range`, l'erreur croît en 1/√SNR : un petit drone lointain est localisé plus grossièrement.
+
+La légende a un choix de taille de drone (`/api/coverage?target=nano|micro|mini|small`, micro par défaut). Une cellule compte
+comme vue par un radar s'il détecte ce drone au moins un balayage sur deux (Pd ≥ 0,5). Par exemple, un radar de 1500 m ne voit
+un nano aussi souvent que jusqu'à environ 860 m. La carte de précision utilise le même modèle de bruit.
+
+Hypothèses : le drone de référence de chaque `max_range` est un micro (IRIS le dit ; EchoGuard et Blighter citent un DJI
+Phantom, proche du micro ; capteurs génériques par hypothèse) ; Pfa = 1e-6 par cellule de résolution (valeur de manuel, aucune
+fiche ne la donne) ; le `pd` à `max_range` reste une hypothèse (aucune fiche ne donne de probabilité avec sa portée). Le
+pisteur utilise toujours le bruit de la fiche : de vrais radars peuvent fournir le SNR par détection, les nôtres non, donc
+pour une cible faible le pisteur est un peu trop confiant.
+
 ## Faisceau vertical
 
 Un radar ne voit aussi que dans un faisceau vertical : largeur `vfov_deg` (d'après la fiche technique) et inclinaison

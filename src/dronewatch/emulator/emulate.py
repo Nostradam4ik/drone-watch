@@ -163,6 +163,18 @@ def in_sector(sensor: SensorInfo, x: float, y: float) -> bool:
     return abs(off) <= fov / 2
 
 
+PFA = 1e-6   # як у dronewatch.fusion.detection (емулятор свідомо без залежностей від пакета)
+
+
+def pd_at(sensor: SensorInfo, r: float, pd_ref: float) -> float:
+    """Ймовірність виявлення на відстані r: pd_ref на max_range датчика, ближче більша, далі менша (ціль Swerling I,
+    сигнал/шум ∝ 1/R⁴ для радара й 1/R² для RF і звуку). Розмір дрона емулятор не враховує: усі як еталонний."""
+    if pd_ref >= 1.0 or pd_ref <= 0.0:
+        return min(max(pd_ref, 0.0), 1.0)
+    snr = (math.log(PFA) / math.log(pd_ref) - 1.0) * (sensor["max_range"] / max(r, 1.0)) ** (4 if sensor["kind"] == "radar" else 2)
+    return PFA ** (1.0 / (1.0 + snr))
+
+
 def in_vertical_beam(sensor: SensorInfo, pos: Point) -> bool:
     """Чи в вертикальному промені датчика ціль (висота над землею pos[2], датчик на своїй висоті height). Без vfov_deg у конфігу
     (старий сервіс) промінь не обмежений."""
@@ -324,7 +336,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--count", type=int, default=8, help="кількість дронів (для swarm)")
     ap.add_argument("--duration", type=float, default=0, help="тривалість, с (0 = до кінця сценарію)")
     ap.add_argument("--period", type=float, default=0.5, help="як часто датчики видають вимірювання, с")
-    ap.add_argument("--pd", type=float, default=0.85, help="ймовірність, що датчик побачить ціль за скан")
+    ap.add_argument("--pd", type=float, default=0.85,
+                    help="ймовірність, що датчик побачить ціль за скан на межі своєї дальності (ближче більша)")
     ap.add_argument("--clutter", type=float, default=0.3, help="середня кількість хибних детекцій за скан на датчик")
     ap.add_argument("--only", help="емулювати лише ці датчики (через кому), решта «відмовила»")
     ap.add_argument("--bias", action="append", help="систематична похибка: rf1=3 або radar1=8,1,0.5")
@@ -457,8 +470,9 @@ def scan_events(a: argparse.Namespace, rng: random.Random, sensors: list[SensorI
             if not tg.active(el):
                 continue
             p = tg.pos(el)
-            if (math.hypot(p[0] - s["pos"][0], p[1] - s["pos"][1]) > s["max_range"] or not in_sector(s, p[0], p[1])
-                    or not in_vertical_beam(s, p) or rng.random() > a.pd):
+            dist = math.hypot(p[0] - s["pos"][0], p[1] - s["pos"][1])
+            if (dist > s["max_range"] or not in_sector(s, p[0], p[1])
+                    or not in_vertical_beam(s, p) or rng.random() > pd_at(s, dist, a.pd)):
                 continue
             ev: Event = {"sensor_id": s["id"], "ts": time.time(), **measure(rng, s, p, bias, noise)}
             if tg.model and s["label"] == "rf":   # RF-детектор протоколів упізнає модель; радар і мікрофон цього не вміють
