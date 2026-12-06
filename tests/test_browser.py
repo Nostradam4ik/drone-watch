@@ -52,9 +52,9 @@ def login_json(base: str, role: str, path: str) -> Any:
     """Входить через /api/login і віддає JSON за `path` (конфіг потрібен тестам до відкриття сторінки)."""
     req = urllib.request.Request(base + "/api/login", data=json.dumps({"username": role, "password": PASSWORD}).encode(),
                                  headers={"Content-Type": "application/json", "Origin": base})
-    with urllib.request.urlopen(req, timeout=5) as r:
+    with urllib.request.urlopen(req, timeout=30) as r:   # вхід хешує пароль: на завантаженій машині довше за 5 с (було нестійке)
         cookie = r.headers["Set-Cookie"].split(";")[0]
-    with urllib.request.urlopen(urllib.request.Request(base + path, headers={"Cookie": cookie}), timeout=5) as r:
+    with urllib.request.urlopen(urllib.request.Request(base + path, headers={"Cookie": cookie}), timeout=30) as r:
         return json.load(r)
 
 
