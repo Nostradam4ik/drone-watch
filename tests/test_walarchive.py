@@ -1,0 +1,170 @@
+"""Безперервний архів WAL: закриті сегменти шифруються age, пропуски й підміна видно в перевірці.
+
+Потрібні програми age й age-keygen (без бази). DW_REQUIRE_BACKUP=1 (CI) перетворює пропуск на збій."""
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from dronewatch.service import backup, walarchive
+
+
+@pytest.fixture
+def env(tmp_path):
+    missing = [t for t in ("age", "age-keygen") if not shutil.which(t)]
+    if missing:
+        why = f"немає програм: {', '.join(missing)}"
+        if os.environ.get("DW_REQUIRE_BACKUP") == "1":
+            pytest.fail(why)
+        pytest.skip(why)
+    key = tmp_path / "key.txt"
+    subprocess.run(["age-keygen", "-o", str(key)], check=True, capture_output=True)
+    recipient = subprocess.run(["age-keygen", "-y", str(key)], check=True, capture_output=True, text=True).stdout.strip()
+
+    class Env:
+        pass
+
+    e = Env()
+    e.inp, e.out, e.key, e.recipient = tmp_path / "in", tmp_path / "wal", key, recipient
+    e.inp.mkdir()
+    e.put = lambda name, data=b"wal-bytes": (e.inp / name).write_bytes(data)
+    e.ship = lambda: walarchive.ship_closed(e.inp, e.out, recipient)
+    e.status = lambda max_age=300.0, now=None: walarchive.wal_status(e.out, max_age, now)
+    return e
+
+
+def seg(timeline: int, n: int) -> str:
+    return f"{timeline:08X}{n // 256:08X}{n % 256:08X}"
+
+
+def decrypt(env, path: Path) -> bytes:
+    return subprocess.run(["age", "--decrypt", "-i", str(env.key), str(path)], check=True, capture_output=True).stdout
+
+
+def test_closed_segment_is_encrypted_and_plaintext_removed(env):
+    env.put(seg(1, 3), b"secret wal")
+    assert env.ship() == [seg(1, 3)]
+    enc = env.out / "00000001" / (seg(1, 3) + ".age")
+    assert enc.read_bytes().startswith(b"age-encryption.org/") and b"secret wal" not in enc.read_bytes()
+    assert not (env.inp / seg(1, 3)).exists()
+    meta = json.loads((env.out / "00000001" / (seg(1, 3) + ".age.json")).read_text())
+    assert meta["size"] == enc.stat().st_size and meta["sha256"] == backup.sha256_of(enc)
+
+
+def test_decrypted_segment_equals_original(env):
+    env.put(seg(1, 3), b"\x00\x01payload" * 1000)
+    env.ship()
+    assert decrypt(env, env.out / "00000001" / (seg(1, 3) + ".age")) == b"\x00\x01payload" * 1000
+
+
+def test_partial_without_newer_timeline_is_left_alone(env):
+    env.put(seg(1, 4) + ".partial")
+    assert env.ship() == []
+    assert (env.inp / (seg(1, 4) + ".partial")).exists() and not list(env.out.glob("*/*"))
+
+
+def test_partial_is_shipped_when_a_newer_timeline_covers_it(env):
+    env.put(seg(1, 4) + ".partial", b"old timeline tail")
+    env.put(seg(2, 4), b"new timeline")
+    env.put("00000002.history", b"1\t0/4006750\tno recovery target specified\n")
+    shipped = env.ship()
+    assert sorted(shipped) == sorted([seg(1, 4) + ".partial", seg(2, 4), "00000002.history"])
+    assert decrypt(env, env.out / "00000001" / (seg(1, 4) + ".partial.age")) == b"old timeline tail"
+    assert not (env.inp / (seg(1, 4) + ".partial")).exists()
+
+
+def test_history_file_is_shipped(env):
+    env.put("00000002.history", b"history")
+    assert env.ship() == ["00000002.history"]
+    assert decrypt(env, env.out / "00000002" / "00000002.history.age") == b"history"
+
+
+def test_shipping_twice_is_a_noop(env):
+    env.put(seg(1, 3))
+    env.ship()
+    before = (env.out / "00000001" / (seg(1, 3) + ".age")).read_bytes()
+    assert env.ship() == []
+    assert (env.out / "00000001" / (seg(1, 3) + ".age")).read_bytes() == before
+
+
+def test_unrelated_files_are_ignored(env):
+    env.put("notes.txt")
+    env.put("0000000100000000000000G1")
+    assert env.ship() == []
+    assert (env.inp / "notes.txt").exists()
+
+
+def test_contiguous_archive_is_ok(env):
+    for n in range(5, 9):
+        env.put(seg(1, n))
+    env.ship()
+    s = env.status()
+    assert s["segments"] == 4 and s["newest"] == seg(1, 8) and s["gaps"] == []
+
+
+def test_gap_is_reported(env):
+    for n in (5, 6, 8):
+        env.put(seg(1, n))
+    env.ship()
+    with pytest.raises(backup.BackupError, match=seg(1, 7)):
+        env.status()
+
+
+def test_gap_across_a_log_boundary_is_reported(env):
+    for n in (254, 255, 257):   # 0xFE, 0xFF, 0x101: нема 0x100
+        env.put(seg(1, n))
+    env.ship()
+    with pytest.raises(backup.BackupError, match=seg(1, 256)):
+        env.status()
+
+
+def test_new_timeline_without_history_file_is_reported(env):
+    env.put(seg(1, 4) + ".partial")
+    env.put(seg(2, 4))
+    env.ship()
+    with pytest.raises(backup.BackupError, match=r"00000002\.history"):
+        env.status()
+
+
+def test_failover_archive_is_ok(env):
+    env.put(seg(1, 3))
+    env.put(seg(1, 4) + ".partial")
+    env.put(seg(2, 4))
+    env.put(seg(2, 5))
+    env.put("00000002.history")
+    env.ship()
+    assert env.status()["gaps"] == []
+
+
+def test_tampered_newest_file_is_reported(env):
+    env.put(seg(1, 3))
+    env.ship()
+    path = env.out / "00000001" / (seg(1, 3) + ".age")
+    path.write_bytes(path.read_bytes()[:-1] + b"X")
+    with pytest.raises(backup.BackupError, match="пошкоджен"):
+        env.status()
+
+
+def test_truncated_old_file_is_reported(env):
+    for n in (3, 4, 5):
+        env.put(seg(1, n))
+    env.ship()
+    old = env.out / "00000001" / (seg(1, 3) + ".age")
+    old.write_bytes(old.read_bytes()[:-5])
+    with pytest.raises(backup.BackupError, match=seg(1, 3)):
+        env.status()
+
+
+def test_stale_archive_is_reported(env):
+    env.put(seg(1, 3))
+    env.ship()
+    with pytest.raises(backup.BackupError, match="застарів"):
+        env.status(max_age=300.0, now=__import__("time").time() + 3600)
+
+
+def test_empty_archive_is_reported(env):
+    with pytest.raises(backup.BackupError, match="архіву WAL немає"):
+        env.status()
