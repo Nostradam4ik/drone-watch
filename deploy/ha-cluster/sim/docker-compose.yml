@@ -123,21 +123,21 @@ services:
 
   # ---------- Redis і Sentinel ----------
   redis-a:
-    image: redis:7
+    image: redis:8
     network_mode: "service:node-a"
     restart: "no"
     entrypoint: ["/bin/sh", "/opt/dw/entrypoint.sh"]
     environment: {NODE_IP: "${A_IP}", REDIS_PASSWORD: "${REDIS_PASSWORD}"}
     volumes: ["../redis/entrypoint.sh:/opt/dw/entrypoint.sh:ro", "redis-a:/data", "./certs/node-a:/certs:ro"]
   redis-b:
-    image: redis:7
+    image: redis:8
     network_mode: "service:node-b"
     restart: "no"
     entrypoint: ["/bin/sh", "/opt/dw/entrypoint.sh"]
     environment: {NODE_IP: "${B_IP}", REDIS_PASSWORD: "${REDIS_PASSWORD}", REDIS_REPLICAOF: "${A_IP}"}
     volumes: ["../redis/entrypoint.sh:/opt/dw/entrypoint.sh:ro", "redis-b:/data", "./certs/node-b:/certs:ro"]
   sentinel-a:
-    image: redis:7
+    image: redis:8
     network_mode: "service:node-a"
     restart: "no"
     entrypoint: ["/bin/sh", "/opt/dw/entrypoint.sh"]
@@ -145,7 +145,7 @@ services:
     volumes: ["../sentinel/entrypoint.sh:/opt/dw/entrypoint.sh:ro", "sentinel-a:/data", "./certs/node-a:/certs:ro"]
     depends_on: [redis-a]
   sentinel-b:
-    image: redis:7
+    image: redis:8
     network_mode: "service:node-b"
     restart: "no"
     entrypoint: ["/bin/sh", "/opt/dw/entrypoint.sh"]
@@ -153,7 +153,7 @@ services:
     volumes: ["../sentinel/entrypoint.sh:/opt/dw/entrypoint.sh:ro", "sentinel-b:/data", "./certs/node-b:/certs:ro"]
     depends_on: [redis-b]
   sentinel-w:
-    image: redis:7
+    image: redis:8
     network_mode: "service:witness"
     restart: "no"
     entrypoint: ["/bin/sh", "/opt/dw/entrypoint.sh"]

@@ -58,7 +58,7 @@ services:
     depends_on: [etcd]
 
   redis:
-    image: redis:7
+    image: redis:8
     restart: unless-stopped
     entrypoint: ["/bin/sh", "/opt/dw/entrypoint.sh"]
     ports: ["${NODE_IP:?задайте NODE_IP у .env}:6379:6379"]
@@ -72,7 +72,7 @@ services:
       - ${CERTS_DIR:-./certs}:/certs:ro
 
   sentinel:
-    image: redis:7
+    image: redis:8
     restart: unless-stopped
     entrypoint: ["/bin/sh", "/opt/dw/entrypoint.sh"]
     ports: ["${NODE_IP:?задайте NODE_IP у .env}:26379:26379"]
