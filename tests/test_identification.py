@@ -222,3 +222,49 @@ def test_incident_journal_records_model_and_migrates_old_db(tmp_path):
     assert rows[0] == (None, None, None)
     assert rows[-1][0] == "geran-2" and rows[-1][2] == "enemy" and rows[-1][1].startswith("Герань")
     assert eng.alerts[0]["model"] == "geran-2"
+
+
+def run_late(models_by_step, steps=30, **engine_kwargs):
+    """Дрон іде до радара (тривога піднімається рано); RF називає модель за розкладом: models_by_step(i) -> ключ або None."""
+    clock = Clock()
+    clock_eng = make_engine(clock)
+    eng = Engine(clock_eng.sensors.values(), [Zone("z", 600, "WARNING")], clock=clock, min_age_s=0.0, **engine_kwargs)
+    rng = random.Random(3)
+    for i in range(steps):
+        eng.ingest(events_for(clock, [(-500 + 40 * i, 100.0, 60.0)], rng, [models_by_step(i)]))
+        eng.tick()
+        clock.now += 0.5
+    return eng
+
+
+def test_a_model_named_after_the_alert_is_added_to_the_alert_and_the_journal():
+    """Було: тривога, піднята до RF-ідентифікації, лишалась без моделі назавжди: і на екрані (після зникнення треку), і в журналі."""
+    eng = run_late(lambda i: "geran-2" if i >= 12 else None)
+    assert len(eng.alerts) == 1
+    a = eng.alerts[0]
+    assert a["model"] == "geran-2" and a["side"] == "enemy" and a["model_name"].startswith("Герань")
+    assert eng.db.execute("SELECT model, model_name, side FROM incidents").fetchall() == [(a["model"], a["model_name"], "enemy")]
+
+
+def test_a_model_already_in_the_alert_is_never_replaced_later():
+    eng = run_late(lambda i: "geran-2" if i < 8 else "anafi-usa")
+    assert eng.alerts[0]["model"] == "geran-2"
+    assert eng.db.execute("SELECT model, side FROM incidents").fetchall() == [("geran-2", "enemy")]
+
+
+def test_an_unidentified_target_leaves_the_alert_without_a_model():
+    eng = run_late(lambda i: None)
+    assert eng.alerts[0]["model"] is None
+    assert eng.db.execute("SELECT model, model_name, side FROM incidents").fetchall() == [(None, None, "unknown")]
+
+
+def test_a_review_by_the_operator_survives_the_model_being_added():
+    eng = run_late(lambda i: "geran-2" if i >= 12 else None, steps=8)   # тривога є, моделі ще нема
+    eng.review_incident(eng.alerts[0]["id"], "confirmed", "operator", "бачу")
+    rng = random.Random(4)
+    for i in range(8, 30):
+        eng.ingest(events_for(eng.clock, [(-500 + 40 * i, 100.0, 60.0)], rng, ["geran-2"]))
+        eng.tick()
+        eng.clock.now += 0.5
+    row = eng.db.execute("SELECT model, status, reviewed_by, review_note FROM incidents").fetchall()
+    assert row == [("geran-2", "confirmed", "operator", "бачу")]

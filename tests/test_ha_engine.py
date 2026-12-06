@@ -196,3 +196,31 @@ def test_activate_drops_stale_pending(tmp_path):
         a["ts"] -= engine_mod.MAX_PENDING_AGE_S + 100
     eng.activate(str(tmp_path / "ha.db"), 1)
     assert rows(tmp_path / "ha.db", "SELECT count(*) FROM incidents")[0][0] == 0 and eng.pending == []
+
+
+def test_a_pending_alert_gets_a_model_named_before_it_is_written(tmp_path):
+    from test_identification import events_for as ev
+    eng = make(tmp_path, standby=True)
+    rng = random.Random(3)
+    for i in range(30):
+        eng.ingest(ev(eng.clock, [(-500 + 40 * i, 100.0, 60.0)], rng, ["geran-2" if i >= 12 else None]))
+        eng.tick()
+        eng.clock.now += 0.5
+    assert eng.pending and eng.pending[0]["model"] == "geran-2"
+    eng.activate(str(tmp_path / "ha.db"), 1)
+    assert rows(tmp_path / "ha.db", "SELECT model, side FROM incidents") == [("geran-2", "enemy")]
+
+
+def test_a_written_alert_waits_for_the_model_when_the_lease_is_lost_and_never_crashes(tmp_path):
+    from test_identification import events_for as ev
+    eng = make(tmp_path, standby=False)
+    rng = random.Random(3)
+    for i in range(30):
+        if i == 10:
+            eng.deactivate()   # оренду втрачено, а RF ще не назвав модель
+        eng.ingest(ev(eng.clock, [(-500 + 40 * i, 100.0, 60.0)], rng, ["geran-2" if i >= 12 else None]))
+        eng.tick()
+        eng.clock.now += 0.5
+    a = eng.alerts[-1]
+    assert a["id"] > 0 and a["model"] is None, "без оренди журнал не чіпаємо, тривога чекає"
+    assert rows(tmp_path / "ha.db", "SELECT model FROM incidents") == [(None,)]
