@@ -1,14 +1,13 @@
 // ---------- карта ----------
 // Система координат датчиків — метри (схід, північ) від точки (0, 0). cfg.origin каже, де ця точка лежить на Землі.
 import { serverText, t } from "./i18n.js";
+import { frameFor } from "./geo.js";
 import { COLORS, LOST_SHORT, S, SIDE, sensorState, trails } from "./core.js";
 import { select } from "./dossier.js";
 import { addSensor, scheduleCoverage, setupSensorEditing } from "./editor.js";
 
-export const M_PER_DEG = 111320;
-export function toLL(x, y) {
-  const o = S.cfg.origin;
-  return [o.lon + x / (M_PER_DEG * Math.cos(o.lat * Math.PI / 180)), o.lat + y / M_PER_DEG];
+export function toLL(x, y) {   // метри (схід, північ) від origin -> [довгота, широта]; еліпсоїд WGS84, див. geo.js
+  return frameFor(S.cfg.origin).toLL(x, y);
 }
 function circleRing(cx, cy, r, n = 72) {
   const ring = [];

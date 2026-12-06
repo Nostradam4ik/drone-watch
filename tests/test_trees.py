@@ -4,6 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from dronewatch.fusion.sim import make_sensor
+from dronewatch.geo import LocalFrame
 from dronewatch.service import config, occlusion
 from dronewatch.service.app import app, build_runtime
 from dronewatch.service.coverage import coverage
@@ -98,9 +99,8 @@ def test_tile_reader_takes_tree_points_and_woods_but_not_scrub_or_street_lamps()
 
 
 def write_trees(path, height_m=0.0, marker=True):
-    lat0, lon0 = ORIGIN
-    dlat, dlon = 1 / 111320, 1 / (111320 * np.cos(np.radians(lat0)))
-    ring = np.array([[lon0 + x * dlon, lat0 + y * dlat] for x, y in [(-2000, -2000), (2000, -2000), (2000, 2000), (-2000, 2000)]])   # ліс довкола всіх датчиків демо
+    frame = LocalFrame(ORIGIN)
+    ring = np.array([frame.to_lonlat(x, y) for x, y in [(-2000, -2000), (2000, -2000), (2000, 2000), (-2000, 2000)]])   # ліс довкола всіх датчиків демо
     extra = {"trees": np.array([1])} if marker else {}
     np.savez(path, lonlat=ring, starts=np.array([0, 4]), height=np.full(1, height_m, np.float32),
              min_height=np.zeros(1, np.float32), **extra)
@@ -148,15 +148,13 @@ def test_asking_for_trees_without_a_usable_file_says_so(tmp_path, monkeypatch, c
 def test_thousands_of_single_trees_are_stamped_at_once_with_the_same_result(tmp_path, monkeypatch):
     """Перевірка контуру для кожного з тисяч дерев тримала сервер десятки секунд: кожна дрібна операція numpy віддає GIL, і
     поряд із потоком дашборда його доводиться щоразу чекати. Квадрат дерева дає той самий піксель і без перевірки."""
-    lat0, lon0 = ORIGIN
     rng = np.random.default_rng(1)
     centres = rng.uniform(-600, 600, (2000, 2))
-    half_lat, half_lon = TREE_SIZE_M / 2 / 111320, TREE_SIZE_M / 2 / (111320 * np.cos(np.radians(lat0)))
+    h = TREE_SIZE_M / 2
+    frame = LocalFrame(ORIGIN)
     rings = []
     for x, y in centres:
-        lon, lat = lon0 + x / (111320 * np.cos(np.radians(lat0))), lat0 + y / 111320
-        rings += [[lon - half_lon, lat - half_lat], [lon + half_lon, lat - half_lat],
-                  [lon + half_lon, lat + half_lat], [lon - half_lon, lat + half_lat]]
+        rings += [list(frame.to_lonlat(x + dx, y + dy)) for dx, dy in [(-h, -h), (h, -h), (h, h), (-h, h)]]
     np.savez(tmp_path / "t.npz", lonlat=np.array(rings), starts=np.arange(0, 4 * len(centres) + 1, 4),
              height=np.zeros(len(centres), np.float32), min_height=np.zeros(len(centres), np.float32), trees=np.array([1]))
     trees = load_trees(tmp_path / "t.npz", ORIGIN, 12.0)

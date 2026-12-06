@@ -547,7 +547,7 @@ def vendor(name: str) -> Response:   # бібліотеки віддаємо с�
 # Код і стилі самого дашборда. JS це ES-модулі: index.html підключає лише main.js, решту він тягне через import (сервер віддає
 # тільки файли з цього списку, тож новий модуль треба додати сюди).
 APP_FILES = {"dashboard.css": "text/css", **{f"{n}.js": "text/javascript" for n in
-             ("core", "map", "viewer3d", "dossier", "panels", "sound", "editor", "audit", "replay", "layout", "main",
+             ("core", "geo", "map", "viewer3d", "dossier", "panels", "sound", "editor", "audit", "replay", "layout", "main",
               "i18n", "lang_en", "lang_fr", "lang_uk")}}
 
 

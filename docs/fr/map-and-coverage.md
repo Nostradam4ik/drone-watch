@@ -8,6 +8,14 @@ Le tableau de bord affiche une vraie carte 3D autour du site (MapLibre). Le rég
 sur la Terre le point (0, 0) des coordonnées des capteurs (`position` est en mètres : est, nord). Par défaut : la tour Eiffel,
 à Paris.
 
+**Les coordonnées sont de vrais mètres.** Les degrés et les mètres sont convertis par une projection locale exacte sur
+l'ellipsoïde WGS84 (le même code côté serveur, `dronewatch/geo.py`, et dans le navigateur, `static/app/geo.js` ; un test les
+compare). Elle remplace une règle sphérique de 111 320 m par degré, qui à la latitude de Paris étirait l'axe nord de 0,10 % et
+raccourcissait l'axe est de 0,19 %, soit jusqu'à environ 6 m à 3 km. Cela compte quand on compare des pistes à un journal GPS
+(`dronewatch-gps2truth`) et quand bâtiments et relief doivent s'aligner sur les capteurs. Les positions des capteurs dans la
+configuration sont déjà en mètres et ne changent pas. L'erreur d'aller-retour est de quelques millimètres sur 5 km. Les fichiers
+de bâtiments, de relief et d'arbres stockent des degrés : ils n'ont pas besoin d'être reconstruits.
+
 La carte tient dans **un seul fichier à vous** au lieu de venir d'un serveur tiers : un serveur de tuiles externe voit quelle
 zone l'opérateur observe, et la carte disparaît sans Internet. Générez le fichier une fois, là où Internet est disponible :
 
