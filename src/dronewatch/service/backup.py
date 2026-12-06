@@ -232,6 +232,15 @@ def main(argv: list[str] | None = None) -> int:
     chk = sub.add_parser("check", help="чи є свіжа добра копія (для моніторингу)")
     chk.add_argument("--max-age-hours", type=float, default=26.0)
     chk.add_argument("--pulled", action="store_true", help="каталог другої машини: вік рахувати від отримання")
+    chk.add_argument("--wal-max-age-s", type=float, default=300.0,
+                     help="якщо в каталозі є wal/: найновіший сегмент не старший за це (archive_timeout 60 с)")
+    chk.add_argument("--wal-only", action="store_true", help="перевіряти лише архів WAL (для сервісу-приймача)")
+    ws = sub.add_parser("wal-ship", help="шифрувати закриті сегменти WAL з вхідної теки в архів (цикл, або --once)")
+    ws.add_argument("--in", dest="source", type=Path, required=True, help="тека pg_receivewal (tmpfs)")
+    ws.add_argument("--out", type=Path, required=True, help="архів WAL (зазвичай /backups/wal)")
+    ws.add_argument("--recipient", required=True, help="відкритий ключ age (age1...)")
+    ws.add_argument("--interval", type=float, default=5.0, help="пауза між проходами, с")
+    ws.add_argument("--once", action="store_true", help="один прохід і вихід")
     pul = sub.add_parser("pull", help="забрати копії з машини копій (на другій машині)")
     pul.add_argument("--from", dest="source", required=True, help="джерело rsync, напр. dwexport@10.10.0.4:")
     pul.add_argument("--ssh-key", type=Path, help="приватний ключ SSH для забирання (разом із --known-hosts)")
@@ -245,6 +254,8 @@ def main(argv: list[str] | None = None) -> int:
     a = p.parse_args(argv)
     if a.command == "check":   # healthcheck кожні кілька хвилин: нічого не надсилає
         return _check(a)
+    if a.command == "wal-ship":   # довгий цикл: збій одного проходу не зупиняє його, видно в логу й у перевірці архіву
+        return _wal_ship(a)
     try:
         code = _run(a) if a.command == "run" else _pull(a)
     except Exception:
@@ -259,14 +270,45 @@ def main(argv: list[str] | None = None) -> int:
 
 def _check(a: argparse.Namespace) -> int:
     from dronewatch.service.offsite import check_pulled  # тут, бо offsite сам імпортує цей модуль
+    from dronewatch.service.walarchive import wal_status
 
     try:
-        m = (check_pulled if a.pulled else check_fresh)(a.out, a.max_age_hours)
+        if not a.wal_only:
+            m = (check_pulled if a.pulled else check_fresh)(a.out, a.max_age_hours)
+            print(f"OK: {m['file']}, записів журналу дій {m.get('audit_rows')}")
+        wal = a.out / "wal"
+        if not a.pulled and (a.wal_only or wal.is_dir()):
+            w = wal_status(wal, a.wal_max_age_s)
+            print(f"OK: архів WAL, сегментів {w['segments']}, останній {w['newest']} ({w['age_s']:.0f} с тому)")
     except BackupError as e:
         print(f"ЗБІЙ КОПІЇ: {e}", file=sys.stderr)
         return 1
-    print(f"OK: {m['file']}, записів журналу дій {m.get('audit_rows')}")
     return 0
+
+
+def _wal_ship(a: argparse.Namespace) -> int:
+    from dronewatch.service.walarchive import ship_closed
+
+    try:
+        check_recipient(a.recipient)
+    except BackupError as e:
+        print(f"Помилка налаштування: {e}")
+        return 2
+    if not a.interval > 0:
+        print("Помилка налаштування: --interval має бути додатним")
+        return 2
+    while True:
+        try:
+            done = ship_closed(a.source, a.out, a.recipient)
+            if done:
+                print(f"wal-ship: збережено {len(done)}: {done[-1]}", flush=True)
+        except (BackupError, OSError) as e:   # шифрування чи диск: наступний прохід спробує знову
+            print(f"wal-ship: прохід не вдався: {e}", file=sys.stderr, flush=True)
+            if a.once:
+                return 1
+        if a.once:
+            return 0
+        time.sleep(a.interval)
 
 
 def _pull(a: argparse.Namespace) -> int:

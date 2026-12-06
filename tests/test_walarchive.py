@@ -168,3 +168,35 @@ def test_stale_archive_is_reported(env):
 def test_empty_archive_is_reported(env):
     with pytest.raises(backup.BackupError, match="архіву WAL немає"):
         env.status()
+
+
+# ---------- командний рядок ----------
+def test_wal_ship_once_ships_and_exits_zero(env, capsys):
+    env.put(seg(1, 3))
+    assert backup.main(["wal-ship", "--in", str(env.inp), "--out", str(env.out), "--recipient", env.recipient, "--once"]) == 0
+    assert (env.out / "00000001" / (seg(1, 3) + ".age")).is_file()
+    assert seg(1, 3) in capsys.readouterr().out
+
+
+def test_wal_ship_rejects_a_private_key_as_recipient(env, tmp_path):
+    secret = env.key.read_text().splitlines()[-1]   # AGE-SECRET-KEY-...
+    assert backup.main(["wal-ship", "--in", str(env.inp), "--out", str(env.out), "--recipient", secret, "--once"]) == 2
+
+
+def test_check_wal_only_ok_and_stale(env, capsys):
+    env.put(seg(1, 3))
+    env.ship()
+    assert backup.main(["check", "--out", str(env.out.parent), "--wal-only"]) == 0
+    assert "архів WAL" in capsys.readouterr().out
+    assert backup.main(["check", "--out", str(env.out.parent), "--wal-only", "--wal-max-age-s", "0.000001"]) == 1
+    assert "застарів" in capsys.readouterr().err
+
+
+def test_check_wal_only_without_archive_fails(env, capsys):
+    assert backup.main(["check", "--out", str(env.out.parent), "--wal-only"]) == 1
+    assert "архіву WAL немає" in capsys.readouterr().err
+
+
+def test_check_without_wal_directory_keeps_the_dump_message(env, capsys):
+    assert backup.main(["check", "--out", str(env.out.parent)]) == 1
+    assert "копій немає" in capsys.readouterr().err
