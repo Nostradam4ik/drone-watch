@@ -163,6 +163,17 @@ def in_sector(sensor: SensorInfo, x: float, y: float) -> bool:
     return abs(off) <= fov / 2
 
 
+def in_vertical_beam(sensor: SensorInfo, pos: Point) -> bool:
+    """Чи в вертикальному промені датчика ціль (висота над землею pos[2], датчик на своїй висоті height). Без vfov_deg у конфігу
+    (старий сервіс) промінь не обмежений."""
+    vfov = sensor.get("vfov_deg", 180.0)
+    if vfov >= 180.0:
+        return True
+    tilt = sensor.get("tilt_deg", 0.0)
+    el = math.degrees(math.atan2(pos[2] - sensor.get("height", 0.0), math.hypot(pos[0] - sensor["pos"][0], pos[1] - sensor["pos"][1])))
+    return tilt - vfov / 2 <= el <= tilt + vfov / 2
+
+
 def clutter(rng: random.Random, sensor: SensorInfo) -> Event:
     fov = sensor.get("fov_deg", 360.0)
     az = rng.uniform(0, 360) if fov >= 360.0 else (sensor.get("heading_deg", 0.0) + rng.uniform(-fov / 2, fov / 2)) % 360.0
@@ -446,7 +457,8 @@ def scan_events(a: argparse.Namespace, rng: random.Random, sensors: list[SensorI
             if not tg.active(el):
                 continue
             p = tg.pos(el)
-            if math.hypot(p[0] - s["pos"][0], p[1] - s["pos"][1]) > s["max_range"] or not in_sector(s, p[0], p[1]) or rng.random() > a.pd:
+            if (math.hypot(p[0] - s["pos"][0], p[1] - s["pos"][1]) > s["max_range"] or not in_sector(s, p[0], p[1])
+                    or not in_vertical_beam(s, p) or rng.random() > a.pd):
                 continue
             ev: Event = {"sensor_id": s["id"], "ts": time.time(), **measure(rng, s, p, bias, noise)}
             if tg.model and s["label"] == "rf":   # RF-детектор протоколів упізнає модель; радар і мікрофон цього не вміють

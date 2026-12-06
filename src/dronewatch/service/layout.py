@@ -20,6 +20,7 @@ class PlacedSensor(BaseModel):
     y: float = Field(ge=-LIMIT_M, le=LIMIT_M)   # північ, м
     heading: float = Field(default=0.0, ge=0.0, lt=360.0)   # куди дивиться, компасні градуси; важливо лише для секторних типів
     height: float = Field(default=0.0, ge=0.0, le=300.0)    # висота над землею, м (дах, щогла): для лінії видимості
+    tilt: float = Field(default=0.0, ge=-45.0, le=90.0)     # нахил вертикального променя вгору від горизонту, градуси
 
     @field_validator("type")
     @classmethod
@@ -46,7 +47,7 @@ class Layout(BaseModel):
 
 
 def build(layout: Layout) -> list[Sensor]:
-    return [make_sensor(s.type, s.id, s.x, s.y, s.heading, s.height) for s in layout.sensors]
+    return [make_sensor(s.type, s.id, s.x, s.y, s.heading, s.height, s.tilt) for s in layout.sensors]
 
 
 # Охоронювані зони виводяться з радарів: навколо кожного радара буферна (увага) і критична (загроза) зона, радіус пропорційний
@@ -68,4 +69,5 @@ def derive_zones(sensors: list[Sensor]) -> list[Zone]:
 def type_catalog() -> list[dict[str, Any]]:
     """Палітра для дашборда: що можна поставити й чим типи відрізняються."""
     return [{"id": k, "name": v["name"], "label": v["label"], "max_range": v["max_range"], "sigma": list(v["sigma"]), "pd": v["pd"],
-             "fov_deg": v.get("fov_deg", 360.0), "real": v.get("real")} for k, v in SENSOR_TYPES.items()]
+             "fov_deg": v.get("fov_deg", 360.0), "vfov_deg": v.get("vfov_deg", 180.0), "real": v.get("real")}
+            for k, v in SENSOR_TYPES.items()]

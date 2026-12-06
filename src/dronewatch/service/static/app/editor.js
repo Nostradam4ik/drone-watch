@@ -68,7 +68,7 @@ const coverageUrl = () => {
   return "/api/coverage" + (q ? "?" + q : "");
 };
 let covSig = "", covPending = "", covTimer = null, covSeq = 0;   // covSig: намальоване, covPending: те, що зараз летить
-const covSignature = () => JSON.stringify([floorOn(), accOn(), treesOn(), S.cfg.sensors.map(s => [s.id, s.type, s.pos, s.heading_deg, s.height])]);
+const covSignature = () => JSON.stringify([floorOn(), accOn(), treesOn(), S.cfg.sensors.map(s => [s.id, s.type, s.pos, s.heading_deg, s.height, s.tilt_deg])]);
 
 function clearCoverage() {
   if (S.map && S.map.getSource("coverage")) S.map.getSource("coverage").setData(fc([]));
@@ -200,7 +200,7 @@ export async function reloadConfig() {
 // Тіло PUT /api/layout і POST /api/coverage: висота йде разом з рештою, інакше збереження скинуло б її в нуль
 function layoutBody() {
   return { sensors: S.cfg.sensors.map(s => ({ id: s.id, type: s.type, x: round1(s.pos[0]), y: round1(s.pos[1]),
-                                              heading: (s.heading_deg || 0) % 360, height: s.height || 0 })) };
+                                              heading: (s.heading_deg || 0) % 360, height: s.height || 0, tilt: s.tilt_deg || 0 })) };
 }
 
 export function setSensorHeight(id, value) {
@@ -208,6 +208,14 @@ export function setSensorHeight(id, value) {
   const h = Math.min(300, Math.max(0, Number.isFinite(value) ? round1(value) : 0));
   if (h === (s.height || 0)) return;
   s.height = h;
+  scheduleCoverage(); commitLayout();
+}
+
+export function setSensorTilt(id, value) {
+  const s = S.cfg.sensors.find(x => x.id === id); if (!s) return;
+  const v = Math.min(90, Math.max(-45, Number.isFinite(value) ? round1(value) : 0));
+  if (v === (s.tilt_deg || 0)) return;
+  s.tilt_deg = v;
   scheduleCoverage(); commitLayout();
 }
 
@@ -240,7 +248,8 @@ export function addSensor(lngLat) {
   const cz = S.cfg.zones.length ? [S.cfg.zones.reduce((a, z) => a + z.center[0], 0) / S.cfg.zones.length, S.cfg.zones.reduce((a, z) => a + z.center[1], 0) / S.cfg.zones.length] : [0, 0];
   const heading = Math.hypot(cz[0] - x, cz[1] - y) < 10 ? 0 : round1((Math.atan2(cz[0] - x, cz[1] - y) * 180 / Math.PI + 360) % 360);
   S.cfg.sensors.push({ id: prefix + n, type: info.id, kind: info.label === "radar" ? "radar" : "bearing", label: info.label, pos: [x, y],
-                     max_range: info.max_range, fov_deg: info.fov_deg, heading_deg: heading, height: 0, sigma: info.sigma, pd: info.pd });
+                     max_range: info.max_range, fov_deg: info.fov_deg, heading_deg: heading, height: 0, vfov_deg: info.vfov_deg ?? 180, tilt_deg: 0,
+                     sigma: info.sigma, pd: info.pd });
   pushSensors(); previewZones(); commitLayout();
 }
 
@@ -338,8 +347,9 @@ document.getElementById("sensors").addEventListener("click", e => {
   pushSensors(); previewZones(); commitLayout();
 });
 document.getElementById("sensors").addEventListener("change", e => {
-  const inp = e.target.closest("input[data-h]"); if (!inp || !S.editing) return;
-  setSensorHeight(inp.dataset.h, inp.valueAsNumber);
+  const inp = e.target.closest("input[data-h], input[data-tilt]"); if (!inp || !S.editing) return;
+  if (inp.dataset.tilt) setSensorTilt(inp.dataset.tilt, inp.valueAsNumber);
+  else setSensorHeight(inp.dataset.h, inp.valueAsNumber);
   inp.blur();   // після blur renderSensors знову малює список, уже з прийнятим (обрізаним до 0..300) значенням
   renderSensors(S.state ? S.state.sensors || [] : []);
 });

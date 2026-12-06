@@ -209,9 +209,24 @@ class Tracker:
 
     def _cover_radars(self, tr: Track) -> list[Sensor]:
         """Справні радари, у зоні покриття яких зараз трек. Відмовлений радар (self.down) цілі «не бачить» нормально,
-        тож його мовчання не доказ, що ціль хибна, і правила «обовʼязкове радарне підтвердження» на нього не діють."""
+        тож його мовчання не доказ, що ціль хибна, і правила «обовʼязкове радарне підтвердження» на нього не діють.
+        Вертикальний промінь див. _beam_obliges."""
         return [r for r in self.radars
-                if r.name not in self.down and np.linalg.norm(tr.x[:3] - r.pos) < RADAR_COVER * r.max_range and r.in_fov(tr.x)]
+                if r.name not in self.down and np.linalg.norm(tr.x[:3] - r.pos) < RADAR_COVER * r.max_range and r.in_fov(tr.x)
+                and self._beam_obliges(r, tr)]
+
+    @staticmethod
+    def _beam_obliges(r: Sensor, tr: Track) -> bool:
+        """Чи мусить радар бачити трек з огляду на свій вертикальний промінь (над вузьким променем біля радара «конус» без огляду).
+        Висоту треку колись міряв радар: зобовʼязаний, лише коли ціль напевно в промені (на краю він ловить її нестабільно, а
+        поза ним не бачить зовсім, і мовчання там не доказ, що цілі немає). Висоту знаємо лише з пеленгів (припущення,
+        сотня метрів невизначеності): зобовʼязаний, хіба що ціль напевно поза променем. Так хибний перетин пеленгів біля
+        радара й далі гине (fail-closed, як і для затулення будинками), а справжня ціль над радаром ні."""
+        if r.vfov >= np.pi - 1e-9:   # промінь не обмежений: як і раніше, зобовʼязаний
+            return True
+        if tr.kinds["radar"] > -1e8:
+            return r.surely_inside_vfov(tr.x, tr.P)
+        return not r.surely_outside_vfov(tr.x, tr.P)
 
     def in_radar_cover(self, tr: Track) -> bool:
         # Свідомо без будинків і рельєфу: якщо радар не бачить ціль через затулення,
@@ -415,7 +430,8 @@ class Tracker:
         не мав нового огляду. Такий скан не пропуск: не рахується ні в підтвердженні, ні в misses. Чверть періоду запасу, щоб
         огляд, який запізнився на скан, не став пропуском; далі справжні пропуски рахуються по одному на period."""
         periods = [r.period for r in self.radars
-                   if r.name not in self.down and np.linalg.norm(tr.x[:3] - r.pos) <= r.max_range and r.in_fov(tr.x)]
+                   if r.name not in self.down and np.linalg.norm(tr.x[:3] - r.pos) <= r.max_range and r.in_fov(tr.x)
+                   and self._beam_obliges(r, tr)]
         period = min(periods, default=0.0)
         if tr.updated or period <= dt:
             tr.counted_at = t
