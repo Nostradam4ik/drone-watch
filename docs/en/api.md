@@ -42,7 +42,7 @@ names in the incident log), so one server serves users in different languages. `
 | GET | `/api/state` | current tracks and sensor state |
 | GET | `/api/sensors` | sensor health: `OK` / `WAITING` / `LOST` |
 | GET | `/api/config` | sensors and zones |
-| GET | `/api/coverage` | zone coverage; `?floor=true`, `?accuracy=true`, `?trees=true` (see [map and coverage](map-and-coverage.md)) |
+| GET | `/api/coverage` | zone coverage; `?floor=true`, `?accuracy=true`, `?trees=true`, `?target=nano|micro|mini|small` (see [map and coverage](map-and-coverage.md)) |
 | GET | `/api/incidents` | alert log (SQLite; `DB_PATH`, default `./data/incidents.db`); `?status=new\|confirmed\|dismissed` |
 | POST | `/api/incidents/{id}/review` | operator decision `{status, note?}`: confirm or dismiss (author taken from the session, history kept). It only labels the alert: it suppresses no future alerts and changes neither tracker nor zones |
 | GET | `/api/incidents/{id}/replay` | replay record (target frames before and after the alert, plus sensor layout and zones at that time); 404 if there is none |

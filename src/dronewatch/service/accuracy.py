@@ -12,6 +12,7 @@ from collections.abc import Sequence
 import numpy as np
 from numpy.typing import NDArray
 
+from dronewatch.fusion import detection
 from dronewatch.fusion.models import Sensor
 
 PRIOR_H_M = 500.0   # апріорна невизначеність по горизонталі: стеля похибки, коли датчики не дають напрямку
@@ -40,9 +41,10 @@ def _information(s: Sensor, dx: Floats, dy: Floats, dz: Floats) -> Floats:
 
 
 def position_sigma(sensors: Sequence[Sensor], seen: Sequence[NDArray[np.bool_]], cx: Floats, cy: Floats,
-                   alt: float) -> tuple[Floats, Floats]:
+                   alt: float, rel: float = 1.0) -> tuple[Floats, Floats]:
     """(горизонтальна, вертикальна) похибка 1σ у метрах для цілі на висоті alt над точками (cx, cy); NaN там, де не бачить жоден.
-    seen[i]: які з точок бачить датчик i (дальність, сектор, лінія видимості). Горизонтальна це sqrt(σx² + σy²)."""
+    seen[i]: які з точок бачить датчик i (дальність, сектор, лінія видимості). Горизонтальна це sqrt(σx² + σy²).
+    rel: відносна помітність дрона (fusion.detection): слабший за еталон сигнал робить вимірювання радара шумнішими."""
     n = len(cx)
     info = np.zeros((n, 3, 3))
     any_seen = np.zeros(n, bool)
@@ -50,7 +52,9 @@ def position_sigma(sensors: Sequence[Sensor], seen: Sequence[NDArray[np.bool_]],
         if not mask.any():
             continue
         idx = np.flatnonzero(mask)
-        info[idx] += _information(s, cx[idx] - s.pos[0], cy[idx] - s.pos[1], alt - s.pos[2])
+        dx, dy, dz = cx[idx] - s.pos[0], cy[idx] - s.pos[1], alt - s.pos[2]
+        scale = detection.noise_scale(s.pd, s.max_range, s.exponent, np.sqrt(dx * dx + dy * dy + dz * dz), s.size_rel(rel))
+        info[idx] += _information(s, dx, dy, dz) / (scale ** 2)[:, None, None]
         any_seen[idx] = True
     info += np.diag([1 / PRIOR_H_M ** 2, 1 / PRIOR_H_M ** 2, 1 / PRIOR_V_M ** 2])
     cov = np.linalg.inv(info)

@@ -4,6 +4,7 @@ from typing import Any
 
 import numpy as np
 
+from dronewatch.fusion import detection
 from dronewatch.fusion.models import Floats, Sensor
 
 Waypoints = Sequence[Sequence[float | np.floating[Any]]]   # (час, x, y, z)
@@ -131,6 +132,7 @@ class Target:
     def __init__(self, name: str, waypoints: Waypoints, model: str | None = None) -> None:
         self.name = name
         self.model = model   # ключ моделі з service/catalog.py, яку «розпізнає» RF-датчик; None = без ідентифікації
+        self.rel = detection.rel_of(model)   # відносна помітність для радара (клас розміру); без моделі: еталонний дрон
         self.wp = np.array(waypoints, float)
 
     def active(self, t: float) -> bool:
@@ -193,9 +195,11 @@ def simulate(sensors: list[Sensor], targets: list[Target], duration: float = 90.
                 if not tg.active(tm):
                     continue
                 pos = tg.pos(tm)
-                if np.linalg.norm(pos - s.pos) > s.max_range or not s.in_beam(pos) or rng.random() > s.pd:
+                dist = float(np.linalg.norm(pos - s.pos))
+                # ймовірність і шум за відстанню й розміром дрона (fusion.detection); виклики ГВЧ ті самі, що зі сталою pd
+                if dist > s.max_range or not s.in_beam(pos) or rng.random() > s.pd_at(dist, tg.rel):
                     continue
-                z = s.h(np.concatenate([pos, np.zeros(3)])) + s.bias + rng.normal(0, s.sigma)
+                z = s.h(np.concatenate([pos, np.zeros(3)])) + s.bias + rng.normal(0, s.sigma_at(dist, tg.rel))
                 dets.append((s.name, z))
             for _ in range(rng.poisson(s.clutter_rate)):  # хибні детекції (птахи, відбиття, вітер)
                 az = rng.uniform(-np.pi, np.pi) if s.fov >= 2 * np.pi - 1e-9 else rng.uniform(s.heading - s.fov / 2, s.heading + s.fov / 2)

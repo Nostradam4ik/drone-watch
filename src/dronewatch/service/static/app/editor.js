@@ -62,13 +62,14 @@ const ACC = [
 ];
 const accColor = m => (m === null ? ACC[ACC.length - 1] : ACC.find(f => m <= f.max)).color;
 const accOn = () => document.getElementById("cov-acc").checked;
+const sizeOf = () => document.getElementById("cov-size").value;   // клас дрона: радар ловить малий дрон лише ближче
 const treesOn = () => document.getElementById("cov-trees").checked;
 const coverageUrl = () => {
-  const q = [floorOn() && "floor=true", accOn() && "accuracy=true", treesOn() && "trees=true"].filter(Boolean).join("&");
+  const q = [floorOn() && "floor=true", accOn() && "accuracy=true", treesOn() && "trees=true", sizeOf() !== "micro" && "target=" + sizeOf()].filter(Boolean).join("&");
   return "/api/coverage" + (q ? "?" + q : "");
 };
 let covSig = "", covPending = "", covTimer = null, covSeq = 0;   // covSig: намальоване, covPending: те, що зараз летить
-const covSignature = () => JSON.stringify([floorOn(), accOn(), treesOn(), S.cfg.sensors.map(s => [s.id, s.type, s.pos, s.heading_deg, s.height, s.tilt_deg])]);
+const covSignature = () => JSON.stringify([floorOn(), accOn(), treesOn(), sizeOf(), S.cfg.sensors.map(s => [s.id, s.type, s.pos, s.heading_deg, s.height, s.tilt_deg])]);
 
 function clearCoverage() {
   if (S.map && S.map.getSource("coverage")) S.map.getSource("coverage").setData(fc([]));
@@ -322,6 +323,9 @@ document.getElementById("catalog-body").addEventListener("dragstart", e => {
   });
 })();
 document.getElementById("cov-on").addEventListener("change", () => { clearCoverage(); scheduleCoverage(); });
+document.getElementById("cov-size").addEventListener("change", () => {
+  document.getElementById("cov-on").checked = true; clearCoverage(); scheduleCoverage();
+});
 for (const id of ["cov-floor", "cov-acc", "cov-trees"]) document.getElementById(id).addEventListener("change", e => {
   if (e.target.checked) document.getElementById("cov-on").checked = true;   // галочки міняють той самий шар підсвітки
   // висоти й точність показують різне в тих самих клітинках: одночасно лише одне

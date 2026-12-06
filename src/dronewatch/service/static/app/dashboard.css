@@ -160,7 +160,8 @@ h2.hd-sensors .linkbtn.on { background: var(--sensor); color: #04100d; border-co
 #catalog-body .sp, .sensor-spec { color: var(--muted); font-size: 11px; line-height: 1.5; padding: 4px 0 2px; }
 .sensor-spec { padding: 0 16px 8px 30px; border-left: 3px solid transparent; }
 .sensor { cursor: pointer; } .sensor:hover { background: #0f1822; }
-#cov-row, #cov-floor-row, #cov-trees-row { font-size: 11.5px; color: var(--text); display: flex; align-items: center; gap: 6px; cursor: pointer; }
+#cov-row, #cov-size-row, #cov-floor-row, #cov-acc-row, #cov-trees-row { font-size: 11.5px; color: var(--text); display: flex; align-items: center; gap: 6px; cursor: pointer; }
+#cov-size-row select { background: #0b1119; color: inherit; border: 1px solid #2a3544; border-radius: 4px; font: inherit; padding: 1px 3px; }
 #legend #cov-row { margin: 2px 0 1px; }
 #legend #cov-stats { min-width: 255px; }
 #cov-stats { display: grid; gap: 3px; font: 11px var(--face-data); color: var(--muted); }

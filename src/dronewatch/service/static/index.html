@@ -62,6 +62,7 @@
       <div class="tip" data-i18n="legend.tip">Rotate and tilt the map: right mouse button + move, or the ⟲ button on the right (then use the left button).</div>
       <label><input type="checkbox" id="fc-on" checked> <span data-i18n="legend.forecast">motion forecast: position in 5, 10, 15 s (estimate, circle = 1σ spread)</span></label>
       <label id="cov-row"><input type="checkbox" id="cov-on" checked> <span data-i18n="legend.coverage">show buffer zone coverage</span></label>
+      <label id="cov-size-row"><span data-i18n="legend.size">drone size for coverage</span> <select id="cov-size" aria-label="Drone size" data-i18n-aria="legend.size"><option value="nano" data-i18n="size.nano">nano (up to 250 g)</option><option value="micro" selected data-i18n="size.micro">micro (~0.9 kg)</option><option value="mini" data-i18n="size.mini">mini (~3 kg)</option><option value="small" data-i18n="size.small">small aircraft, Shahed type</option></select></label>
       <label id="cov-floor-row"><input type="checkbox" id="cov-floor"> <span data-i18n="legend.floor">show the height from which a drone is seen (radar or RF)</span></label>
       <label id="cov-acc-row"><input type="checkbox" id="cov-acc"> <span data-i18n="legend.acc">show how accurately a drone is located (theoretical, one scan)</span></label>
       <label id="cov-trees-row"><input type="checkbox" id="cov-trees"> <span data-i18n="legend.trees">what if trees block the view (assumption)</span></label>
