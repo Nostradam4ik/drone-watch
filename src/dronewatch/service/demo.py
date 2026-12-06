@@ -70,13 +70,17 @@ def rf_model(sensor: Sensor, z: Floats, truth: dict[str, Floats], models: dict[s
 
 
 class DemoSource:
-    def __init__(self, sensors: list[Sensor], seed: int = 1, duration: float = 110.0, dt: float = 0.5) -> None:
+    def __init__(self, sensors: list[Sensor], seed: int = 1, duration: float = 110.0, dt: float = 0.5,
+                 buildings: Buildings | None = None) -> None:
         self.sensors = {s.name: s for s in sensors}
+        self.buildings = buildings   # є будинки: дрони летять над дахами (lift_over_roofs); немає: траєкторії як у симуляторі
         self.seed, self.duration, self.dt = seed, duration, dt
         self.restart()
 
     def restart(self) -> None:
         self.targets = swarm_targets(models=True, dive=True)
+        if self.buildings is not None:
+            self.targets = [lift_over_roofs(t, self.buildings) for t in self.targets]
         self.models = {tg.name: tg.model for tg in self.targets}
         self.steps = simulate(list(self.sensors.values()), self.targets, duration=self.duration, dt=self.dt, seed=self.seed)
         self.i = 0

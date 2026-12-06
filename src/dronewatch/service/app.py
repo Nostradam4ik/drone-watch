@@ -258,7 +258,8 @@ def build_runtime(cfg: config.Config) -> Runtime:
         engine.calibration = {"done": True, "note": "еталонний політ + компенсація затримок"}
     else:
         engine.calibration = config.calibration_note(cfg)
-    rt = Runtime(engine=engine, demo=demo, db_path=db_path, store=store, demo_src=DemoSource(sensors) if demo else None,
+    demo_src = DemoSource(sensors, buildings=los.buildings if los is not None else None) if demo else None
+    rt = Runtime(engine=engine, demo=demo, db_path=db_path, store=store, demo_src=demo_src,
                  mqtt=build_mqtt(cfg, engine), ai=build_ai(cfg),
                  map_file=map_file if map_file.is_file() else None, map_online=cfg.map.online_tiles,
                  los=los, target_alt=cfg.map.target_alt_m, trees=load_tree_file(cfg))

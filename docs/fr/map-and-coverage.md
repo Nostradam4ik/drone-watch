@@ -49,6 +49,10 @@ Avec Docker, `docker compose --profile sandbox up -d --build` lance une démo su
 configuration `deploy/config.demo.yaml`, sans utilisateurs, donc en lecture seule) à côté du service réel sur le port 8000.
 Sans Docker : `python -m uvicorn dronewatch.service.app:app --port 8001`.
 
+Quand le fichier des bâtiments (`map.buildings`) est chargé, les drones simulés de la démo volent au moins 5 m au-dessus du toit
+qui est sous eux : ils ne traversent pas les bâtiments, et un piqué se termine sur le toit. Le sol de la démo est plat, la hauteur
+du toit est donc mesurée à partir de zéro. Sans le fichier, les vols restent inchangés.
+
 ## Couverture de la zone tampon
 
 La zone tampon est toujours colorée selon la couverture, en mode démo comme en mode réel (`GET /api/coverage` pour les capteurs

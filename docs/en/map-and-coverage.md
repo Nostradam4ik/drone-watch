@@ -43,6 +43,10 @@ With Docker, `docker compose --profile sandbox up -d --build` starts a demo at h
 configuration `deploy/config.demo.yaml`, no users, so view only) next to the main live service on port 8000. Without Docker:
 `python -m uvicorn dronewatch.service.app:app --port 8001`.
 
+When the buildings file (`map.buildings`) is loaded, the simulated demo drones fly at least 5 m above the roof under them, so
+they do not pass through buildings; a dive ends on the roof. The demo ground is flat, so roof height is measured from zero.
+Without the file the flights are unchanged.
+
 ## Coverage of the buffer zone
 
 The buffer zone is always highlighted by coverage, in demo and live modes (`GET /api/coverage` for the current sensors,
