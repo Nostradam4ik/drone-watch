@@ -26,6 +26,9 @@ FAST_V_STD = 100.0
 # Друга спроба діє лише на НАСТУПНОМУ звіті того самого радара і не пізніше за стільки секунд (радар на 1 Гц). Без цих меж
 # старі одиночні відмітки склеювались із хибними й сусідніми, і в рої хибних треків ставало вдвічі більше.
 FAST_MAX_GAP_S = 1.0
+# Радар швидший за скан: відмітки одного скану, що далі за стільки метрів від нового треку, його повтором не вважаються (швидка ціль
+# зсувається не більше ніж на ~150 м за скан 0,5 с).
+FAST_REPEAT_REACH = 200.0
 BIAS_RATE = 0.02            # швидкість навчання онлайн-оцінки bias
 # Частка дальності радара, де він ЗОБОВʼЯЗАНИЙ бачити ціль: лише там його мовчання робить трек підозрілим (RADAR_MISS_LIMIT,
 # engine.require_radar). Запас 10% навмисний: на краю дальності радар ловить ціль нестабільно, і суворе правило вбивало б
@@ -253,15 +256,8 @@ class Tracker:
             # radar: непривʼязані детекції стають кандидатами на нові треки
             if s.kind == "radar":
                 used |= self._associate_fast(s, zs, zage, t, used)
-                for i, z in enumerate(zs):
-                    if i not in used:
-                        if len(self.tracks) >= self.max_tracks:
-                            self.dropped["tracks_capped"] += 1
-                            continue
-                        tr = self._init_from_radar(s, z, t, float(zage[i]))
-                        if not self._near_existing(tr.x[:3]):
-                            tr.mark_hit(s, t)
-                            self.tracks.append(tr)
+                used |= self._associate_repeats(s, zs, zage, t, used)
+                self._spawn_from_radar(s, zs, zage, t, used)
 
         self._triangulate(leftovers_bearing, t)
         self._lifecycle(t, dt)
@@ -287,6 +283,66 @@ class Tracker:
         if s.kind == "bearing":
             leftovers_bearing.extend((s, z, float(ages[j])) for j, z in enumerate(zs) if j not in used)
         return used
+
+    def _attach_rounds(self, s: Sensor, zs: list[Floats], ages: Floats, t: float, free: list[int],
+                       tracks: list[Track]) -> set[int]:
+        """Віддає вільні відмітки (індекси free) трекам `tracks` раундами: за раунд не більше одного оновлення на трек і однієї
+        відмітки на оновлення, раундів стільки, скільки відміток на ціль. Кожна відмітка йде зі своїм віком, а прогноз
+        фільтра відкочується на цей вік, тож порядок відміток не важить. Повертає індекси привʼязаних."""
+        taken: set[int] = set()
+        thr = chi2.ppf(GATE_P, s.dim)
+        while free and tracks:
+            Z, A = np.array([zs[j] for j in free]), ages[free]
+            cost = np.full((len(tracks), len(free)), BIG)
+            for i, tr in enumerate(tracks):
+                d2, c = tr.gate_costs(s, Z, A)
+                cost[i, d2 <= thr] = c[d2 <= thr]
+            hits = [(i, j) for i, j in zip(*linear_sum_assignment(cost)) if cost[i, j] < BIG]
+            if not hits:
+                break
+            for i, j in hits:
+                tracks[i].update(s, zs[free[j]], t, float(A[j]))
+                taken.add(free[j])
+            free = [k for k in free if k not in taken]
+        return taken
+
+    def _associate_repeats(self, s: Sensor, zs: list[Floats], ages: Floats, t: float, used: set[int]) -> set[int]:
+        """Радар швидший за скан дає за скан кілька відміток однієї цілі (10 Гц при scan_dt 0,5 с: пʼять). Перший прохід бере
+        одну на трек, решта лишалась вільною й ставала новими треками. Тут вони йдуть тим самим трекам ще раз."""
+        # лише трекам, яких у цьому скані вже оновив радар: повтор відмітки належить цілі, яку він щойно бачив. Усім трекам було б
+        # дорого в потопі хибних відміток (кожен раунд рахує ворота всіх треків проти всіх вільних відміток)
+        seen = [tr for tr in self.tracks if tr.updated and tr.radar_hit]
+        return self._attach_rounds(s, zs, ages, t, [j for j in range(len(zs)) if j not in used], seen)
+
+    def _spawn_from_radar(self, s: Sensor, zs: list[Floats], ages: Floats, t: float, used: set[int]) -> None:
+        """Вільні відмітки радара стають новими треками, від найстарішої. Решта відміток того ж скану, що лежать близько до
+        нового треку (за час між відмітками швидка ціль зсувається на десятки метрів), йдуть йому як друга відмітка за
+        припущенням швидкої цілі, а не стають двійниками."""
+        free = sorted((j for j in range(len(zs)) if j not in used), key=lambda j: -float(ages[j]))
+        if not free:
+            return
+        # положення відміток у просторі: відсів «близько до нового треку» без воріт, бо в потопі хибних відміток їх сотні
+        R = np.array([zs[j] for j in free])
+        ce, se = np.cos(R[:, 2]), np.sin(R[:, 2])
+        where = s.pos + R[:, :1] * np.column_stack([ce * np.cos(R[:, 1]), ce * np.sin(R[:, 1]), se])
+        place = dict(zip(free, where))
+        while free:
+            j = free.pop(0)
+            if len(self.tracks) >= self.max_tracks:
+                self.dropped["tracks_capped"] += 1
+                continue
+            tr = self._init_from_radar(s, zs[j], t, float(ages[j]))
+            if self._near_existing(tr.x[:3]):
+                continue
+            tr.mark_hit(s, t)
+            self.tracks.append(tr)
+            near = [k for k in free if np.linalg.norm(place[k] - tr.x[:3]) <= FAST_REPEAT_REACH]
+            if near:   # друга відмітка швидкої цілі, далі в треку вже є швидкість і решта йде звичайним проходом
+                paired = {near[n] for n in self._pair_fast(s, [zs[k] for k in near], ages[near], [tr], t)}
+                if paired:
+                    free = [k for k in free if k not in paired]
+                    rest = [k for k in near if k not in paired]
+                    free = [k for k in free if k not in self._attach_rounds(s, zs, ages, t, rest, [tr])]
 
     def _associate_fast(self, s: Sensor, zs: list[Floats], ages: Floats, t: float, used: set[int]) -> set[int]:
         """Друга спроба для детекцій радара, які не взяв жоден трек: чи це не швидка ціль із треку, що має лише одну детекцію
