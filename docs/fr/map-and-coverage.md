@@ -80,6 +80,23 @@ L'acoustique n'est pas comptée (rien ne la masque), le champ de vision vertical
 qu'une direction, et les parties de bâtiments en surplomb sont considérées comme pleines. Sans fichiers de bâtiments et de
 relief, la vue ne montre que la portée et le secteur, et le tableau de bord le dit.
 
+## Précision de localisation d'un drone
+
+Une autre case recolore la zone selon l'**erreur de position théorique** (1σ, en mètres) d'une cible à la hauteur de la
+couverture (`/api/coverage?accuracy=true`). C'est la borne de Cramér-Rao pour un seul balayage : chaque capteur qui voit la
+cellule ajoute son information de Fisher (distance, azimut et site pour un radar, azimut seul pour le RF et l'acoustique), et
+l'inverse de la somme donne la meilleure erreur qu'un estimateur puisse atteindre sans historique de mouvement. Tranches :
+jusqu'à 5, 10, 25, 50, 100 m, plus de 100 m (pas de position exploitable : par exemple un seul capteur de relèvement, qui ne
+donne pas la distance) et non vu. Le panneau affiche aussi la médiane.
+
+Ce qui n'est **pas** inclus : biais des capteurs, latence et coordonnées erronées des capteurs. C'est une borne pour des
+capteurs calibrés. `python -m dronewatch.fusion.accuracy_bench` fait tourner toute la chaîne (simulation des capteurs et
+pistage) sur une trajectoire connue et compare l'erreur réelle à cette borne. Sur les scénarios intégrés, le pistage reste
+sous la borne avec des capteurs idéaux (il moyenne dans le temps). Un décalage non calibré du radar (8 m en distance, 1° en
+azimut) pousse l'erreur à environ 1,6 fois la borne, et l'étalonnage par vol de référence la ramène dessous (environ 11,5 m
+avant, 4,9 m après, dans le scénario d'essaim). En pratique : se fier à la carte pour des capteurs calibrés, et calibrer par
+vol de référence.
+
 ## Et si les arbres masquaient la vue
 
 Une case distincte, décochée par défaut (`/api/coverage?trees=true`), recalcule la couverture et les hauteurs comme si les

@@ -73,6 +73,21 @@ Acoustic sensors are not counted (nothing occludes them), the radar's vertical f
 direction only, and overhanging parts of buildings are treated as solid. Without building and terrain files the view shows
 only range and sector, and the dashboard says so.
 
+## How accurately a drone is located
+
+Another checkbox recolours the zone by the **theoretical position error** (1σ, metres) of a target at the coverage height
+(`/api/coverage?accuracy=true`). It is the Cramér-Rao bound for a single scan: every sensor that sees the cell adds its
+Fisher information (range, azimuth and elevation for a radar, azimuth only for RF and acoustic), and the inverse of the sum
+is the best error any estimator could reach without motion history. Groups: up to 5, 10, 25, 50, 100 m, over 100 m (no usable
+fix: for example a single bearing sensor, which gives no distance) and not seen. The panel also shows the median.
+
+What it does **not** include: sensor bias, latency and wrong sensor coordinates. It is a bound for calibrated sensors.
+`python -m dronewatch.fusion.accuracy_bench` runs the whole pipeline (sensor simulation and tracker) against a known
+trajectory and compares the real error with this bound. On the built-in scenarios the tracker stays under the bound for
+ideal sensors (it averages over time). An uncalibrated radar offset (8 m in range, 1° in azimuth) pushes the error about
+1.6 times over it, and the reference-flight calibration brings it back under (about 11.5 m before, 4.9 m after, in the swarm
+scenario). In practice: trust the map for calibrated sensors, and calibrate with a reference flight.
+
 ## What if trees block the view
 
 A separate checkbox, off by default (`/api/coverage?trees=true`), recomputes coverage and heights as if trees and woods were
