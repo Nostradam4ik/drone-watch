@@ -23,6 +23,10 @@ services:
       BACKUP_RECIPIENT: ${BACKUP_RECIPIENT:?задайте BACKUP_RECIPIENT (відкритий ключ age1...) у .env}
       BACKUP_INTERVAL_S: ${BACKUP_INTERVAL_S:-86400}
       BACKUP_KEEP: ${BACKUP_KEEP:-14}
+      # Безперервний архів WAL і базові копії (PITR): BACKUP_WAL=1 вмикає щоденну базову копію разом із дампом.
+      BACKUP_WAL: ${BACKUP_WAL:-0}
+      BASEBACKUP_DSN: host=${A_IP},${B_IP} port=5432 user=dw_walrecv sslmode=verify-full sslrootcert=/certs/ca.crt target_session_attrs=read-write
+      DW_WALRECV_PASSWORD: ${DW_WALRECV_PASSWORD:-}
       DRONEWATCH_NOTIFY_URL: ${BACKUP_NOTIFY_URL:-}
       DRONEWATCH_HEARTBEAT_URL: ${BACKUP_HEARTBEAT_URL:-}
     volumes:

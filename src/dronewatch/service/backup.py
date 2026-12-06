@@ -234,7 +234,14 @@ def main(argv: list[str] | None = None) -> int:
     chk.add_argument("--pulled", action="store_true", help="каталог другої машини: вік рахувати від отримання")
     chk.add_argument("--wal-max-age-s", type=float, default=300.0,
                      help="якщо в каталозі є wal/: найновіший сегмент не старший за це (archive_timeout 60 с)")
+    chk.add_argument("--base-max-age-hours", type=float, default=26.0, help="якщо в каталозі є base/: найновіша базова копія не старша")
     chk.add_argument("--wal-only", action="store_true", help="перевіряти лише архів WAL (для сервісу-приймача)")
+    bb = sub.add_parser("basebackup", help="зробити й перевірити фізичну базову копію для PITR")
+    bb.add_argument("--dsn", required=True, help="DSN кластера під роллю dw_walrecv (пароль у DW_WALRECV_PASSWORD)")
+    bb.add_argument("--recipient", required=True, help="відкритий ключ age (age1...)")
+    bb.add_argument("--keep", type=int, default=14, help="скільки добрих базових копій зберігати")
+    bb.add_argument("--accept-history-change", action="store_true", help="одноразово: журнал законно не продовжує попередню копію")
+    bb.add_argument("--wal-wait-s", type=float, default=90.0, help="скільки чекати, поки приймач допише сегменти копії в архів")
     ws = sub.add_parser("wal-ship", help="шифрувати закриті сегменти WAL з вхідної теки в архів (цикл, або --once)")
     ws.add_argument("--in", dest="source", type=Path, required=True, help="тека pg_receivewal (tmpfs)")
     ws.add_argument("--out", type=Path, required=True, help="архів WAL (зазвичай /backups/wal)")
@@ -249,7 +256,7 @@ def main(argv: list[str] | None = None) -> int:
     pul.add_argument("--keep-days", type=float, default=30.0, help="скільки днів від отримання зберігати добрі копії")
     pul.add_argument("--max-age-hours", type=float, default=26.0)
     pul.add_argument("--max-size-mb", type=int, default=10240, help="більший файл не приймається")
-    for s in (run, chk, pul):
+    for s in (run, chk, pul, bb):
         s.add_argument("--out", type=Path, required=True, help="каталог копій")
     a = p.parse_args(argv)
     if a.command == "check":   # healthcheck кожні кілька хвилин: нічого не надсилає
@@ -257,7 +264,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.command == "wal-ship":   # довгий цикл: збій одного проходу не зупиняє його, видно в логу й у перевірці архіву
         return _wal_ship(a)
     try:
-        code = _run(a) if a.command == "run" else _pull(a)
+        code = {"run": _run, "pull": _pull, "basebackup": _basebackup}[a.command](a)
     except Exception:
         notify.failed(a.command, 1)
         raise
@@ -269,6 +276,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _check(a: argparse.Namespace) -> int:
+    from dronewatch.service.basebackup import check_base_fresh, describe
     from dronewatch.service.offsite import check_pulled  # тут, бо offsite сам імпортує цей модуль
     from dronewatch.service.walarchive import wal_status
 
@@ -276,6 +284,9 @@ def _check(a: argparse.Namespace) -> int:
         if not a.wal_only:
             m = (check_pulled if a.pulled else check_fresh)(a.out, a.max_age_hours)
             print(f"OK: {m['file']}, записів журналу дій {m.get('audit_rows')}")
+        if not a.pulled and not a.wal_only and (a.out / "base").is_dir():
+            b = check_base_fresh(a.out, a.base_max_age_hours)
+            print(f"OK: {describe(b)}")
         wal = a.out / "wal"
         if not a.pulled and (a.wal_only or wal.is_dir()):
             w = wal_status(wal, a.wal_max_age_s)
@@ -283,6 +294,24 @@ def _check(a: argparse.Namespace) -> int:
     except BackupError as e:
         print(f"ЗБІЙ КОПІЇ: {e}", file=sys.stderr)
         return 1
+    return 0
+
+
+def _basebackup(a: argparse.Namespace) -> int:
+    from dronewatch.service.basebackup import describe, run_basebackup
+
+    try:
+        try:
+            check_recipient(a.recipient)
+        except BackupError as e:
+            print(f"Помилка налаштування: {e}")
+            return 2
+        m = run_basebackup(a.dsn, os.environ.get("DW_WALRECV_PASSWORD"), a.out, a.recipient, keep=a.keep,
+                           accept_history_change=a.accept_history_change, wal_wait_s=a.wal_wait_s)
+    except BackupError as e:
+        print(f"ЗБІЙ КОПІЇ: {e}", file=sys.stderr)
+        return 1
+    print(f"OK: {describe(m)}, пробне відновлення пройшло")
     return 0
 
 

@@ -30,7 +30,7 @@ def segment_name(timeline: str, number: int) -> str:
     return f"{timeline}{number // SEG_PER_LOG:08X}{number % SEG_PER_LOG:08X}"
 
 
-def _archived(out_dir: Path) -> set[str]:
+def archived(out_dir: Path) -> set[str]:
     """Імена вже збережених файлів (без .age): лише ті, що мають опис, тобто дописані до кінця."""
     return {p.name[:-len(".age.json")] for p in out_dir.glob("*/*.age.json")}
 
@@ -67,7 +67,7 @@ def ship_closed(in_dir: Path, out_dir: Path, recipient: str) -> list[str]:
     тоді його вже ніхто не допише, і він потрібен для відновлення до моменту перемикання."""
     out_dir.mkdir(parents=True, exist_ok=True)
     present = {p.name for p in in_dir.iterdir() if p.is_file()}
-    known = present | _archived(out_dir)
+    known = present | archived(out_dir)
     shipped: list[str] = []
     for name in sorted(present):
         closed = SEGMENT.fullmatch(name) or HISTORY.fullmatch(name)
@@ -76,7 +76,7 @@ def ship_closed(in_dir: Path, out_dir: Path, recipient: str) -> list[str]:
             continue
         if partial and not _later_timeline_covers(name, known):
             continue
-        if name not in _archived(out_dir):
+        if name not in archived(out_dir):
             _encrypt(in_dir / name, out_dir, name, recipient)
             shipped.append(name)
         (in_dir / name).unlink(missing_ok=True)
