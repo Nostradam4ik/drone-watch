@@ -22,3 +22,10 @@ GRANT pg_read_all_data TO dw_backup;
 GRANT CONNECT ON DATABASE dronewatch TO dw_backup;
 SQL
 fi
+# Роль безперервного архіву WAL і базових копій: право РЕПЛІКАЦІЇ, без доступу до таблиць. Лише з пароля в оточенні; у pg_hba
+# вона пускається тільки з адреси машини копій (BACKUP_IP).
+if [ -n "${DW_WALRECV_PASSWORD:-}" ]; then
+    psql "$1" -v ON_ERROR_STOP=1 -v walrecv_pw="$DW_WALRECV_PASSWORD" <<'SQL'
+CREATE ROLE dw_walrecv LOGIN REPLICATION PASSWORD :'walrecv_pw';
+SQL
+fi

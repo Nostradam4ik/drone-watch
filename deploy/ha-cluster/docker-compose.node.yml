@@ -52,6 +52,9 @@ services:
       DW_OWNER_PASSWORD: ${DW_OWNER_PASSWORD:?задайте у .env}
       DW_APP_PASSWORD: ${DW_APP_PASSWORD:?задайте у .env}
       DW_BACKUP_PASSWORD: ${DW_BACKUP_PASSWORD:-}
+      DW_WALRECV_PASSWORD: ${DW_WALRECV_PASSWORD:-}
+      BACKUP_IP: ${BACKUP_IP:-127.0.0.1}
+      WAL_SLOT_KEEP_MB: ${WAL_SLOT_KEEP_MB:-10240}
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ${CERTS_DIR:-./certs}:/certs:ro

@@ -28,6 +28,11 @@ bootstrap:
     # записів, якщо потім помре й master); strict зупинив би запис, поки репліки нема.
     synchronous_mode: true
     synchronous_mode_strict: false
+    # Постійний фізичний слот для безперервного архіву WAL на машині копій (pg_receivewal): Patroni тримає його на всіх вузлах,
+    # тож він переживає перемикання. Без споживача слот не росте безмежно: його обмежує max_slot_wal_keep_size нижче.
+    slots:
+      dw_wal:
+        type: physical
     postgresql:
       use_pg_rewind: true
       parameters:
@@ -41,6 +46,8 @@ bootstrap:
         wal_log_hints: 'on'
         max_wal_senders: 10
         max_replication_slots: 10
+        archive_timeout: 60                          # сегмент WAL закривається щонайменше раз на хвилину (вікно втрати < ~1 хв)
+        max_slot_wal_keep_size: ${WAL_SLOT_KEEP_MB}  # мертва машина копій не може забити диск вузла: понад межу слот скидається
   initdb:
     - encoding: UTF8
     - data-checksums
@@ -55,6 +62,7 @@ bootstrap:
     - hostssl dronewatch dw_app 0.0.0.0/0 scram-sha-256
     - hostssl dronewatch dw_owner 0.0.0.0/0 scram-sha-256
     - hostssl dronewatch dw_backup 0.0.0.0/0 scram-sha-256   # лише читання, для копій
+    - hostssl replication dw_walrecv ${BACKUP_IP}/32 scram-sha-256   # потік WAL і базові копії: лише з адреси машини копій
   post_bootstrap: /opt/dw/post_bootstrap.sh
 
 postgresql:
