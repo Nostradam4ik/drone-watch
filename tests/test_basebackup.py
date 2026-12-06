@@ -257,3 +257,16 @@ def test_restore_uses_a_private_socket_directory_and_a_narrow_hba(archive):
     assert f"unix_socket_directories = '{sock}'" in (into / "postgresql.conf").read_text()
     assert (into / "pg_hba.conf").read_text() == "local all postgres peer map=restore\n"
     assert (into / "pg_ident.conf").read_text().startswith("restore ")
+
+
+def test_tablespace_map_in_the_base_copy_is_refused(archive):
+    archive.make_base("20261201T000000000Z", archive.now - 3600)
+    src = archive.tmp / "ts"
+    src.mkdir()
+    (src / "PG_VERSION").write_text("16\n")
+    (src / "tablespace_map").write_text("16400 /etc/evil\n")
+    folder = archive.out / "base" / "20261201T000000000Z"
+    subprocess.run(f"tar -C {src} -cf - . | age --encrypt --recipient {archive.recipient} -o {folder / 'base.tar.age'}", shell=True, check=True)
+    with pytest.raises(BackupError, match="табличні простори"):
+        basebackup.pitr_restore(archive.out, at(archive.now - 60), archive.key, archive.tmp / "restored")
+    assert not (archive.tmp / "restored").exists()
