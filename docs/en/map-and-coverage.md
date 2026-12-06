@@ -156,6 +156,9 @@ are not touched. It reads the existing `data/map/buildings.npz` (`--buildings` f
 - **The area is a square centred on `--lat`, `--lon`, and `--radius-km` is half of its side**: the default 3 gives
   6 × 6 km, the maximum 6 gives 12 × 12 km. **It must contain the config origin, point (0, 0), and all sensors and zones.**
   Outside it visibility counts as blocked, and the tracker falls back to flat ground if the origin or a sensor is outside.
+  Add `--config path/to/config.yaml` and the command checks this before downloading: it refuses, and writes nothing, if the origin,
+  a sensor, or a zone (with its radius) lies outside the square.
+- Heights in the output file: when every building got its IGN height, the "assumed 10 m" note is cleared; otherwise it stays.
 - This is smaller than the 12 km radius of the terrain file above: places that were covered beyond the square become blind.
 - The download tells the IGN server which area you are interested in. Run it where that is acceptable.
 - Attribution: IGN LiDAR HD, Licence Ouverte (Etalab) 2.0.

@@ -169,7 +169,10 @@ existant `data/map/buildings.npz` (`--buildings` pour un autre).
 - **La zone est un carré centré sur `--lat`, `--lon`, et `--radius-km` est la moitié de son côté** : la valeur par défaut 3
   donne 6 × 6 km, le maximum 6 donne 12 × 12 km. **Elle doit contenir l'origine de la configuration, le point (0, 0), ainsi
   que tous les capteurs et les zones.** En dehors, la visibilité est considérée comme bloquée, et le pisteur revient à un sol
-  plat si l'origine ou un capteur est à l'extérieur.
+  plat si l'origine ou un capteur est à l'extérieur. Ajoutez `--config chemin/vers/config.yaml` : la commande vérifie cela
+  avant de télécharger, refuse et n'écrit rien si l'origine, un capteur ou une zone (avec son rayon) sort du carré.
+- Hauteurs dans le fichier produit : quand chaque bâtiment a reçu sa hauteur IGN, la mention « 10 m supposés » est effacée ;
+  sinon elle reste.
 - C'est plus petit que le rayon de 12 km du fichier de relief ci-dessus : les endroits couverts au-delà du carré deviennent
   aveugles.
 - Le téléchargement indique au serveur de l'IGN quelle zone vous intéresse. Lancez-le là où c'est acceptable.
