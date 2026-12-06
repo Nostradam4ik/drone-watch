@@ -1,10 +1,10 @@
 """Лінія видимості повз будинки: растр, перетин променя, зв'язок із покриттям, розбір тайла й файлу будівель."""
-import math
 
 import numpy as np
 import pytest
 
 from dronewatch.fusion.sim import make_sensor
+from dronewatch.geo import LocalFrame
 from dronewatch.service.buildings_build import polygon_rings, tile_buildings
 from dronewatch.service.coverage import BLIND, GOOD, coverage
 from dronewatch.service.occlusion import Buildings, LineOfSight
@@ -100,8 +100,8 @@ def test_acoustic_sensor_is_not_occluded_by_buildings():
 # ---------- файл будівель і розбір тайла ----------
 def test_load_converts_lonlat_to_local_metres_and_rejects_a_corrupt_file(tmp_path):
     lat0, lon0 = 48.8584, 2.2945
-    dlon = 100 / (111320 * math.cos(math.radians(lat0)))
-    ring = np.array([[lon0 + dlon, lat0], [lon0 + 2 * dlon, lat0], [lon0 + 2 * dlon, lat0 + 1e-3], [lon0 + dlon, lat0 + 1e-3]])
+    (lo1, lo2), (la1, la2) = (np.array(v) for v in LocalFrame((lat0, lon0)).to_lonlat([100.0, 200.0], [0.0, 111.2]))
+    ring = np.array([[lo1, la1], [lo2, la1], [lo2, la2], [lo1, la2]])
     ok = tmp_path / "b.npz"
     np.savez(ok, lonlat=ring, starts=np.array([0, 4]), height=np.array([30], np.float32), min_height=np.zeros(1, np.float32))
     b = Buildings.load(ok, (lat0, lon0))
@@ -187,8 +187,7 @@ def make_terrain(height_at, zoom: int = 14, tiles: int = 2) -> Terrain:
     cols, rows = np.meshgrid(np.arange(side) + 0.5, np.arange(side) + 0.5)
     lon = (cols + tx0 * TILE) / (n * TILE) * 360 - 180
     lat = np.degrees(np.arctan(np.sinh(m.pi * (1 - 2 * (rows + ty0 * TILE) / (n * TILE)))))
-    x = (lon - ORIGIN[1]) * 111320 * m.cos(m.radians(ORIGIN[0]))
-    y = (lat - ORIGIN[0]) * 111320
+    x, y = LocalFrame(ORIGIN).to_xy(lon, lat)
     t.elev = height_at(x, y).astype(np.float32)
     return t
 

@@ -26,6 +26,7 @@ from typing import NamedTuple
 import numpy as np
 from numpy.typing import NDArray
 
+from dronewatch.geo import LocalFrame
 from dronewatch.service.mapbuild import bbox, tile_xy
 from dronewatch.service.occlusion import _inside
 from dronewatch.service.terrain import TILE
@@ -167,13 +168,13 @@ def _outside_area(cfg_path: Path, lat: float, lon: float, radius_km: float) -> l
     from dronewatch.service.config import load  # лише для --config: решті команди конфіг не потрібен
     cfg = load(cfg_path)
     west, south, east, north = bbox(lat, lon, radius_km)
-    m_lat = 111320.0
-    m_lon = m_lat * math.cos(math.radians(cfg.origin.lat))
+    frame = LocalFrame((cfg.origin.lat, cfg.origin.lon))
 
     def inside(x: float, y: float, margin: float = 0.0) -> bool:
-        la, lo = cfg.origin.lat + y / m_lat, cfg.origin.lon + x / m_lon
-        return (south <= la - margin / m_lat and la + margin / m_lat <= north
-                and west <= lo - margin / m_lon and lo + margin / m_lon <= east)
+        # квадрат на карті в градусах, тож точку з відступом margin переводимо в довготу й широту чотирма крайніми точками
+        corners = [(x + dx, y + dy) for dx in (-margin, margin) for dy in (-margin, margin)]
+        lo, la = frame.to_lonlat(np.array([c[0] for c in corners]), np.array([c[1] for c in corners]))
+        return bool(south <= la.min() and la.max() <= north and west <= lo.min() and lo.max() <= east)
 
     bad = [] if inside(0.0, 0.0) else ["origin"]
     bad += [f"датчик {s.id}" for s in cfg.sensors if not inside(s.position[0], s.position[1])]

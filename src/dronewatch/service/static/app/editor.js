@@ -3,7 +3,8 @@
 // на сервері (PUT /api/layout): він перевіряє її й перезапускає симуляцію, тож карта завжди показує те, що рахує рушій.
 import { serverText, serverZoneName, t } from "./i18n.js";
 import { S, api, esc, trails } from "./core.js";
-import { M_PER_DEG, fc, feat, pushData, pushSensors, pushZones, toLL } from "./map.js";
+import { fc, feat, pushData, pushSensors, pushZones, toLL } from "./map.js";
+import { frameFor } from "./geo.js";
 import { openSensors, renderSensors } from "./panels.js";
 import { stopViewer } from "./viewer3d.js";
 
@@ -12,8 +13,7 @@ export const typeInfo = id => ((S.cfg && S.cfg.sensor_types) || []).find(trk => 
 const round1 = v => Math.round(v * 10) / 10;
 
 function fromLL(lng, lat) {   // обернене до toLL: градуси -> метри (схід, північ)
-  const o = S.cfg.origin;
-  return [(lng - o.lon) * M_PER_DEG * Math.cos(o.lat * Math.PI / 180), (lat - o.lat) * M_PER_DEG];
+  return frameFor(S.cfg.origin).toXY(lng, lat);
 }
 
 function notice(text) {

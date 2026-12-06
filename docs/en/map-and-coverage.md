@@ -7,6 +7,14 @@
 The dashboard shows a real 3D map around the site (MapLibre). The `origin: {lat, lon}` setting says where on Earth the point
 (0, 0) of the sensor coordinates lies (`position` is in metres: east, north). The default is the Eiffel Tower, Paris.
 
+**Coordinates are true metres.** Degrees and metres are converted with an exact local projection on the WGS84 ellipsoid (the
+same code on the server, `dronewatch/geo.py`, and in the browser, `static/app/geo.js`; a test compares them). It replaced a
+spherical rule of 111,320 m per degree, which at the latitude of Paris stretched the north axis by 0.10 % and shrank the east
+axis by 0.19 %, up to about 6 m at 3 km. This matters when you compare tracks with a GPS log (`dronewatch-gps2truth`) and when
+buildings and terrain must line up with the sensors. Sensor positions in the configuration are already metres and are not
+affected. Round trip error is a few millimetres within 5 km. Building, terrain and tree files store degrees, so they did not
+need rebuilding.
+
 The map lives in **one file of your own** instead of coming from someone else's server: a third-party tile server sees which
 area the operator is looking at, and the map disappears without Internet. Build the file once, where Internet is available:
 

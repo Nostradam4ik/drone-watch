@@ -2,7 +2,7 @@
 """Конвертер GPS-логу (CSV) в еталон для `dronewatch-eval`: {"t": ts, "id": ..., "x": м, "y": м, "z": м}.
 
 Координати переводяться в метри від точки origin (схід, північ) тією ж проєкцією, що дашборд, будинки й рельєф
-(111320 м на градус, довгота множиться на cos(lat0)); для дальності до кількох км похибка мізерна.
+(еліпсоїд WGS84, dronewatch.geo, у браузері geo.js).
 
     dronewatch-gps2truth --csv flight.csv --config deploy/config.yaml --out gps.jsonl
     dronewatch-gps2truth --csv flight.csv --origin 45.764 4.835 --lat-col latitude --lon-col longitude \\
@@ -21,9 +21,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from dronewatch.geo import LocalFrame
 from dronewatch.service import config
-
-M_PER_DEG = 111320.0   # як у dashboard map.js, occlusion.py, terrain.py
 
 
 class GpsError(Exception):
@@ -32,8 +31,8 @@ class GpsError(Exception):
 
 def to_meters(lat: float, lon: float, origin: tuple[float, float]) -> tuple[float, float]:
     """(схід, північ) у метрах від origin=(lat0, lon0)."""
-    lat0, lon0 = origin
-    return (lon - lon0) * M_PER_DEG * math.cos(math.radians(lat0)), (lat - lat0) * M_PER_DEG
+    x, y = LocalFrame(origin).to_xy(lon, lat)
+    return float(x), float(y)
 
 
 def _time(raw: str, fmt: str, t0: float | None) -> float:
