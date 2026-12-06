@@ -48,6 +48,22 @@ def _floor_info(lowest: Any) -> dict[str, Any]:
     return {"floor": meters, "floor_stats": share}
 
 
+def _beam_band(s: Sensor, rho: Any, terrain: Any, cell_ground: Any) -> tuple[Any, Any]:
+    """Межі висоти цілі над землею (нижня, верхня), м, у яких вона в вертикальному промені датчика, для клітинок на горизонтальній
+    відстані rho. Датчик на висоті s.pos[2] над своєю землею; з рельєфом земля під клітинкою своя (NaN поза файлом: тоді
+    межі NaN і клітинка невидима, як і в лінії видимості)."""
+    lo, hi = s.elevation_limits()
+    eye = float(s.pos[2])
+    if terrain is not None:
+        eye += float(terrain.elevation(np.array([s.pos[0]]), np.array([s.pos[1]]))[0])
+        base = eye - cell_ground
+    else:
+        base = np.full(len(rho), eye)
+    low = base + rho * math.tan(lo) if lo > -np.pi / 2 + 1e-9 else np.full(len(rho), -np.inf)
+    high = base + rho * math.tan(hi) if hi < np.pi / 2 - 1e-9 else np.full(len(rho), np.inf)
+    return low, high
+
+
 def _accuracy_info(h: Any, v: Any) -> dict[str, Any]:
     """Похибки по клітинках (None: не бачить жоден), частки груп (BINS_M і «100 м і більше»; останнє «немає позиції») і медіана."""
     fin = np.isfinite(h)
@@ -69,8 +85,9 @@ def coverage(sensors: list[Sensor], zones: list[Zone] | None = None, los: LineOf
     й не впирається в будинок (акустика не затуляється: звук огинає будинки). Без них лінія видимості не рахується, і відповідь
     каже про це: los false, а buildings/terrain показують, що саме враховано.
     floor: ще й для кожної клітинки найменша висота цілі над землею (м, вгору до цілого), з якої її бачить хоч один радар чи RF
-    (None: ні з якої до FLOOR_CEIL_M). Акустика не рахується: вона не затуляється й сховала б усі дірки. Вертикальний сектор
-    радара не моделюється.
+    (None: ні з якої до FLOOR_CEIL_M). Акустика не рахується: вона не затуляється й сховала б усі дірки.
+    Вертикальний промінь датчика (vfov, tilt) враховано: ціль нижче чи вище променя він не бачить. Біля радара з вузьким
+    променем над ним «конус» без огляду; карта висот показує нижню межу, а вище верхнього краю променя ціль теж невидима.
     accuracy: ще й теоретична похибка позиції цілі на висоті target_alt у кожній клітинці (accuracy.position_sigma): h, v в метрах
     (None: не бачить жоден), частки груп за BINS_M і медіана. Це межа для одного скану без систематичних похибок."""
     zones = [z for z in (derive_zones(sensors) if zones is None else zones) if z.level == "WARNING"]
@@ -98,6 +115,8 @@ def coverage(sensors: list[Sensor], zones: list[Zone] | None = None, los: LineOf
     lowest = np.full(n, np.inf)
     seen_by: list[Any] = []   # що бачить кожен датчик (для карти точності)
     bearings: list[tuple[Any, Any]] = []   # (покриває?, напрямок на датчик) для кожного пеленгового датчика
+    terrain = None if los is None else los.terrain
+    cell_ground: Any = None   # висота землі під клітинками (лише з рельєфом), рахується раз, коли знадобиться
     for s in sensors:
         dx, dy = s.pos[0] - cx, s.pos[1] - cy
         # уся дальність, а не tracker.RADAR_COVER (90%): тут питання «чи дасть датчик позицію», а 90% це запас лише для
@@ -106,10 +125,20 @@ def coverage(sensors: list[Sensor], zones: list[Zone] | None = None, los: LineOf
         if s.fov < 2 * np.pi - 1e-9:   # секторний датчик бачить лише в межах свого кута огляду
             off = np.abs((np.arctan2(-dy, -dx) - s.heading + np.pi) % (2 * np.pi) - np.pi)
             seen &= off <= s.fov / 2
+        band = None
+        if s.vfov < np.pi - 1e-9 and seen.any():
+            if terrain is not None and cell_ground is None:
+                cell_ground = terrain.elevation(cx, cy)
+            band = _beam_band(s, np.hypot(dx, dy), terrain, cell_ground)
         if floor and s.label in ("radar", "rf") and seen.any():   # до відсіву за target_alt: поріг від нього не залежить
             reach = np.flatnonzero(seen)
             alt = np.zeros(len(reach)) if los is None else los.min_visible_alt(s.pos, cx[reach], cy[reach])
+            if band is not None:   # нижче нижнього краю променя не видно; вище верхнього теж: тоді з цієї висоти не видно взагалі
+                alt = np.maximum(alt, band[0][reach])
+                alt = np.where(alt > band[1][reach], np.inf, alt)
             lowest[reach] = np.minimum(lowest[reach], alt)
+        if band is not None:
+            seen &= (band[0] <= target_alt) & (target_alt <= band[1])
         if los is not None and s.label in ("radar", "rf") and seen.any():
             idx = np.flatnonzero(seen)
             seen[idx] = los.visible(s.pos, cx[idx], cy[idx], target_alt)

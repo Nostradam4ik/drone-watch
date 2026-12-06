@@ -76,7 +76,8 @@ laquelle (et au-dessus) au moins un radar ou un capteur RF voit le drone, par tr
 et « non vu » (jusqu'à 500 m). On voit ainsi où un drone pourrait voler bas sans être remarqué. Le calcul est exact le long de
 chaque rayon et n'est fait que sur demande (`/api/coverage?floor=true`).
 
-L'acoustique n'est pas comptée (rien ne la masque), le champ de vision vertical du radar n'est pas modélisé, le RF ne donne
+L'acoustique n'est pas comptée (rien ne la masque), le faisceau vertical du radar est pris en compte (voir [faisceau
+vertical](#faisceau-vertical) : au-dessus de son bord supérieur, près du radar, un drone n'est pas vu non plus), le RF ne donne
 qu'une direction, et les parties de bâtiments en surplomb sont considérées comme pleines. Sans fichiers de bâtiments et de
 relief, la vue ne montre que la portée et le secteur, et le tableau de bord le dit.
 
@@ -210,7 +211,7 @@ EchoGuard, Blighter A422 (180°) et A402 (90°). Leurs fiches techniques sont co
 Règle du catalogue (`SENSOR_TYPES`, champ `real`, vérifiée par `tests/test_catalog.py`) : chaque paramètre de simulation
 (portée, secteur, précision, probabilité de détection, fausses alarmes) est soit confirmé par la fiche technique (`known`), soit
 marqué comme hypothèse (`assumed`), et le tableau de bord l'affiche à côté des sources. Ce que la fiche indique sans que la
-simulation le modélise (site, fréquence de rafraîchissement, classification) va dans `extra`. Pour les modèles réels,
+simulation le modélise (fréquence de rafraîchissement, classification) va dans `extra`. Pour les modèles réels,
 `max_range` est la portée de détection d'un petit drone selon la fiche (quand elle existe), et non la portée technique du radar.
 C'est souvent une borne basse (« plus de 1 km »), la valeur réelle peut donc différer. Pour ajouter un modèle, placez sa fiche
 dans `docs/datasheets/` (localement) et ne saisissez que ce qu'elle contient.
@@ -222,6 +223,35 @@ du secteur, il ne voit rien, ni en simulation ni dans la couverture, et le piste
 l'éditeur, un capteur à secteur porte une poignée blanche sur son axe de visée : faites-la glisser pour le tourner. La palette
 propose un « radar sectoriel 120° » générique (paramètres du radar moyen ; aucun modèle précis). En `mode: live`, le secteur se
 règle avec `heading_deg` et `fov_deg` à côté du capteur (360 par défaut, tout autour) ; l'émulateur les lit dans `/api/config`.
+
+## Faisceau vertical
+
+Un radar ne voit aussi que dans un faisceau vertical : largeur `vfov_deg` (d'après la fiche technique) et inclinaison
+`tilt_deg` (degrés au-dessus de l'horizon, telle qu'installée : aucune fiche ne dit où pointe le faisceau). Au-dessus ou
+au-dessous du faisceau, il ne voit rien. Près d'un radar à faisceau étroit, il existe un cône au-dessus de lui où un drone
+n'est pas vu : avec un faisceau de 20° pointé sur l'horizon, un drone à 120 m est au-dessus du faisceau à moins d'environ
+680 m, à 60 m à moins d'environ 340 m. Incliner le faisceau vers le haut réduit le cône mais ouvre un trou sous le faisceau
+pour les drones bas et lointains.
+
+D'après les fiches : IRIS 60°, EchoGuard 80°, Blighter A400 20° (antennes W20S, standard ; aussi 30° étendu, ou M10S 10° ou
+15° : réglez `vfov_deg` en conséquence). Les radars génériques n'ont pas de limite (180°). Dans l'éditeur, un radar à faisceau
+limité a un champ d'inclinaison à côté de sa hauteur ; en `mode: live`, réglez `vfov_deg` et `tilt_deg` à côté du capteur. Le
+faisceau est pris en compte dans la simulation, l'émulateur, la couverture, les cartes « à partir de quelle hauteur » et de
+précision.
+
+Le pisteur l'utilise dans la règle « le radar doit la voir » (une piste dans la couverture d'un radar que celui-ci ne confirme
+pas est supprimée comme fausse, et aucune alerte n'est levée sans radar). Le radar n'est dispensé que lorsqu'il ne peut
+physiquement pas voir la cible :
+
+- la hauteur de la cible a été mesurée par un radar : on attend du radar qu'il la voie seulement si la cible est sûrement dans
+  le faisceau (deux écarts-types de hauteur et de distance). Au bord ou au-dessus du faisceau, son silence ne prouve rien :
+  un drone qui survole le radar garde sa piste, portée par les relèvements ;
+- la hauteur n'est connue que par les relèvements (une hypothèse, une centaine de mètres d'incertitude) : on attend toujours du
+  radar qu'il la voie, sauf si la cible est sûrement hors du faisceau. Le comportement prudent existant est conservé : un faux
+  croisement de relèvements près du radar est toujours supprimé. Le prix : un drone jamais vu par un radar et qui ne vole que
+  dans le cône au-dessus de lui est supprimé aussi.
+
+Le bord du faisceau est net dans le modèle ; un vrai radar perd la cible progressivement près du bord.
 
 Types : radar longue portée (3000 m, précision grossière), moyen (1500 m), courte portée (800 m, précis), détecteur RF,
 acoustique.

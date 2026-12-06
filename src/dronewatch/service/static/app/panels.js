@@ -159,6 +159,12 @@ function alertTag(msg, a) {
   return ` <span class="tag" style="color:${side.color}">${esc(shortName(track))} · ${esc(side.label)}</span>`;
 }
 
+// Датчик із вузьким вертикальним променем (менше 180°): для нього є сенс задавати нахил
+function beamOf(id) {
+  const c = S.cfg && S.cfg.sensors.find(x => x.id === id);
+  return c && c.vfov_deg != null && c.vfov_deg < 180 ? c : null;
+}
+
 function specOf(s) {   // «· 1500 м · сектор 120°»: що датчик бачить
   const c = S.cfg && S.cfg.sensors.find(x => x.id === s.id);
   return c ? " · " + c.max_range + " " + t("unit.m") + (isSector(c) ? t("sensor.sector", { n: c.fov_deg }) : "") : "";
@@ -170,7 +176,8 @@ export const openSensors = new Set();   // датчики, чий опис ро�
 // Що це за датчик і що він вміє: з його власних даних (працює і в бойовому режимі), плюс реальна модель, якщо це вона
 function ownSpecHtml(c) {
   const type = typeInfo(c.type);
-  const view = isSector(c) ? t("spec.sector_heading", { fov: c.fov_deg, deg: Math.round(c.heading_deg) }) : t("spec.all_round");
+  const view = (isSector(c) ? t("spec.sector_heading", { fov: c.fov_deg, deg: Math.round(c.heading_deg) }) : t("spec.all_round")) +
+    (c.vfov_deg != null && c.vfov_deg < 180 ? t("spec.vbeam", { v: c.vfov_deg, tilt: c.tilt_deg || 0 }) : "");
   const gives = c.kind === "radar" ? t("spec.gives_radar_target") : t("spec.gives_bearing_target");
   return esc(t("spec.own", { range: c.max_range, view, pd: Math.round((c.pd || 0) * 100), acc: accuracyText(c.kind, c.sigma || []), gives })) +
     (type && type.real ? realInfoHtml(type) : "");
@@ -187,12 +194,13 @@ export function renderCatalog() {
 }
 
 export function renderSensors(list) {
-  if (document.activeElement && document.activeElement.matches && document.activeElement.matches("input[data-h]")) return;   // не перемальовуємо, поки вводять висоту
+  if (document.activeElement && document.activeElement.matches && document.activeElement.matches("input[data-h], input[data-tilt]")) return;   // не перемальовуємо, поки вводять висоту
   const kindName = s => { const c = S.cfg && S.cfg.sensors.find(x => x.id === s.id), type = c && typeInfo(c.type); return type ? serverText(type.name) : (KIND_TEXT[s.label] || s.label); };
   document.getElementById("sensors").innerHTML = list.map(s =>
     `<div class="sensor ${s.state}"><i></i><span>${esc(s.id)} <span class="st">${esc(kindName(s))}${esc(specOf(s))}</span></span>` +
     `<span class="st">${SENSOR_TEXT[s.state]}${s.state === "LOST" && s.age_s != null ? " · " + Math.round(s.age_s) + " " + t("unit.s") : ""}</span>` +
     (S.editing ? `<label class="sensor-h" title="${esc(t("sensor.height_tip"))}">↑<input type="number" min="0" max="300" step="1" data-h="${esc(s.id)}" value="${esc(String(((S.cfg && S.cfg.sensors.find(x => x.id === s.id)) || {}).height || 0))}" aria-label="${esc(t("sensor.height_aria", { id: s.id }))}"> ${t("unit.m")}</label>` : "") +
+    (S.editing && beamOf(s.id) ? `<label class="sensor-h" title="${esc(t("sensor.tilt_tip", { v: beamOf(s.id).vfov_deg }))}">∠<input type="number" min="-45" max="90" step="1" data-tilt="${esc(s.id)}" value="${esc(String(beamOf(s.id).tilt_deg || 0))}" aria-label="${esc(t("sensor.tilt_aria", { id: s.id }))}">°</label>` : "") +
     (S.editing ? `<button class="del" type="button" data-del="${esc(s.id)}" title="${esc(t("sensor.remove"))}" aria-label="${esc(t("sensor.remove_aria", { id: s.id }))}">×</button>` : "") + `</div>` +
     (openSensors.has(s.id) ? `<div class="sensor-spec">${(() => { const c = S.cfg && S.cfg.sensors.find(x => x.id === s.id); return c ? ownSpecHtml(c) : ""; })()}</div>` : "")).join("");
   const lost = list.filter(s => s.state === "LOST"), ok = list.filter(s => s.state === "OK").length;

@@ -33,6 +33,10 @@ class Sensor:
         self.max_range = max_range
         self.heading = np.pi / 2    # куди дивиться датчик, рад, у системі азимута (схід = 0, проти годинникової); за замовчуванням північ
         self.fov = 2 * np.pi        # ширина сектора огляду по азимуту, рад; 2π = круговий огляд
+        # Вертикальний промінь: ширина по куту місця й нахил його осі (рад, 0 = горизонт, додатне вгору). π = без обмеження.
+        # Ціль вище чи нижче променя датчик не бачить: над вузьким променем радара біля нього «конус», де дрона не видно.
+        self.vfov = np.pi
+        self.tilt = 0.0
         self.clutter_rate = clutter_rate  # середня кількість хибних детекцій за скан
         self.R = np.diag(self.sigma ** 2)
         self.dim = 3 if kind == "radar" else 1
@@ -48,6 +52,49 @@ class Sensor:
             return True
         d = np.asarray(p, float)[:2] - self.pos[:2]
         return bool(abs(wrap(float(np.arctan2(d[1], d[0])) - self.heading)) <= self.fov / 2)
+
+    def elevation_limits(self) -> tuple[float, float]:
+        """Нижній і верхній край променя по куту місця, рад, у межах [-π/2, π/2]."""
+        return max(self.tilt - self.vfov / 2, -np.pi / 2), min(self.tilt + self.vfov / 2, np.pi / 2)
+
+    def in_vfov(self, p: ArrayLike) -> bool:
+        """Чи потрапляє точка (x, y, z) у вертикальний промінь. Точка без висоти (x, y) вважається в промені: судити нема з чого."""
+        q = np.asarray(p, float)
+        if self.vfov >= np.pi - 1e-9 or len(q) < 3:
+            return True
+        d = q[:3] - self.pos[:3]
+        el = math.atan2(float(d[2]), math.hypot(float(d[0]), float(d[1])))
+        lo, hi = self.elevation_limits()
+        return lo - 1e-12 <= el <= hi + 1e-12
+
+    def in_beam(self, p: ArrayLike) -> bool:
+        """І сектор по азимуту, і промінь по куту місця. Дальність тут не перевіряється."""
+        return self.in_fov(p) and self.in_vfov(p)
+
+    def _elevation_span(self, x: Floats, P: Floats, k: float) -> tuple[float, float]:
+        """Найменший і найбільший кут місця цілі на краях її невизначеності: k сигм по висоті й по горизонтальній відстані."""
+        d = x[:3] - self.pos[:3]
+        rho = math.hypot(float(d[0]), float(d[1]))
+        sz = math.sqrt(max(float(P[2, 2]), 0.0))
+        sr = math.sqrt(max(float(np.linalg.eigvalsh(P[:2, :2]).max()), 0.0))
+        els = [math.atan2(float(d[2]) + a * k * sz, max(rho + b * k * sr, 0.1)) for a in (-1, 1) for b in (-1, 1)]
+        return min(els), max(els)
+
+    def surely_outside_vfov(self, x: Floats, P: Floats, k: float = 2.0) -> bool:
+        """Ціль поза вертикальним променем навіть на краях своєї невизначеності."""
+        if self.vfov >= np.pi - 1e-9:
+            return False
+        lo, hi = self.elevation_limits()
+        e0, e1 = self._elevation_span(x, P, k)
+        return e0 > hi or e1 < lo
+
+    def surely_inside_vfov(self, x: Floats, P: Floats, k: float = 2.0) -> bool:
+        """Ціль у вертикальному промені навіть на краях своєї невизначеності."""
+        if self.vfov >= np.pi - 1e-9:
+            return True
+        lo, hi = self.elevation_limits()
+        e0, e1 = self._elevation_span(x, P, k)
+        return e0 >= lo and e1 <= hi
 
     def h(self, x: Floats, age: float = 0.0) -> Floats:
         """age: за скільки секунд до стану x зроблено вимірювання (понад відому затримку latency_comp)."""

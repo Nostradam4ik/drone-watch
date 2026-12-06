@@ -69,9 +69,10 @@ above) at least one radar or RF sensor sees it, grouped as up to 10, 30, 60, 120
 This shows where a drone could fly low and unnoticed. It is computed exactly along each ray, only on request
 (`/api/coverage?floor=true`).
 
-Acoustic sensors are not counted (nothing occludes them), the radar's vertical field of view is not modelled, RF gives a
-direction only, and overhanging parts of buildings are treated as solid. Without building and terrain files the view shows
-only range and sector, and the dashboard says so.
+Acoustic sensors are not counted (nothing occludes them), RF gives a direction only, the radar's vertical beam is taken into
+account (see [vertical beam](#vertical-beam): above its upper edge near the radar a drone is not seen either), and
+overhanging parts of buildings are treated as solid. Without building and terrain files the view shows only range and sector,
+and the dashboard says so.
 
 ## How accurately a drone is located
 
@@ -193,7 +194,7 @@ not committed, sources are listed in `sources`).
 Catalogue rule (`SENSOR_TYPES`, field `real`, checked by `tests/test_catalog.py`): every simulation parameter (range, sector,
 accuracy, detection probability, false alarms) is either confirmed by the datasheet (`known`) or marked as an assumption
 (`assumed`), and the dashboard shows this next to the sources. What a datasheet states but the simulation does not model
-(elevation, update rate, classification) goes into `extra`. For real models, `max_range` is the datasheet range for detecting a
+(update rate, classification) goes into `extra`. For real models, `max_range` is the datasheet range for detecting a
 small drone (where given), not the radar's technical range. It is often a lower bound ("over 1 km"), so the true value may
 differ. To add a model, put its datasheet in `docs/datasheets/` (locally) and enter only what it states.
 
@@ -204,5 +205,31 @@ sector it sees nothing, in the simulation and in coverage, and the tracker does 
 editor a sector sensor has a white handle on its viewing axis: drag it to rotate. The palette has a generic "120° sector radar"
 (parameters of the medium radar; not a specific model). In `mode: live` the sector is set with `heading_deg` and `fov_deg` next
 to the sensor (default 360, all around); the emulator reads them from `/api/config`.
+
+## Vertical beam
+
+A radar also sees only within a vertical beam: width `vfov_deg` (from the datasheet) and tilt `tilt_deg` (degrees up from the
+horizon, as installed: no datasheet says where the beam points). Above or below the beam it sees nothing. Near a radar with a
+narrow beam there is a cone above it where a drone is not seen: with a 20° beam pointing at the horizon, a drone at 120 m is
+above the beam closer than about 680 m, at 60 m closer than about 340 m. Tilting the beam up shrinks the cone but opens a gap
+under the beam for low drones far away.
+
+From the datasheets: IRIS 60°, EchoGuard 80°, Blighter A400 20° (W20S antennas, standard; also 30° extended, or M10S 10° or
+15°: set `vfov_deg` to match). Generic radars have no limit (180°). In the editor a radar with a limited beam gets a tilt field
+next to its height; in `mode: live` set `vfov_deg` and `tilt_deg` next to the sensor. The beam is taken into account in the
+simulation, the emulator, coverage, the "from what height" and accuracy maps.
+
+The tracker uses it in the "the radar must see it" rule (a track in radar cover that the radar does not confirm is removed as a
+false one, and no alert is raised without radar). The radar is excused only when it physically cannot see the target:
+
+- the target's height was measured by a radar: the radar is expected to see it only when the target is surely inside the beam
+  (two standard deviations of height and distance). At the edge or above the beam its silence proves nothing, so a drone
+  flying over the radar keeps its track, carried by bearings;
+- the height is known only from bearings (an assumption, about a hundred metres of uncertainty): the radar is still expected
+  to see it unless the target is surely outside the beam. This keeps the existing fail-closed behaviour: a false crossing of
+  bearings near the radar is still removed. The cost: a drone that was never seen by any radar and flies only in the cone
+  above it is removed as well.
+
+The edge of the beam is sharp in the model; a real radar loses a target gradually near the edge.
 
 Types: long-range radar (3000 m, coarse accuracy), medium (1500 m), short-range (800 m, accurate), RF detector, acoustic.
