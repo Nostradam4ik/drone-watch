@@ -31,6 +31,7 @@ import numpy as np
 
 from dronewatch.fusion.metrics import CLUTTER, DRONE, Scorer, TruthSet
 from dronewatch.fusion.models import Sensor
+from dronewatch.fusion.motion import maneuver_targets
 from dronewatch.fusion.sim import Target, bird_targets, default_sensors, default_targets, simulate, swarm_targets
 from dronewatch.service import config
 from dronewatch.service.engine import Engine, Zone, math_to_compass
@@ -116,11 +117,12 @@ def reach_m(sensors: Iterable[Sensor], kind: str | None = None) -> float:
 def simulate_recording(*, targets: str = "swarm", realistic: bool = False, duration: float = 110.0, dt: float = 0.5,
                        seed: int = 1, birds_per_hour: float = 0.0) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[Sensor]]:
     """(події, еталон, датчики) симулятора. Події такі, як їх слав би справжній пристрій, разом із heartbeat на кожен скан.
-    targets: swarm, base або none (дронів немає: лише хибні відмітки й птахи). birds_per_hour: груп птахів на годину
+    targets: swarm, base, maneuver (швидкості моделей, дуги, зависання: fusion.motion) або none (дронів немає: лише хибні
+    відмітки й птахи). birds_per_hour: груп птахів на годину
     (sim.bird_targets) у колі дальності радарів; в еталоні вони з kind=bird."""
     sensors = default_sensors(realistic)
     by_name = {s.name: s for s in sensors}
-    tg: list[Target] = {"swarm": swarm_targets, "base": default_targets, "none": list}[targets]()
+    tg: list[Target] = {"swarm": swarm_targets, "base": default_targets, "maneuver": maneuver_targets, "none": list}[targets]()
     if birds_per_hour > 0:
         tg += bird_targets(duration, birds_per_hour, radius=reach_m(sensors, "radar"), seed=seed)
     kinds = {x.name: x.kind for x in tg}
@@ -314,7 +316,8 @@ def build_parser() -> argparse.ArgumentParser:
     r.set_defaults(fn=_cmd_run)
     s = sub.add_parser("simulate", help="згенерувати запис із симулятора (еталон відомий)")
     s.add_argument("--out", required=True, help="тека для events.jsonl і truth.jsonl")
-    s.add_argument("--scenario", choices=["swarm", "base", "none"], default="swarm", help="none: без дронів (хибні відмітки й птахи)")
+    s.add_argument("--scenario", choices=["swarm", "base", "maneuver", "none"], default="swarm",
+                   help="maneuver: швидкості моделей, повороти, зависання; none: без дронів (хибні відмітки й птахи)")
     s.add_argument("--birds", type=float, default=0.0, help="груп птахів на годину (припущення: порахуйте на своєму місці)")
     s.add_argument("--realistic", action="store_true", help="датчики з bias і затримками")
     s.add_argument("--duration", type=float, default=110.0)

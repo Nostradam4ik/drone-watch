@@ -316,6 +316,33 @@ d'alerte. La piste d'un oiseau se rompt aussi et redémarre en limite de détect
 alerte. À titre de comparaison, la fiche technique du Blighter A400 annonce un taux de fausses alarmes d'une par jour (réglable).
 Ce sont des chiffres du simulateur, pas une mesure sur du matériel réel.
 
+### Mouvement réaliste des cibles
+
+Le scénario `swarm` vole en lignes droites à 14 à 20 m/s pour tous les modèles. `--scenario maneuver` (`fusion.motion`) fait voler
+les mêmes huit drones à la vitesse de croisière de chaque modèle (Geran-2 environ 50 m/s, quadricoptères 12 m/s), avec un
+changement de cap de 40 à 90° sur un arc limité par l'inclinaison, des quadricoptères qui freinent jusqu'à un vol stationnaire de
+15 s, et des rafales de vent. Les vitesses viennent de sources ouvertes secondaires qui divergent de dizaines de pour cent ;
+l'inclinaison, la durée du stationnaire, les changements de cap et les rafales sont des hypothèses, toutes marquées dans `FLIGHT`.
+
+```sh
+dronewatch-eval simulate --out rec/ --scenario maneuver --seed 1
+```
+
+Résultat du simulateur, facteurs ajoutés un par un (20 passes, capteurs par défaut avec radar) :
+
+| mouvement | RMSE, m | manqués, % | changements d'identifiant par passe |
+|---|---|---|---|
+| angles vifs, 14 à 20 m/s | 5,7 | 2,1 | 5,4 |
+| + vitesses des modèles, angles encore vifs | 6,3 | 1,9 | 6,1 |
+| + virages sur un arc | 5,0 | 1,7 | 1,6 |
+| + vol stationnaire | 5,0 | 1,7 | 1,6 |
+| + rafales | 5,0 | 1,7 | 2,1 |
+
+Avec un radar, le pisteur tient ce mouvement et aucun drone n'est resté introuvable. Les angles instantanés, qu'aucun aéronef ne
+peut voler, causaient la plupart des changements d'identifiant. **Sans radar** (RF et acoustique seuls), le même scénario est mal
+suivi : 77 à 95 % du temps un drone n'a aucune piste à moins de 60 m, le pire pour le plus rapide. Non modélisés : les piqués
+terminaux des munitions rôdeuses, un vent qui change la vitesse sol sur tout le vol, les montées et descentes en manœuvre.
+
 **Limite assumée :** le dépôt ne contient aucun enregistrement de capteurs réels. Tous les chiffres des tests et des exemples
 viennent du simulateur : ils vérifient l'outil lui-même et permettent de comparer des versions du pisteur, mais **ne constituent
 pas** une évaluation sur du matériel réel. Celle-ci exige un enregistrement de capteurs et une vérité terrain (par exemple le
