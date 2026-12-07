@@ -113,6 +113,7 @@ def test_check_sends_nothing(tmp_path, calls):
 
 def test_a_trickling_webhook_cannot_hold_the_loop(monkeypatch, capsys):
     """Тайм-аут сокета діє на кожне читання: байт раз на пів секунди тримав би запит без кінця."""
+    before = set(threading.enumerate())
     listener = socket.create_server(("127.0.0.1", 0))
     stop = threading.Event()
 
@@ -136,3 +137,9 @@ def test_a_trickling_webhook_cannot_hold_the_loop(monkeypatch, capsys):
     finally:
         stop.set()
         listener.close()
+        # notify кидає запит, що тягнеться довше за межу, у фоні (так і треба). Тут його треба дочекатись: інакше він друкує
+        # вже після тесту, посеред чужого захоплення виводу, і в CI це валило всі наступні тести UnicodeDecodeError.
+        for thread in set(threading.enumerate()) - before:
+            thread.join(10)
+    assert not [t for t in threading.enumerate() if t not in before and t.is_alive()]
+    assert "SECRETTOKEN" not in capsys.readouterr().err   # пізнє повідомлення теж без секрету
