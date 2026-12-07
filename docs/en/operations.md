@@ -295,6 +295,33 @@ yet**: a bird is radar-only and moves like a small drone, so it passes every ala
 at the edge of detection, and each new track raises a new alarm. For comparison, the Blighter A400 datasheet states a false alarm
 rate of one per day (adjustable). These are simulator numbers, not a measurement on real hardware.
 
+### Realistic target motion
+
+The `swarm` scenario flies straight lines at 14 to 20 m/s for every model. `--scenario maneuver` (`fusion.motion`) flies the
+same eight drones with the cruise speed of each model (Geran-2 about 50 m/s, quadcopters 12 m/s), a 40 to 90° change of course
+along an arc limited by bank angle, quadcopters braking to a 15 s hover, and wind gusts. Speeds come from secondary open
+sources that disagree by tens of percent; bank angles, hover time, course changes and gusts are assumptions, all marked in
+`FLIGHT`.
+
+```sh
+dronewatch-eval simulate --out rec/ --scenario maneuver --seed 1
+```
+
+Simulator result, factors added one at a time (20 runs, default sensors with a radar):
+
+| motion | RMSE, m | missed, % | ID switches per run |
+|---|---|---|---|
+| sharp corners, 14 to 20 m/s | 5.7 | 2.1 | 5.4 |
+| + model speeds, still sharp corners | 6.3 | 1.9 | 6.1 |
+| + turns along an arc | 5.0 | 1.7 | 1.6 |
+| + hover | 5.0 | 1.7 | 1.6 |
+| + gusts | 5.0 | 1.7 | 2.1 |
+
+With a radar the tracker holds this motion, and no drone was left unfound. Instant corners, which no aircraft can fly, caused
+most of the ID switches. **Without a radar** (RF and acoustic only) the same scenario is poorly tracked: 77 to 95 % of the time a
+drone has no track within 60 m, worst for the fastest one. Not modelled: terminal dives of loitering munitions, wind that
+changes ground speed for a whole flight, climbs and descents in manoeuvres.
+
 **Honest limitation:** the repository contains no real sensor recordings. All numbers in tests and examples come from the
 simulator: they check the tool itself and allow tracker versions to be compared, but are **not** an assessment on real hardware.
 That needs a sensor recording and ground truth (for example the GPS log of your own drone). The metrics are computed on live
