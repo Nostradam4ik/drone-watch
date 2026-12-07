@@ -112,6 +112,11 @@ only `main.js`). Interface texts live in `lang_en.js`, `lang_fr.js` and `lang_uk
 - **No defence against birds yet.** The radar sees a bird like a small drone and RF and acoustic sensors do not hear it, so in
   simulation almost every bird raises an alarm: [about 400 false alarms per hour](docs/en/operations.md#birds-and-false-alarms-per-hour)
   at an assumed 60 bird groups per hour. Random false detections alone raised none in 3 simulated hours.
+- **A second drone can arrive without a new alarm.** If a drone disappears and another one shows up within about 3 s close to
+  where the first was heading, the old track takes it over: it stays on the screen and alarms again only if it enters a
+  higher-level zone. In simulation this happened in 95-100 % of runs when it appeared 0-30 m ahead after 0.5-3 s (up to 90 m
+  ahead or 50 m to the side in part of the runs at 3 s), and never from 4 s on. A radar alone cannot tell this from one drone
+  manoeuvring through a few missed detections.
 - Terrain, building and tree visibility has not been checked against a real site. Tree heights are an assumption.
 - Fast (jet) targets, in simulation only: one target flying straight past one radar at 450-1000 km/h is picked up, typically
   within 1.5-2 s and in the worst of 100 runs within 13 s. It spends only 10-45 s inside a 1.5-3 km radar. Several fast

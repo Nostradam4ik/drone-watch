@@ -117,6 +117,11 @@ figurer dans `APP_FILES` (`app.py`), sinon le serveur ne le sert pas ; un test l
   acoustiques ne l'entendent pas : en simulation, presque chaque oiseau déclenche une alerte, soit
   [environ 400 fausses alertes par heure](docs/fr/operations.md#oiseaux-et-fausses-alertes-par-heure) pour une densité supposée de
   60 groupes d'oiseaux par heure. Les fausses détections aléatoires seules n'en ont déclenché aucune en 3 heures simulées.
+- **Un second drone peut arriver sans nouvelle alerte.** Si un drone disparaît et qu'un autre apparaît dans les 3 s environ près
+  de la trajectoire du premier, l'ancienne piste le reprend : il reste à l'écran et ne redéclenche une alerte que s'il entre dans
+  une zone de niveau supérieur. En simulation, cela s'est produit dans 95-100 % des essais lorsqu'il apparaissait 0 à 30 m devant
+  après 0,5 à 3 s (jusqu'à 90 m devant ou 50 m sur le côté dans une partie des essais à 3 s), et jamais à partir de 4 s. Un radar
+  seul ne peut pas distinguer ce cas d'un même drone qui manœuvre pendant quelques détections manquées.
 - La visibilité liée au relief, aux bâtiments et aux arbres n'a pas été vérifiée sur un site réel. La hauteur des arbres est
   une hypothèse.
 - Cibles rapides (à réaction), en simulation seulement : une cible qui passe en ligne droite devant un radar à 450-1000 km/h
