@@ -8,6 +8,8 @@ from numpy.typing import ArrayLike, NDArray
 from dronewatch.fusion import detection
 
 Floats = NDArray[np.float64]
+SOUND_SPEED = 343.0   # м/с, сухе повітря при 20 °C; від -10 до +35 °C це 325-352, тобто ±5 %
+_HORIZONTAL = np.array([1.0, 1.0, 0.0])
 Kind = Literal["radar", "bearing"]   # radar: дальність, азимут, елевація; bearing: лише азимут (RF, акустика)
 
 
@@ -46,6 +48,10 @@ class Sensor:
         self.latency_comp = 0.0             # затримка, яку трекер знає і компенсує, с
         self.bias = np.zeros(self.dim)      # справжня систематична похибка (знає лише симулятор), на відміну від bias_est
         self.latency = 0.0                  # справжня затримка датчика (знає лише симулятор), на відміну від latency_comp
+        # Звук іде повільно: акустичний датчик чує дрона там, де той був r/343 секунди тому (на 700 м це 2 с). prop_speed це фізика
+        # (її знає лише симулятор), prop_comp те, що враховує трекер; 0 = сигнал миттєвий (радар, RF).
+        self.prop_speed = SOUND_SPEED if label == "acoustic" else 0.0
+        self.prop_comp = self.prop_speed
         self.period = 0.0                   # раз на скільки секунд датчик оглядає простір; 0 = щоскану (див. Tracker._waiting)
 
     def in_fov(self, p: ArrayLike) -> bool:
@@ -119,9 +125,31 @@ class Sensor:
         e0, e1 = self._elevation_span(x, P, k)
         return e0 >= lo and e1 <= hi
 
+    def travel_time(self, d0: Floats, v: Floats) -> Floats:
+        """Скільки йшов сигнал, що дійшов, коли ціль, летячи зі швидкістю v, була в зсуві d0 від датчика; d0: (3,) або (m, 3).
+        Випромінив її в точці d0 - τv, тож |d0 - τv| = cτ: квадратне рівняння (c² - v²)τ² + 2(d0·v)τ - |d0|² = 0.
+        Лише по горизонталі: пеленг висоти не міряє, а якби τ залежало від неї, фільтр «вивчав» би висоту з шуму азимута (заміряно:
+        вона пливла на кілометри). Похибка від цього мала: за 300 м і висоти 60 м це 0,02 с."""
+        d0 = np.asarray(d0, float) * _HORIZONTAL
+        if not self.prop_comp:
+            return np.zeros(d0.shape[:-1])
+        v = v * _HORIZONTAL
+        b = d0 @ v
+        a = max(self.prop_comp ** 2 - float(v @ v), 1.0)   # ціль швидша за звук тут не буває; захист від ділення на нуль
+        return (-b + np.sqrt(b * b + a * (d0 * d0).sum(axis=-1))) / a
+
+    def _emitted(self, x: Floats, age: float) -> tuple[Floats, float]:
+        """(зсув цілі від датчика в момент випромінювання сигналу, повне відставання від стану x у секундах)."""
+        lag = self.latency_comp + age
+        d = x[:3] - lag * x[3:6] - self.pos   # де ціль була в момент вимірювання
+        if self.prop_comp:
+            tau = float(self.travel_time(d, x[3:6]))
+            d, lag = d - tau * x[3:6], lag + tau
+        return d, lag
+
     def h(self, x: Floats, age: float = 0.0) -> Floats:
         """age: за скільки секунд до стану x зроблено вимірювання (понад відому затримку latency_comp)."""
-        d = x[:3] - (self.latency_comp + age) * x[3:6] - self.pos  # де ціль була в момент вимірювання
+        d, _ = self._emitted(x, age)
         az = np.arctan2(d[1], d[0])
         if self.kind == "radar":
             return np.array([np.linalg.norm(d), az, np.arctan2(d[2], np.hypot(d[0], d[1]))])
@@ -130,6 +158,8 @@ class Sensor:
     def h_ages(self, x: Floats, ages: Floats) -> Floats:
         """h для кількох вимірювань різного віку одного стану: (m, dim), без python-циклу."""
         d = x[:3] - np.outer(self.latency_comp + ages, x[3:6]) - self.pos
+        if self.prop_comp:
+            d = d - np.outer(self.travel_time(d, x[3:6]), x[3:6])
         az = np.arctan2(d[:, 1], d[:, 0])
         if self.kind == "radar":
             return np.stack([np.linalg.norm(d, axis=1), az, np.arctan2(d[:, 2], np.hypot(d[:, 0], d[:, 1]))], axis=1)
@@ -153,8 +183,7 @@ class Sensor:
         Зі зсуву d = p - L*v - s (L = latency_comp): ∂d/∂p = I, ∂d/∂v = -L*I, тож H = [J, -L*J], де J = ∂h/∂d.
         ρ² = dx²+dy², r² = ρ²+dz²:  ∂r/∂d = d/r;  ∂az/∂d = (-dy, dx, 0)/ρ²;  ∂el/∂d = (-dz*dx/ρ, -dz*dy/ρ, ρ)/r².
         Замінює числовий (13 викликів h на виклик), що давав ~70% часу гейтингу. Звіряється з jacobian_numeric у test_models.py."""
-        lag = self.latency_comp + age
-        d = x[:3] - lag * x[3:6] - self.pos
+        d, lag = self._emitted(x, age)
         rho2 = max(d[0] * d[0] + d[1] * d[1], 1e-9)   # ціль точно над датчиком: азимут вироджений, не ділимо на нуль
         daz = np.array([-d[1] / rho2, d[0] / rho2, 0.0])
         if self.kind == "radar":
@@ -164,6 +193,12 @@ class Sensor:
             J = np.array([d / r, daz, [-d[2] * d[0] / (rho * r2), -d[2] * d[1] / (rho * r2), rho / r2]])
         else:
             J = daz[None, :]
+        if self.prop_comp:
+            # τ залежить від стану: з |d|² = c²τ² маємо ∂τ/∂p = g = d/(c²τ + d·v), тож ∂d/∂p = I - v gᵀ, ∂d/∂v = -lag (I - v gᵀ)
+            v = x[3:6]
+            tau = lag - self.latency_comp - age
+            dh = d * _HORIZONTAL   # τ рахується по горизонталі (travel_time), тож і похідна лише по ній
+            J = J - np.outer(J @ v, dh / max(self.prop_comp ** 2 * tau + float(dh @ v), 1e-9))
         H = np.empty((self.dim, 6))
         H[:, :3] = J
         H[:, 3:] = -lag * J

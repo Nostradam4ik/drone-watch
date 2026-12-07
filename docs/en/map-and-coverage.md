@@ -90,7 +90,7 @@ Fisher information (range, azimuth and elevation for a radar, azimuth only for R
 is the best error any estimator could reach without motion history. Groups: up to 5, 10, 25, 50, 100 m, over 100 m (no usable
 fix: for example a single bearing sensor, which gives no distance) and not seen. The panel also shows the median.
 
-What it does **not** include: sensor bias, latency and wrong sensor coordinates. It is a bound for calibrated sensors.
+What it does **not** include: sensor bias, latency (or the travel time of sound) and wrong sensor coordinates. It is a bound for calibrated sensors.
 `python -m dronewatch.fusion.accuracy_bench` runs the whole pipeline (sensor simulation and tracker) against a known
 trajectory and compares the real error with this bound. On the built-in scenarios the tracker stays under the bound for
 ideal sensors (it averages over time). An uncalibrated radar offset (8 m in range, 1° in azimuth) pushes the error about
@@ -266,5 +266,24 @@ false one, and no alert is raised without radar). The radar is excused only when
   above it is removed as well.
 
 The edge of the beam is sharp in the model; a real radar loses a target gradually near the edge.
+
+## Speed of sound
+
+An acoustic sensor hears a drone where it was `distance / 343` seconds ago: 2 s at 700 m, during which a drone at 20 m/s moves
+about 40 m, so the bearing points behind it by several degrees. The tracker accounts for this: it solves for the moment the sound
+left the target, assuming constant velocity, and the simulator and the sensor emulator delay the sound the same way. RF and radar
+have no such delay.
+
+- `latency_s` of an acoustic sensor is **processing and transmission only**. If it already included the travel time of sound,
+  lower it, otherwise the delay is counted twice.
+- Only the horizontal distance is used. A bearing says nothing about altitude, and letting the delay depend on it made the
+  filter "learn" altitude from azimuth noise (tracks drifted kilometres underground in simulation). The cost is about 0.02 s for
+  a drone 60 m high and 300 m away.
+- 343 m/s is dry air at 20 °C; between -10 and +35 °C the speed is 325 to 352 m/s. Wind is not modelled.
+
+In simulation with four microphones and no radar, the along-track lag of the estimate went from 14 m to 0 m at 15 m/s and from
+29 m to 1 m at 30 m/s. With a radar present the results do not change: the radar dominates. With only one RF detector and one
+microphone, where tracking is already poor (about half of the target time missed), there was no gain, and misses went from
+52.0 to 53.6 % (40 runs, on the edge of significance). Not checked on real hardware.
 
 Types: long-range radar (3000 m, coarse accuracy), medium (1500 m), short-range (800 m, accurate), RF detector, acoustic.

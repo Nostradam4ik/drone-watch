@@ -290,5 +290,24 @@ physiquement pas voir la cible :
 
 Le bord du faisceau est net dans le modèle ; un vrai radar perd la cible progressivement près du bord.
 
+## Vitesse du son
+
+Un capteur acoustique entend un drone là où il était `distance / 343` secondes plus tôt : 2 s à 700 m, pendant lesquelles un drone
+à 20 m/s parcourt environ 40 m ; le relèvement pointe donc derrière lui de plusieurs degrés. Le pisteur en tient compte : il
+cherche l'instant où le son a quitté la cible, en supposant une vitesse constante, et le simulateur comme l'émulateur de capteurs
+retardent le son de la même façon. La RF et le radar n'ont pas ce retard.
+
+- `latency_s` d'un capteur acoustique ne couvre que **le traitement et la transmission**. S'il incluait déjà le temps de trajet
+  du son, diminuez-le, sinon le retard est compté deux fois.
+- Seule la distance horizontale est utilisée. Un relèvement ne dit rien de l'altitude, et faire dépendre le retard de celle-ci
+  amenait le filtre à « apprendre » l'altitude à partir du bruit d'azimut (en simulation, des pistes dérivaient à des kilomètres
+  sous terre). Le coût est d'environ 0,02 s pour un drone à 60 m de haut et à 300 m.
+- 343 m/s correspond à l'air sec à 20 °C ; entre -10 et +35 °C la vitesse va de 325 à 352 m/s. Le vent n'est pas modélisé.
+
+En simulation avec quatre microphones et sans radar, le retard de l'estimation le long de la trajectoire est passé de 14 m à 0 m
+à 15 m/s et de 29 m à 1 m à 30 m/s. Avec un radar, les résultats ne changent pas : le radar domine. Avec un seul détecteur RF et
+un seul microphone, cas où le pistage est déjà faible (environ la moitié du temps de cible manquée), il n'y a pas de gain et les
+cibles manquées passent de 52,0 à 53,6 % (40 passes, à la limite de la significativité). Non vérifié sur du matériel réel.
+
 Types : radar longue portée (3000 m, précision grossière), moyen (1500 m), courte portée (800 m, précis), détecteur RF,
 acoustique.

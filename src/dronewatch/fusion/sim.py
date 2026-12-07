@@ -25,7 +25,7 @@ def default_sensors(realistic: bool = False) -> list[Sensor]:
         sensors[1].bias = np.array([np.radians(3.0)])
         sensors[1].latency = 0.3
         sensors[2].bias = np.array([np.radians(-4.0)])
-        sensors[2].latency = 0.5  # акустика: час проходження звуку + обробка
+        sensors[2].latency = 0.2  # акустика: лише обробка; час проходження звуку симулятор рахує сам (Sensor.prop_speed)
     sensors[0].type_id = "radar-mid"
     return sensors
 
@@ -273,6 +273,15 @@ def bird_targets(duration: float, per_hour: float, radius: float = 1600.0, seed:
     return out
 
 
+def emission_time(tg: Target, s: Sensor, heard: float) -> float:
+    """Коли ціль випромінила сигнал, що долетів до датчика в мить heard: t = heard - |pos(t) - датчик| / c (ітераціями; ціль
+    повільніша за звук, тож вони збігаються)."""
+    t = heard
+    for _ in range(8):
+        t = heard - float(np.linalg.norm(tg.pos(t) - s.pos)) / s.prop_speed
+    return t
+
+
 def simulate(sensors: list[Sensor], targets: list[Target], duration: float = 90.0, dt: float = 0.5, seed: int = 1) -> list[Step]:
     """Повертає список (t, [(sensor_name, z), ...], {target: pos}) у порядку часу."""
     rng = np.random.default_rng(seed)
@@ -283,6 +292,8 @@ def simulate(sensors: list[Sensor], targets: list[Target], duration: float = 90.
         for s in sensors:
             for tg in targets:
                 tm = t - s.latency  # вимірювання зроблене раніше, але мітка часу = t
+                if s.prop_speed:    # звук: чуємо те, що дрон випромінив, коли був там, звідки звук іще мав долетіти
+                    tm = emission_time(tg, s, tm)
                 if not tg.active(tm) or (tg.kind == "bird" and s.kind != "radar"):   # птаха чує лише радар
                     continue
                 pos = tg.pos(tm)
