@@ -47,6 +47,7 @@ dronewatch-ign = "dronewatch.service.ign_build:main"
 dronewatch-trees = "dronewatch.service.trees_build:main"
 dronewatch-bench = "dronewatch.service.flood_bench:main"
 dronewatch-eval = "dronewatch.service.evaluate:main"
+dronewatch-calibrate = "dronewatch.service.calibrate:main"
 dronewatch-gps2truth = "dronewatch.service.gps_to_truth:main"
 dronewatch-emulate = "dronewatch.emulator.emulate:main"
 

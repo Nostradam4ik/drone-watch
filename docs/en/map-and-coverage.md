@@ -97,6 +97,41 @@ ideal sensors (it averages over time). An uncalibrated radar offset (8 m in rang
 1.6 times over it, and the reference-flight calibration brings it back under (about 11.5 m before, 4.9 m after, in the swarm
 scenario). In practice: trust the map for calibrated sensors, and calibrate with a reference flight.
 
+## Calibrating sensors with a reference flight
+
+A sensor is never installed exactly as on paper. `dronewatch-calibrate` takes the events recorded while your own drone flew,
+its GNSS log and the service config, and estimates for each sensor **together**: where it really stands (east, north), its
+azimuth offset, for a radar also range and elevation offsets, and the clock offset beyond the configured `latency_s`. For
+microphones the travel time of sound is taken into account.
+
+```sh
+dronewatch-gps2truth --csv flight.csv --config deploy/config.yaml --alt-col alt --alt-offset 130 --out gps.jsonl
+dronewatch-calibrate --events flight.jsonl --truth gps.jsonl --config deploy/config.yaml --json calibration.json
+```
+
+It **never edits the config**: it prints each correction with its uncertainty and a fragment to copy. What a flight cannot
+determine is marked as such and left out of the fragment. For example, one circle in one direction around a sensor cannot tell
+a late clock from a rotated sensor. Fly circles of **different radius, in both directions, at two heights**, not only around
+the sensor itself. Raw events are needed: the configured `bias` is not subtracted, the corrections are complete values.
+
+Position is only as good as the GNSS: a constant offset of the receiver goes into the sensor position one to one and cannot be
+seen in the data. The tool assumes 2 m (1σ) and includes it in the position uncertainty; set `--gps-error` (near 0 with RTK).
+The GNSS and sensor clocks must be common (NTP or GPS): the same clock offset on every sensor means the log is shifted.
+
+Simulator result (30 random installations: position error 5 m, azimuth 3°, range 8 m, elevation 1°, latency up to 0.5 s; two
+circles of 250 and 450 m; accuracy then measured on the swarm scenario, with a GNSS offset of 2 m and 0.7 m noise):
+
+| sensors | RMSE, m | ID switches per run |
+|---|---|---|
+| as on paper | 23.7 | 3.9 |
+| median offsets only (no position, no clock) | 10.2 | 2.9 |
+| `dronewatch-calibrate` | 5.3 | 1.7 |
+| perfect knowledge | 4.5 | 1.7 |
+
+The radar and the RF detector were calibrated; the **microphone (10° noise, 700 m) could not be**, and the tool said so in all
+30 runs. With an exact GNSS log the result was 4.55 m. This is simulation: not checked with real sensors, and it does not
+model reflections, offsets that depend on direction, or a drifting clock.
+
 ## What if trees block the view
 
 A separate checkbox, off by default (`/api/coverage?trees=true`), recomputes coverage and heights as if trees and woods were

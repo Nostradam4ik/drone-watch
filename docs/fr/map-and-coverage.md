@@ -106,6 +106,44 @@ azimut) pousse l'erreur à environ 1,6 fois la borne, et l'étalonnage par vol d
 avant, 4,9 m après, dans le scénario d'essaim). En pratique : se fier à la carte pour des capteurs calibrés, et calibrer par
 vol de référence.
 
+## Étalonner les capteurs par un vol de référence
+
+Un capteur n'est jamais installé exactement comme sur le papier. `dronewatch-calibrate` prend les événements enregistrés pendant
+que votre propre drone volait, son journal GNSS et la configuration du service, et estime pour chaque capteur **ensemble** : où il
+se trouve réellement (est, nord), son décalage d'azimut, pour un radar aussi les décalages de distance et d'élévation, et le
+décalage d'horloge au-delà du `latency_s` configuré. Pour les microphones, le temps de trajet du son est pris en compte.
+
+```sh
+dronewatch-gps2truth --csv flight.csv --config deploy/config.yaml --alt-col alt --alt-offset 130 --out gps.jsonl
+dronewatch-calibrate --events flight.jsonl --truth gps.jsonl --config deploy/config.yaml --json calibration.json
+```
+
+La commande **ne modifie jamais la configuration** : elle affiche chaque correction avec son incertitude et un fragment à recopier.
+Ce qu'un vol ne permet pas de déterminer est signalé et exclu du fragment. Par exemple, un seul cercle dans un seul sens autour
+d'un capteur ne distingue pas une horloge en retard d'un capteur tourné. Volez en cercles de **rayons différents, dans les deux
+sens, à deux hauteurs**, et pas seulement autour du capteur. Il faut des événements bruts : le `bias` configuré n'est pas soustrait,
+les corrections sont des valeurs complètes.
+
+La position ne vaut que ce que vaut le GNSS : un décalage constant du récepteur passe intégralement dans la position du capteur et
+ne se voit pas dans les données. L'outil suppose 2 m (1σ) et l'inclut dans l'incertitude de position ; réglez `--gps-error` (proche
+de 0 en RTK). Les horloges du GNSS et des capteurs doivent être communes (NTP ou GPS) : le même décalage sur tous les capteurs
+signifie que le journal est décalé.
+
+Résultat du simulateur (30 installations aléatoires : erreur de position 5 m, azimut 3°, distance 8 m, élévation 1°, latence jusqu'à
+0,5 s ; deux cercles de 250 et 450 m ; précision ensuite mesurée sur le scénario d'essaim, avec un décalage GNSS de 2 m et un bruit
+de 0,7 m) :
+
+| capteurs | RMSE, m | changements d'identifiant par passe |
+|---|---|---|
+| comme sur le papier | 23,7 | 3,9 |
+| décalages médians seuls (ni position, ni horloge) | 10,2 | 2,9 |
+| `dronewatch-calibrate` | 5,3 | 1,7 |
+| connaissance parfaite | 4,5 | 1,7 |
+
+Le radar et le détecteur RF ont été étalonnés ; le **microphone (bruit 10°, 700 m) n'a pas pu l'être**, et l'outil l'a dit dans les
+30 passes. Avec un journal GNSS exact, le résultat était de 4,55 m. C'est de la simulation : rien n'est vérifié avec de vrais
+capteurs, et les réflexions, les décalages dépendant de la direction ou une horloge qui dérive ne sont pas modélisés.
+
 ## Et si les arbres masquaient la vue
 
 Une case distincte, décochée par défaut (`/api/coverage?trees=true`), recalcule la couverture et les hauteurs comme si les
