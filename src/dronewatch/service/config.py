@@ -77,7 +77,8 @@ class SensorCfg(BaseModel):
     tilt_deg: float = Field(default=0.0, ge=-90, le=90,
                             description="нахил осі вертикального променя, градуси вгору від горизонту: як встановлено на місці")
     noise: Noise = Noise()
-    latency_s: float = Field(default=0.0, ge=0)
+    latency_s: float = Field(default=0.0, ge=0,
+                             description="затримка обробки й передачі; час поширення звуку акустичного датчика сюди НЕ входить")
     period_s: float = Field(default=0.0, ge=0, le=4.0,
                             description="лише радар: раз на скільки секунд він оглядає простір, якщо рідше за scan_dt (0 = щоскану)")
     bias: Bias = Bias()

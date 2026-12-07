@@ -64,6 +64,9 @@ FALLBACK_SENSORS: list[SensorInfo] = [  # якщо сервіс недоступ
 
 
 # ---------- цілі ----------
+SOUND_SPEED = 343.0   # м/с; емулятор не залежить від пакета fusion, тож константа своя (та сама, що в fusion.models)
+
+
 class Target:
     """Рух по вершинах [(t, x, y, z), ...] з лінійною інтерполяцією."""
 
@@ -460,6 +463,17 @@ class Totals:
     rejected: int = 0
 
 
+def heard_at(sensor: SensorInfo, tg: Target, el: float) -> float:
+    """Коли ціль випромінила те, що датчик чує зараз (el). Мікрофон чує дрона там, де той був r/343 с тому; радар і RF одразу."""
+    if sensor["label"] != "acoustic":
+        return el
+    t = el
+    for _ in range(8):
+        p = tg.pos(max(t, tg.wp[0][0]))
+        t = el - math.dist(p, (sensor["pos"][0], sensor["pos"][1], 0.0)) / SOUND_SPEED
+    return t
+
+
 def scan_events(a: argparse.Namespace, rng: random.Random, sensors: list[SensorInfo], targets: list[Target], bias: Bias,
                 el: float) -> list[Event]:
     """Усі події одного скану: вимірювання цілей і хибні детекції (перемішані), далі heartbeat кожного датчика."""
@@ -467,9 +481,10 @@ def scan_events(a: argparse.Namespace, rng: random.Random, sensors: list[SensorI
     for s in sensors:
         noise = DEFAULT_NOISE[s["label"]]
         for tg in targets:
-            if not tg.active(el):
+            tm = heard_at(s, tg, el)
+            if not tg.active(tm):
                 continue
-            p = tg.pos(el)
+            p = tg.pos(tm)
             dist = math.hypot(p[0] - s["pos"][0], p[1] - s["pos"][1])
             if (dist > s["max_range"] or not in_sector(s, p[0], p[1])
                     or not in_vertical_beam(s, p) or rng.random() > pd_at(s, dist, a.pd)):

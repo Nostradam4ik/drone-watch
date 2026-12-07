@@ -39,7 +39,7 @@ sensors:
     position: [-300, 200]
     max_range: 700
     noise: {azimuth_deg: 10}
-    latency_s: 0.5
+    latency_s: 0.2   # лише обробка; звук (відстань/343) система рахує сама
     key_sha256: "9594f53087f0a4f60f9b1ceca2f5dac54d6493cca3578caa854ef5ee276d18d8"
 
 zones:
