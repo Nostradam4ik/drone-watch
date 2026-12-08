@@ -200,8 +200,11 @@ droits du rôle de sauvegarde, restauration du cluster depuis cette copie, sauve
 de tout cela n'a été essayé sur de vrais serveurs.**
 
 **Limites**
-- Ce sont des instantanés planifiés, sans archivage continu des WAL : après une panne, tout ce qui a été écrit depuis la dernière
-  copie est perdu (jusqu'à un jour par défaut ; `BACKUP_INTERVAL_S` réduit ce délai).
+- Les dumps sont des instantanés planifiés : après une panne, tout ce qui a été écrit depuis la dernière copie est perdu (jusqu'à
+  un jour par défaut ; `BACKUP_INTERVAL_S` réduit ce délai). Une archive WAL continue facultative permet de restaurer à un instant
+  choisi : voir le
+  [guide du cluster](../../deploy/ha-cluster/README.fr.md#archive-wal-continue-et-restauration-à-un-instant-donné-facultatif). Elle
+  n'est pas incluse dans la seconde copie.
 - Sans la seconde copie (ci-dessous), les copies n'existent que sur la machine de sauvegarde.
 - Une modification du contenu des lignes d'incidents qui ne change pas leur nombre n'est pas détectée par la comparaison des
   copies.

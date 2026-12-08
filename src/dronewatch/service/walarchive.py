@@ -1,10 +1,13 @@
 """Безперервний архів WAL на машині копій: закриті сегменти шифруються age, пропуски й підміна видно в перевірці.
 
 pg_receivewal пише сегменти в tmpfs; ship_closed шифрує кожен закритий сегмент (і файли .history) у
-<архів>/<ЧАСОВА ЛІНІЯ>/<імʼя>.age з описом .age.json (sha256, розмір), атомарно, і видаляє відкритий текст. Приватного ключа тут немає.
+<архів>/<ЧАСОВА ЛІНІЯ>/<імʼя>.age (усередині gzip) з описом .age.json (sha256, розмір), атомарно,
+і видаляє відкритий текст. Приватного ключа тут немає.
 Сегмент WAL вважається 16 МБ (типове значення initdb і Patroni): імена сегментів рахуються з цього."""
+import gzip
 import json
 import re
+import shutil
 import time
 from itertools import pairwise
 from pathlib import Path
@@ -48,13 +51,18 @@ def _encrypt(plain: Path, out_dir: Path, name: str, recipient: str) -> None:
     folder.mkdir(parents=True, exist_ok=True)
     dest = folder / (name + ".age")
     tmp = folder / f".{name}.age.tmp"
+    packed = plain.with_name(f".{name}.gz")   # поруч із відкритим текстом, тобто теж лише в tmpfs
     try:
-        _tool(["age", "--encrypt", "--recipient", recipient, f"--output={tmp}", str(plain)])
+        # age не стискає, а сегмент, закритий за archive_timeout, майже весь із нулів
+        with plain.open("rb") as src, gzip.open(packed, "wb", compresslevel=1) as dst:
+            shutil.copyfileobj(src, dst)
+        _tool(["age", "--encrypt", "--recipient", recipient, f"--output={tmp}", str(packed)])
         tmp.chmod(0o600)
         meta = {"file": dest.name, "created": time.time(), "sha256": sha256_of(tmp), "size": tmp.stat().st_size}
         tmp.replace(dest)
     finally:
         tmp.unlink(missing_ok=True)
+        packed.unlink(missing_ok=True)
     meta_path = folder / (name + ".age.json")
     meta_tmp = folder / f".{name}.json.tmp"
     meta_tmp.write_text(json.dumps(meta), encoding="utf-8")

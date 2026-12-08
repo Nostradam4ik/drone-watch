@@ -42,6 +42,7 @@ services:
   # Безперервний архів WAL (PITR): pg_receivewal -> шифрування age -> /backups/wal. Потребує на кластері роль dw_walrecv, правило
   # pg_hba і слот dw_wal (README, «Безперервний архів WAL»). Без цього сервісу копії працюють як раніше (знімки раз на добу).
   walreceiver:
+    profiles: [wal]   # вмикається COMPOSE_PROFILES=wal у .env
     image: dw-backup:16
     restart: unless-stopped
     read_only: true
@@ -52,7 +53,7 @@ services:
     depends_on: [backup]
     environment:
       WALRECV_DSN: host=${A_IP:?задайте A_IP у .env},${B_IP:?задайте B_IP у .env} port=5432 user=dw_walrecv sslmode=verify-full sslrootcert=/certs/ca.crt target_session_attrs=read-write
-      DW_WALRECV_PASSWORD: ${DW_WALRECV_PASSWORD:?задайте DW_WALRECV_PASSWORD у .env}
+      DW_WALRECV_PASSWORD: ${DW_WALRECV_PASSWORD:-}   # порожній відхиляє entrypoint; `:?` зламав би compose без WAL
       BACKUP_RECIPIENT: ${BACKUP_RECIPIENT:?задайте BACKUP_RECIPIENT (відкритий ключ age1...) у .env}
       WAL_SHIP_INTERVAL_S: ${WAL_SHIP_INTERVAL_S:-5}
     volumes:

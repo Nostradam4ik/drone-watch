@@ -1,6 +1,7 @@
 """Базові копії для PITR: розбір backup_label, потрібні сегменти WAL, прибирання. Саме відновлення перевіряє scripts/ha_pitr_drill.sh."""
 import json
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -55,12 +56,13 @@ def fake_archive(out: Path, numbers, timeline="00000001"):
         (d / (name + ".age.json")).write_text(json.dumps({"file": name + ".age", "created": 1.0, "sha256": "0", "size": 1}))
 
 
-def fake_base(out: Path, label: str, created: float, start_lsn: str, suspect=False, timeline=1):
+def fake_base(out: Path, label: str, created: float, start_lsn: str, suspect=False, timeline=1, finished=None):
     d = out / "base" / label
     d.mkdir(parents=True)
     (d / "base.tar.age").write_bytes(b"x")
     (d / "manifest.json").write_text(json.dumps({"label": label, "file": "base.tar.age", "created": created, "suspect": suspect,
-                                                 "start_lsn": start_lsn, "timeline": timeline}))
+                                                 "start_lsn": start_lsn, "timeline": timeline,
+                                                 **({} if finished is None else {"finished": finished})}))
 
 
 def archived_numbers(out: Path):
@@ -103,11 +105,21 @@ def test_base_freshness(tmp_path):
         basebackup.check_base_fresh(tmp_path, 26)
 
 
+def test_target_inside_the_base_backup_is_refused(tmp_path):
+    """Копія узгоджена лише від свого КІНЦЯ: на мить під час її зняття вона не відновлюється."""
+    fake_base(tmp_path, "20261201T000000000Z", 1000.0, "0/3000000")
+    fake_base(tmp_path, "20261202T000000000Z", 2000.0, "0/8000000", finished=2600.0)
+    during = datetime.fromtimestamp(2300.0, UTC)
+    assert basebackup.pick_base(tmp_path, during)["label"] == "20261201T000000000Z"
+    with pytest.raises(BackupError, match="раніше за кінець"):
+        basebackup.pick_base(tmp_path, during, "20261202T000000000Z")
+
+
 # ---------- pitr-restore (потрібен age) ----------
 import os
 import shutil
 import subprocess
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 
 from dronewatch.service.backup import sha256_of
 
@@ -284,3 +296,19 @@ def test_tablespace_map_hidden_behind_dot_segments_is_refused(archive, tmp_path)
     buf.seek(0)
     with pytest.raises(BackupError, match="табличні простори"):
         basebackup._extract_safe(buf, tmp_path / "d")
+
+
+def test_empty_tablespace_map_of_a_real_tar_backup_is_accepted(tmp_path):
+    """pg_basebackup у форматі tar завжди кладе порожній tablespace_map і порожній каталог pg_tblspc, навіть без табличних просторів."""
+    import io
+    import tarfile as tf
+
+    buf = io.BytesIO()
+    with tf.open(fileobj=buf, mode="w") as t:
+        t.addfile(tf.TarInfo("tablespace_map"), io.BytesIO(b""))
+        folder = tf.TarInfo("pg_tblspc/")
+        folder.type, folder.mode = tf.DIRTYPE, 0o700
+        t.addfile(folder)
+    buf.seek(0)
+    basebackup._extract_safe(buf, tmp_path / "d")
+    assert (tmp_path / "d" / "tablespace_map").read_bytes() == b""

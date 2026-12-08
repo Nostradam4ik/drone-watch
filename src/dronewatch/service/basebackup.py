@@ -68,6 +68,7 @@ def read_base_manifests(out: Path) -> list[Manifest]:
         try:
             m = json.loads(path.read_text(encoding="utf-8"))
             m["created"], m["label"], m["suspect"] = float(m["created"]), str(m["label"]), bool(m["suspect"])
+            m["finished"] = float(m.get("finished", m["created"]))
             if not LABEL.fullmatch(m["label"]) or path.parent.name != m["label"]:
                 raise ValueError("мітка")
         except (OSError, ValueError, KeyError, TypeError) as e:
@@ -128,15 +129,18 @@ def _extract_safe(source: IO[bytes], dest: Path) -> None:
                 name = posixpath.normpath(member.name)   # так само, як це зробить розпаковка: "./a/../tablespace_map" -> "tablespace_map"
                 if name == ".." or name.startswith(("/", "../")):
                     raise BackupError(f"у базовій копії неприпустимий шлях {member.name!r}")
-                if name == "tablespace_map" or name.startswith("pg_tblspc/"):
+                empty_map = name == "tablespace_map" and member.isfile() and member.size == 0   # так кладе кожна tar-копія
+                if (name == "tablespace_map" and not empty_map) or name.startswith("pg_tblspc/"):
                     # tablespace_map сервер при старті перетворює на символічні посилання на довільні шляхи
                     raise BackupError("у базовій копії є табличні простори (tablespace_map, pg_tblspc): не підтримується")
                 tf.extract(member, dest, filter="data")
     except (tarfile.TarError, OSError) as e:
         raise BackupError(f"розпакувати базову копію не вдалось: {e}") from e
-    # другий рубіж, незалежно від імен у архіві: ні tablespace_map, ні вмісту pg_tblspc
+    # другий рубіж, незалежно від імен у архіві: ні непорожнього tablespace_map, ні вмісту pg_tblspc
     tblspc = dest / "pg_tblspc"
-    if (dest / "tablespace_map").exists() or (tblspc.exists() and (tblspc.is_symlink() or any(tblspc.iterdir()))):
+    ts_map = dest / "tablespace_map"
+    bad_map = ts_map.exists() and (not ts_map.is_file() or ts_map.stat().st_size > 0)
+    if bad_map or (tblspc.exists() and (tblspc.is_symlink() or any(tblspc.iterdir()))):
         raise BackupError("у базовій копії є табличні простори (tablespace_map, pg_tblspc): не підтримується")
 
 
@@ -234,6 +238,7 @@ def run_basebackup(dsn: str, password: str | None, out: Path, recipient: str, *,
         with tempfile.TemporaryDirectory(prefix="dw-base-") as tmp:
             work = Path(tmp)
             data = _fetch_base(dsn, password, work)
+            finished = time.time()   # з цієї миті копія узгоджена: раніше на неї не відновитись
             start_lsn, timeline = parse_backup_label((data / "backup_label").read_text(encoding="utf-8"))
             last_wal = max((p.name for p in (data / "pg_wal").iterdir() if walarchive.SEGMENT.fullmatch(p.name)), default=None)
             if last_wal is None:
@@ -265,7 +270,8 @@ def run_basebackup(dsn: str, password: str | None, out: Path, recipient: str, *,
             problem = f"в архіві WAL ще немає сегментів {missing[0]}..{missing[-1]}: копія без них не відновлюється"
         name = "base.tar.age"
         enc.replace(folder / name)
-        manifest: Manifest = {"label": label, "file": name, "created": created, "suspect": problem is not None, "problem": problem,
+        manifest: Manifest = {"label": label, "file": name, "created": created, "finished": finished,
+                              "suspect": problem is not None, "problem": problem,
                               "sha256": sha256_of(folder / name), "size": (folder / name).stat().st_size, "recipient": recipient,
                               "start_lsn": start_lsn, "timeline": timeline, "last_wal": last_wal,
                               "audit_rows": info["audit_rows"], "audit_head": info["audit_head"], "rows": info["rows"]}
@@ -309,7 +315,8 @@ f="$1"; p="$2"; tl="$(printf '%s' "$f" | cut -c1-8)"
 src="{archive}/$tl/$f.age"
 [ -f "$src" ] || src="{archive}/$tl/$f.partial.age"   # відкритий сегмент старої часової лінії, що лишився після перемикання
 [ -f "$src" ] || exit 1
-exec age --decrypt -i "{key}" -o "$p" "$src"
+age --decrypt -i "{key}" -o "$p.gz" "$src" && gzip -dc "$p.gz" > "$p"   # у конвеєрі загубився б код age
+rc=$?; rm -f "$p.gz"; exit $rc
 """
 
 
@@ -334,11 +341,11 @@ def pick_base(out: Path, target: datetime, label: str = "auto") -> Manifest:
             raise BackupError(f"доброї базової копії {label} немає")
         chosen = found
     else:
-        earlier = [m for m in good if m["created"] <= target.timestamp()]
+        earlier = [m for m in good if m["finished"] <= target.timestamp()]
         if not earlier:
             raise BackupError("жодна добра базова копія не зроблена до цієї миті")
         chosen = earlier[-1]
-    if target.timestamp() < chosen["created"]:
+    if target.timestamp() < chosen["finished"]:
         raise BackupError(f"мить {target.isoformat()} раніше за кінець базової копії {chosen['label']}")
     return chosen
 

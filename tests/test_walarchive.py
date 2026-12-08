@@ -1,6 +1,7 @@
 """Безперервний архів WAL: закриті сегменти шифруються age, пропуски й підміна видно в перевірці.
 
 Потрібні програми age й age-keygen (без бази). DW_REQUIRE_BACKUP=1 (CI) перетворює пропуск на збій."""
+import gzip
 import json
 import os
 import shutil
@@ -41,7 +42,17 @@ def seg(timeline: int, n: int) -> str:
 
 
 def decrypt(env, path: Path) -> bytes:
-    return subprocess.run(["age", "--decrypt", "-i", str(env.key), str(path)], check=True, capture_output=True).stdout
+    """Вміст файлу архіву: age, а всередині gzip."""
+    packed = subprocess.run(["age", "--decrypt", "-i", str(env.key), str(path)], check=True, capture_output=True).stdout
+    return gzip.decompress(packed)
+
+
+def test_idle_segment_takes_little_space(env):
+    """archive_timeout закриває сегмент щохвилини, майже весь із нулів: без стискання це ~23 ГБ на добу."""
+    env.put(seg(1, 3), b"record" + bytes(16 * 1024 * 1024 - 6))
+    env.ship()
+    assert (env.out / "00000001" / (seg(1, 3) + ".age")).stat().st_size < 200_000
+    assert not list(env.inp.iterdir())   # і проміжного стиснутого файлу не лишається
 
 
 def test_closed_segment_is_encrypted_and_plaintext_removed(env):
