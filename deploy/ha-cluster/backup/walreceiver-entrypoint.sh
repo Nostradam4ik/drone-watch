@@ -1,29 +1,55 @@
 #!/bin/sh
 # Приймач безперервного архіву WAL. pg_receivewal тягне WAL з лідера через постійний слот dw_wal (кластер створює його сам, див.
 # patroni.yml.tmpl) у tmpfs, а dronewatch-backup wal-ship шифрує кожен закритий сегмент age у /backups/wal. Відкритий сегмент (.partial) і
-# відкритий текст існують лише в памʼяті. Після перезапуску з порожнім tmpfs pg_receivewal продовжує з позиції слота: дірки нема.
-# pg_receivewal сам перепідключається (на нового лідера теж); тут контейнер завершується лише коли помер один із двох процесів.
+# відкритий текст існують лише в памʼяті.
+# Слот зсувається, щойно сегмент прийнято, тобто ДО шифрування: те, що ще в tmpfs, сервер уже може прибрати. Тому:
+#   - зупинка контейнера спершу зупиняє приймання, потім шифрує все, що лишилось;
+#   - якщо шифрування не вдається (повний диск), приймання зупиняється (WAL далі тримає слот), а контейнер чекає й не виходить;
+#   - раптове вимкнення машини чи SIGKILL усе одно може забрати сегменти за останні секунди: перевірка покаже дірку.
 set -eu
 
 for v in WALRECV_DSN DW_WALRECV_PASSWORD BACKUP_RECIPIENT; do
     eval "[ -n \"\${$v:-}\" ]" || { echo "walreceiver: змінна $v не задана" >&2; exit 2; }
 done
-: "${WAL_SHIP_INTERVAL_S:=5}" "${WAL_SLOT:=dw_wal}"
-in=/tmp/wal
-install -d -m 0700 "$in"
+: "${WAL_SHIP_INTERVAL_S:=5}" "${WAL_SLOT:=dw_wal}" "${WAL_IN:=/tmp/wal}"
+install -d -m 0700 "$WAL_IN"
 
+rx=""
 # Слот мусить уже існувати (постійний слот Patroni): без нього pg_receivewal одразу падає, а не створює «звичайний», що зник би
 # при перемиканні.
-PGPASSWORD="$DW_WALRECV_PASSWORD" pg_receivewal -d "$WALRECV_DSN" --slot="$WAL_SLOT" -D "$in" --status-interval=10 &
-rx=$!
-env -u DW_WALRECV_PASSWORD dronewatch-backup wal-ship --in "$in" --out /backups/wal --recipient "$BACKUP_RECIPIENT" \
-    --interval "$WAL_SHIP_INTERVAL_S" &
-sh_pid=$!
-trap 'kill "$rx" "$sh_pid" 2>/dev/null || true; exit 0' INT TERM
+receive() {
+    PGPASSWORD="$DW_WALRECV_PASSWORD" pg_receivewal -d "$WALRECV_DSN" --slot="$WAL_SLOT" -D "$WAL_IN" --status-interval=10 &
+    rx=$!
+}
+halt() {
+    [ -n "$rx" ] || return 0
+    kill "$rx" 2>/dev/null || true
+    wait "$rx" 2>/dev/null || true
+    rx=""
+}
+ship() {
+    env -u DW_WALRECV_PASSWORD dronewatch-backup wal-ship --in "$WAL_IN" --out /backups/wal --recipient "$BACKUP_RECIPIENT" --once
+}
 
-while kill -0 "$rx" 2>/dev/null && kill -0 "$sh_pid" 2>/dev/null; do
-    sleep 2
+stop=""
+trap 'stop=1' INT TERM
+receive
+while [ -z "$stop" ]; do
+    died=""
+    if [ -n "$rx" ] && ! kill -0 "$rx" 2>/dev/null; then died=1; rx=""; fi
+    if ship; then
+        if [ -n "$died" ]; then
+            echo "walreceiver: pg_receivewal завершився, все прийняте збережено, контейнер зупиняється" >&2
+            exit 1
+        fi
+        [ -n "$rx" ] || receive
+    else
+        [ -z "$rx" ] || echo "walreceiver: шифрування не вдається, приймання зупинено, доки не вдасться" >&2
+        halt
+    fi
+    sleep "$WAL_SHIP_INTERVAL_S" &
+    wait $! || true
 done
-echo "walreceiver: один із процесів завершився (pg_receivewal чи wal-ship), контейнер зупиняється" >&2
-kill "$rx" "$sh_pid" 2>/dev/null || true
-exit 1
+halt
+ship || echo "walreceiver: при зупинці не все вдалося зберегти: у ряді WAL може бути дірка" >&2
+exit 0

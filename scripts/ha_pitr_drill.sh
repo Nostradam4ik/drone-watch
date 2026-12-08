@@ -137,7 +137,7 @@ restore() {   # restore МИТЬ ОЧІКУВАНІ_МІТКИ
     docker run -d --name "$RESTORE" --network none -v "${PROJECT}_dw-backups:/backups:ro" -v "$HERE/backup-drill:/key:ro" \
         --entrypoint sleep dw-backup:16 infinity >/dev/null
     x() { docker exec "$RESTORE" "$@"; }
-    x dronewatch-backup pitr-restore --out /backups --target-time "$1" --key-file /key/key.txt --into /tmp/restore || fail "pitr-restore $1"
+    x sh -c 'cd /tmp && dronewatch-backup pitr-restore --out /backups --target-time "$1" --key-file /key/key.txt --into ./restore' sh "$1" \n        || fail "pitr-restore $1"   # відносний шлях, як у README
     x pg_ctl -D /tmp/restore -w -t 120 -l /tmp/restore.log start >/dev/null || { x tail -n 30 /tmp/restore.log >&2; fail "сервер із відновленого не стартував"; }
     rq() { x psql -h /tmp/restore.sock -U postgres -d dronewatch -tAc "$1" | tr -d '\r'; }
     t=0

@@ -153,7 +153,17 @@ whole PostgreSQL data directory. First base backup by hand: `docker compose -f d
 
 **Monitoring.** The `walreceiver` container is unhealthy when the newest segment is older than 5 minutes (`WAL_MAX_AGE_S`),
 the segment sequence has a hole, or a file is damaged. The `backup` container also checks that the newest base backup is fresh
-and good. After a hole, take a new base backup: moments after the hole cannot be reached from older ones.
+(`BACKUP_MAX_AGE_H`) and good. After a hole, take a new base backup: moments after the hole cannot be reached from older ones.
+Once a good base backup starts past the hole, the check passes again and only warns about it. With `BACKUP_WAL=1` the heartbeat is
+sent only when both the dump and the base backup of one scheduled cycle succeed.
+
+**What a restart can lose.** The cluster considers a segment delivered as soon as the receiver has it, before it is encrypted to
+disk. On a normal stop the receiver encrypts what is left first, and if encrypting fails (full disk) it stops receiving and waits.
+A power cut or a forced kill of the backup machine can still lose the last few seconds: the check then reports a hole.
+
+**Another cluster in the same folder.** If the cluster was initialised again, the segment names repeat. The receiver keeps the new
+data in memory and reports it instead of overwriting or dropping it: move the old `wal/` and `base/` aside. The same applies when
+you turn WAL archiving off: remove those two folders, or the check keeps watching them.
 
 **Disk.** A dead backup machine makes the nodes keep at most `WAL_SLOT_KEEP_MB` (10 GB) of WAL; beyond that the slot is
 invalidated and the archive gets a hole. On the backup machine the WAL is kept from the oldest of the `BACKUP_KEEP` base backups

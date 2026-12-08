@@ -164,8 +164,20 @@ tout le répertoire de données PostgreSQL. Première sauvegarde de base à la m
 
 **Surveillance.** Le conteneur `walreceiver` est « unhealthy » quand le dernier segment a plus de 5 minutes (`WAL_MAX_AGE_S`), que
 la suite des segments a un trou ou qu'un fichier est abîmé. Le conteneur `backup` vérifie aussi que la dernière sauvegarde de base
-est récente et bonne. Après un trou, refaites une sauvegarde de base : les instants postérieurs au trou ne sont pas atteignables
-depuis les anciennes.
+est récente (`BACKUP_MAX_AGE_H`) et bonne. Après un trou, refaites une sauvegarde de base : les instants postérieurs au trou ne
+sont pas atteignables depuis les anciennes. Dès qu'une bonne sauvegarde de base commence après le trou, la vérification repasse au
+vert et se contente de le signaler. Avec `BACKUP_WAL=1`, le signal « vivant » (heartbeat) n'est envoyé que si l'export et la
+sauvegarde de base d'un même cycle programmé ont tous deux réussi.
+
+**Ce qu'un redémarrage peut perdre.** Le cluster considère un segment comme livré dès que le récepteur l'a reçu, avant son
+chiffrement sur disque. À un arrêt normal, le récepteur chiffre d'abord ce qui reste ; si le chiffrement échoue (disque plein), il
+cesse de recevoir et attend. Une coupure de courant ou un arrêt forcé de la machine de sauvegarde peut encore perdre les dernières
+secondes : la vérification signale alors un trou.
+
+**Un autre cluster dans le même dossier.** Si le cluster a été réinitialisé, les noms de segments se répètent. Le récepteur garde
+les nouvelles données en mémoire et le signale au lieu d'écraser ou de jeter quoi que ce soit : mettez les anciens `wal/` et
+`base/` de côté. De même si vous désactivez l'archivage des WAL : supprimez ces deux dossiers, sinon la vérification continue de
+les surveiller.
 
 **Disque.** Une machine de sauvegarde morte fait conserver aux nœuds au plus `WAL_SLOT_KEEP_MB` (10 Go) de WAL ; au-delà, le slot
 est invalidé et l'archive a un trou. Sur la machine de sauvegarde, les WAL sont gardés à partir de la plus ancienne des

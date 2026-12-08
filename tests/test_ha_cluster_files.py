@@ -1,5 +1,6 @@
 """deploy/ha-cluster: статичні перевірки файлів розгортання (без docker): безпека за замовчуванням, узгодженість із кодом."""
 import re
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -260,3 +261,10 @@ def test_second_copy_setup_warns_about_what_goes_wrong_when_followed_literally(n
     assert guide.index("install -d -m 700 /etc/dronewatch") < guide.index("ssh-keygen -t ed25519")   # інакше ssh-keygen падає
     assert "DOCKER-USER" in guide                       # порт Docker обходить звичайні правила фаєрвола
     assert "`received`" in guide and "`created`" in guide   # якому часу вірити, обираючи копію після зламу
+
+
+def test_backup_healthcheck_uses_the_same_limits_as_the_environment():
+    test = load(BACKUP)["services"]["backup"]["healthcheck"]["test"]
+    pairs = dict(pairwise(test))
+    assert pairs["--base-max-age-hours"] == "${BACKUP_MAX_AGE_H:-26}"
+    assert pairs["--wal-max-age-s"] == "${WAL_MAX_AGE_S:-300}"

@@ -283,7 +283,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _check(a: argparse.Namespace) -> int:
-    from dronewatch.service.basebackup import check_base_fresh, describe
+    from dronewatch.service.basebackup import check_base_fresh, describe, first_needed_segment
     from dronewatch.service.offsite import check_pulled  # тут, бо offsite сам імпортує цей модуль
     from dronewatch.service.walarchive import wal_status
 
@@ -296,7 +296,9 @@ def _check(a: argparse.Namespace) -> int:
             print(f"OK: {describe(b)}")
         wal = a.out / "wal"
         if not a.pulled and (a.wal_only or wal.is_dir()):
-            w = wal_status(wal, a.wal_max_age_s)
+            w = wal_status(wal, a.wal_max_age_s, since=first_needed_segment(a.out))
+            for first, last in w["gaps"]:
+                print(f"увага: стара дірка в архіві WAL {first}..{last}, на миті в ній відновитись не можна")
             print(f"OK: архів WAL, сегментів {w['segments']}, останній {w['newest']} ({w['age_s']:.0f} с тому)")
     except BackupError as e:
         print(f"ЗБІЙ КОПІЇ: {e}", file=sys.stderr)

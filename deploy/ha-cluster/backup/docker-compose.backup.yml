@@ -34,7 +34,8 @@ services:
       - ${CA_CERT:-./ca.crt}:/certs/ca.crt:ro
     healthcheck:
       # Нездоровий контейнер = немає свіжої доброї копії (застаріла, підозріла чи пошкоджена). Повісьте на це моніторинг.
-      test: ["CMD", "dronewatch-backup", "check", "--out", "/backups", "--max-age-hours", "${BACKUP_MAX_AGE_H:-26}"]
+      test: ["CMD", "dronewatch-backup", "check", "--out", "/backups", "--max-age-hours", "${BACKUP_MAX_AGE_H:-26}",
+             "--base-max-age-hours", "${BACKUP_MAX_AGE_H:-26}", "--wal-max-age-s", "${WAL_MAX_AGE_S:-300}"]
       interval: 5m
       timeout: 2m
       start_period: 10m

@@ -211,3 +211,85 @@ def test_check_wal_only_without_archive_fails(env, capsys):
 def test_check_without_wal_directory_keeps_the_dump_message(env, capsys):
     assert backup.main(["check", "--out", str(env.out.parent)]) == 1
     assert "копій немає" in capsys.readouterr().err
+
+
+# ---------- те саме імʼя, інший вміст ----------
+def test_same_name_with_other_content_is_not_silently_dropped(env):
+    """Кластер переініціалізували, том копій лишився: імена сегментів повторюються, а вміст інший."""
+    env.put(seg(1, 3), b"old cluster")
+    env.ship()
+    env.put(seg(1, 3), b"new cluster")
+    env.put(seg(1, 4), b"next")
+    with pytest.raises(backup.BackupError, match=seg(1, 3)):
+        env.ship()
+    assert (env.inp / seg(1, 3)).read_bytes() == b"new cluster"   # єдина копія нового WAL не стерта
+    assert decrypt(env, env.out / "00000001" / (seg(1, 3) + ".age")) == b"old cluster"
+    assert (env.out / "00000001" / (seg(1, 4) + ".age")).is_file()   # решта все одно збережена
+
+
+def test_same_segment_received_again_is_removed_quietly(env):
+    env.put(seg(1, 3), b"same")
+    env.ship()
+    env.put(seg(1, 3), b"same")
+    assert env.ship() == []
+    assert not (env.inp / seg(1, 3)).exists()
+
+
+def test_archive_is_flushed_to_disk_before_the_plaintext_goes(env, monkeypatch):
+    events = []
+    real_fsync, real_unlink = os.fsync, Path.unlink
+
+    def fsync(fd):
+        events.append(("fsync", Path(f"/proc/self/fd/{fd}").readlink().name))
+        real_fsync(fd)
+
+    def unlink(self, *args, **kwargs):
+        if self == env.inp / seg(1, 3):
+            events.append(("unlink", self.name))
+        real_unlink(self, *args, **kwargs)
+
+    if not Path("/proc/self/fd").is_dir():
+        pytest.skip("потрібен /proc")
+    monkeypatch.setattr(os, "fsync", fsync)
+    monkeypatch.setattr(Path, "unlink", unlink)
+    env.put(seg(1, 3))
+    env.ship()
+    before = [name for kind, name in events[:events.index(("unlink", seg(1, 3)))] if kind == "fsync"]
+    assert f".{seg(1, 3)}.age.tmp" in before and f".{seg(1, 3)}.json.tmp" in before
+    assert "00000001" in before   # і сам каталог, інакше перейменування може не пережити вимкнення
+
+
+# ---------- пропуски ----------
+def test_gap_between_timelines_is_reported(env):
+    env.put(seg(1, 9))
+    env.put(seg(1, 10))
+    env.put(seg(2, 15))
+    env.put("00000002.history")
+    env.ship()
+    with pytest.raises(backup.BackupError, match=seg(2, 11)):
+        env.status()
+
+
+def test_gap_older_than_the_needed_segment_is_only_a_warning(env):
+    for n in (5, 7, 8, 9):
+        env.put(seg(1, n))
+    env.ship()
+    s = walarchive.wal_status(env.out, 300.0, since=8)
+    assert s["gaps"] == [(seg(1, 6), seg(1, 6))]
+    with pytest.raises(backup.BackupError, match=seg(1, 6)):
+        walarchive.wal_status(env.out, 300.0, since=6)
+
+
+def test_check_passes_once_a_new_base_backup_is_past_the_hole(env, capsys):
+    for n in (5, 7, 8, 9):
+        env.put(seg(1, n))
+    env.ship()
+    out = env.out.parent
+    assert backup.main(["check", "--out", str(out), "--wal-only"]) == 1
+    capsys.readouterr()
+    base = out / "base" / "20261201T000000000Z"
+    base.mkdir(parents=True)
+    (base / "manifest.json").write_text(json.dumps({"label": base.name, "file": "base.tar.age", "created": 1.0, "suspect": False,
+                                                    "start_lsn": "0/8000000", "timeline": 1}))
+    assert backup.main(["check", "--out", str(out), "--wal-only"]) == 0
+    assert seg(1, 6) in capsys.readouterr().out   # про стару дірку все одно сказано

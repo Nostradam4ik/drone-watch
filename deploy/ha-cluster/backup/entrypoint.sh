@@ -32,13 +32,22 @@ basebackup() {   # фізична базова копія для PITR (лише 
 
 if [ "${1:-}" = base ]; then
     shift
+    unset DRONEWATCH_HEARTBEAT_URL   # сигнал «живий» лише з повного циклу: сама базова копія нічого не каже про дамп
     basebackup "$@"
     exit $?
 fi
 while :; do
-    backup || echo "backup: копія не вдалась, наступна спроба через ${BACKUP_INTERVAL_S} с" >&2
+    # Сигнал «живий» один на цикл і лише коли вдалось усе ввімкнене: з WAL його шле базова копія, якщо дамп перед нею вдався.
+    dumped=1
+    (
+        [ "${BACKUP_WAL:-0}" != 1 ] || unset DRONEWATCH_HEARTBEAT_URL
+        backup
+    ) || { dumped=0; echo "backup: копія не вдалась, наступна спроба через ${BACKUP_INTERVAL_S} с" >&2; }
     if [ "${BACKUP_WAL:-0}" = 1 ]; then
-        basebackup || echo "backup: базова копія не вдалась, наступна спроба через ${BACKUP_INTERVAL_S} с" >&2
+        (
+            [ "$dumped" = 1 ] || unset DRONEWATCH_HEARTBEAT_URL
+            basebackup
+        ) || echo "backup: базова копія не вдалась, наступна спроба через ${BACKUP_INTERVAL_S} с" >&2
     fi
     sleep "$BACKUP_INTERVAL_S" &
     wait $!

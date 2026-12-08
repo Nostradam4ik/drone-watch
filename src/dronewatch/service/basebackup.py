@@ -33,6 +33,7 @@ from dronewatch.service.backup import (
     check_recipient,
     sha256_of,
 )
+from dronewatch.service.store import StoreError
 
 SEGMENT_BYTES = 16 * 1024 * 1024
 LABEL = re.compile(r"\d{8}T\d{9}Z")
@@ -87,6 +88,19 @@ def prune_bases(out: Path, keep: int) -> None:
     kept = good[-keep:]
     if kept:
         prune_wal(out, kept[0])
+
+
+def prune_unusable_bases(out: Path) -> None:
+    """Копії, яким бракує лише WAL (приймач лежить), інакше накопичувались би щодня, доки не скінчиться диск: лишається найновіша.
+    Підозрілі з будь-якої іншої причини (журнал) не чіпаються."""
+    for m in [m for m in read_base_manifests(out) if m.get("wal_only")][:-1]:
+        shutil.rmtree(out / "base" / m["label"], ignore_errors=True)
+
+
+def first_needed_segment(out: Path) -> int:
+    """Номер сегмента, з якого починається найновіша добра базова копія (0, якщо такої немає)."""
+    good = [m for m in read_base_manifests(out) if not m["suspect"]]
+    return lsn_to_int(good[-1]["start_lsn"]) // SEGMENT_BYTES if good else 0
 
 
 def prune_wal(out: Path, oldest: Manifest) -> None:
@@ -258,7 +272,7 @@ def run_basebackup(dsn: str, password: str | None, out: Path, recipient: str, *,
                             problem = _history_problem(db, info, previous)
                     finally:
                         db.close()
-            except (psycopg.Error, OSError) as e:
+            except (psycopg.Error, StoreError, OSError) as e:
                 raise BackupError(f"пробне відновлення не вдалося ({type(e).__name__})") from None
         waited = 0.0
         missing = _archive_has(out, needed)
@@ -266,12 +280,13 @@ def run_basebackup(dsn: str, password: str | None, out: Path, recipient: str, *,
             sleep(5.0)
             waited += 5.0
             missing = _archive_has(out, needed)
-        if missing and not problem:
+        wal_only = bool(missing) and not problem
+        if wal_only:
             problem = f"в архіві WAL ще немає сегментів {missing[0]}..{missing[-1]}: копія без них не відновлюється"
         name = "base.tar.age"
         enc.replace(folder / name)
         manifest: Manifest = {"label": label, "file": name, "created": created, "finished": finished,
-                              "suspect": problem is not None, "problem": problem,
+                              "suspect": problem is not None, "problem": problem, "wal_only": wal_only,
                               "sha256": sha256_of(folder / name), "size": (folder / name).stat().st_size, "recipient": recipient,
                               "start_lsn": start_lsn, "timeline": timeline, "last_wal": last_wal,
                               "audit_rows": info["audit_rows"], "audit_head": info["audit_head"], "rows": info["rows"]}
@@ -281,6 +296,7 @@ def run_basebackup(dsn: str, password: str | None, out: Path, recipient: str, *,
         if not (folder / "manifest.json").exists():
             shutil.rmtree(folder, ignore_errors=True)   # недописана копія не лишається в каталозі
         raise
+    prune_unusable_bases(out)
     if problem:
         raise BackupError(f"{problem}. Стан збережено як base/{label}; старі копії не видалено")
     prune_bases(out, keep)
@@ -355,6 +371,7 @@ def pitr_restore(out: Path, target: datetime, key_file: Path, into: Path, *, bas
     Запускати там, де є приватний ключ age (офлайн-машина). Недописаний результат не лишається."""
     if target.tzinfo is None:
         raise BackupError("мить відновлення потрібна з часовим поясом, напр. 2026-12-06T16:30:00Z")
+    into = into.resolve()   # PostgreSQL читає відносні шляхи з конфігу від каталогу даних, а не від того, де запускали
     for p in (out, key_file, into):
         if not SAFE_PATH.fullmatch(str(p.resolve())):
             raise BackupError(f"шлях {p} має символи, яких тут не приймаємо (пробіли, лапки): оберіть простіший")

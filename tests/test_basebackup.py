@@ -56,13 +56,14 @@ def fake_archive(out: Path, numbers, timeline="00000001"):
         (d / (name + ".age.json")).write_text(json.dumps({"file": name + ".age", "created": 1.0, "sha256": "0", "size": 1}))
 
 
-def fake_base(out: Path, label: str, created: float, start_lsn: str, suspect=False, timeline=1, finished=None):
+def fake_base(out: Path, label: str, created: float, start_lsn: str, suspect=False, timeline=1, finished=None, wal_only=False):
     d = out / "base" / label
     d.mkdir(parents=True)
     (d / "base.tar.age").write_bytes(b"x")
     (d / "manifest.json").write_text(json.dumps({"label": label, "file": "base.tar.age", "created": created, "suspect": suspect,
                                                  "start_lsn": start_lsn, "timeline": timeline,
-                                                 **({} if finished is None else {"finished": finished})}))
+                                                 **({} if finished is None else {"finished": finished}),
+                                                 **({"wal_only": True} if wal_only else {})}))
 
 
 def archived_numbers(out: Path):
@@ -312,3 +313,25 @@ def test_empty_tablespace_map_of_a_real_tar_backup_is_accepted(tmp_path):
     buf.seek(0)
     basebackup._extract_safe(buf, tmp_path / "d")
     assert (tmp_path / "d" / "tablespace_map").read_bytes() == b""
+
+
+def test_restore_into_a_relative_path_writes_absolute_paths(archive, monkeypatch):
+    """README каже --into ./restored; PostgreSQL читає відносні шляхи від каталогу даних, а не від того, де запускали."""
+    archive.make_base("20261201T000000000Z", archive.now - 3600)
+    monkeypatch.chdir(archive.tmp)
+    r = basebackup.pitr_restore(archive.out, at(archive.now - 60), archive.key, Path("./restored"))
+    script, sock = archive.tmp / "restored-restore-wal.sh", archive.tmp / "restored.sock"
+    assert f"restore_command = '{script} %f %p'" in (archive.tmp / "restored" / "postgresql.auto.conf").read_text()
+    assert f"unix_socket_directories = '{sock}'" in (archive.tmp / "restored" / "postgresql.conf").read_text()
+    assert r["datadir"] == str(archive.tmp / "restored") and r["socket_dir"] == str(sock)
+
+
+def test_only_the_newest_copy_waiting_for_wal_is_kept(tmp_path):
+    """Приймач лежить: щодня нова копія без WAL. Старі такі не накопичуються; підозра на підміну лишається назавжди."""
+    fake_base(tmp_path, "20261201T000000000Z", 1.0, "0/3000000", suspect=True)
+    fake_base(tmp_path, "20261202T000000000Z", 2.0, "0/4000000", suspect=True, wal_only=True)
+    fake_base(tmp_path, "20261203T000000000Z", 3.0, "0/5000000", suspect=True, wal_only=True)
+    fake_base(tmp_path, "20261204T000000000Z", 4.0, "0/6000000")
+    basebackup.prune_unusable_bases(tmp_path)
+    left = sorted(p.name for p in (tmp_path / "base").iterdir())
+    assert left == ["20261201T000000000Z", "20261203T000000000Z", "20261204T000000000Z"]
