@@ -20,9 +20,9 @@ from typing import Any, NamedTuple
 import numpy as np
 from numpy.typing import NDArray
 
+from dronewatch.geo import LocalFrame
 from dronewatch.service.terrain import Terrain
 
-M_PER_DEG = 111320.0   # як у дашборді (map.js): ті самі метри на градус, щоб будинки й датчики лягали в одну сітку
 RES = 5.0              # розмір пікселя растра, м: вужчі за нього проходи між будинками вважаються закритими (це консервативно)
 BLOCK = 128            # сторона шматка растра, пікселів
 MAX_BLOCKS = 300       # скільки шматків тримати в кеші (~200 КБ кожен)
@@ -60,9 +60,7 @@ class Buildings:
             assumed = float(z["assumed"][0]) if "assumed" in z.files else 0.0
         if len(starts) != len(height) + 1 or starts[-1] != len(lonlat) or len(min_height) != len(height):
             raise ValueError(f"{path}: пошкоджений файл будівель")
-        lat0, lon0 = origin
-        x = (lonlat[:, 0] - lon0) * M_PER_DEG * math.cos(math.radians(lat0))
-        y = (lonlat[:, 1] - lat0) * M_PER_DEG
+        x, y = LocalFrame(origin).to_xy(lonlat[:, 0], lonlat[:, 1])   # ті самі метри, що в дашборді (geo.js)
         return cls(np.column_stack([x, y]), starts, height, min_height, assumed)
 
     # ---------- растр ----------

@@ -256,22 +256,92 @@ réseau) et calcule des métriques. C'est le vrai code qui est mesuré, pas une 
 
 ```sh
 dronewatch-eval simulate --out rec/ --scenario swarm --seed 1                 # enregistrement issu du simulateur (vérité terrain connue)
+dronewatch-eval simulate --out quiet/ --scenario none --birds 60 --duration 3600   # une heure sans drone, avec des oiseaux
 dronewatch-eval run --events rec/events.jsonl --truth rec/truth.jsonl --sim-sensors ideal
 dronewatch-eval run --events flight.jsonl --truth gps.jsonl --config deploy/config.yaml --json report.json
+dronewatch-eval run --events day.jsonl --no-drones --config deploy/config.yaml       # une journée sans vol : fausses alertes
 ```
 
 **Format d'enregistrement** : JSONL, un événement par ligne comme dans `POST /api/events` : `sensor_id`, `ts`, `azimuth_deg`,
 `range_m`, `elevation_deg` (au besoin `drone_model`, `heartbeat`). **Vérité terrain** (où étaient réellement les cibles) : JSONL
 `{"t": ts, "id": "gps1", "x": m, "y": m, "z": m}` dans le repère des capteurs (est, nord, haut depuis le point (0, 0)) ;
-interpolation linéaire entre les points ; un trou plus long que `--max-gap` (5 s) rend la cible inactive. `--truth-offset` corrige
-le décalage d'horloge. Pour un enregistrement sans heartbeats : `--synthetic-heartbeat`. `dronewatch-gps2truth` convertit un
-journal GPS en CSV vers ce format. L'outil d'évaluation n'applique pas le relief.
+interpolation linéaire entre les points ; un trou plus long que `--max-gap` (5 s) rend la cible inactive. Un champ facultatif
+`"kind"` indique que l'objet n'est pas un drone (`"bird"`, `"car"` ; par défaut `"drone"`) : ce n'est pas une cible pour les
+métriques, seulement une cause connue de fausses pistes et d'alertes. `--truth-offset` corrige le décalage d'horloge. Pour un
+enregistrement sans heartbeats : `--synthetic-heartbeat`. `dronewatch-gps2truth` convertit un journal GPS en CSV vers ce format.
+L'outil d'évaluation n'applique pas le relief. `--no-drones` remplace la vérité terrain pour un enregistrement où aucun drone n'a
+volé : chaque alerte y est alors fausse.
 
 **Métriques** (avec vérité terrain) : OSPA (`--cutoff` c, `-p` ; composantes de position et de cardinalité séparées), RMSE,
-cibles manquées, part de fausses pistes (par identifiant et par image), changements d'identifiant, délai de confirmation. Par
-défaut, on compare le plan horizontal (`--dim 2`) : sans radar, le pisteur ne fait que supposer l'altitude. Sans vérité terrain,
-seules des statistiques de pistes sont calculées (nombre, durée de vie, pistes « clignotantes »), et le rapport indique que
-l'OSPA est impossible.
+cibles manquées, part de fausses pistes (par identifiant et par image), changements d'identifiant, délai de confirmation,
+alertes. Par défaut, on compare le plan horizontal (`--dim 2`) : sans radar, le pisteur ne fait que supposer l'altitude. Sans
+vérité terrain, seuls les statistiques de pistes (nombre, durée de vie, pistes « clignotantes ») et le nombre d'alertes sont
+calculés, et le rapport indique que l'OSPA est impossible.
+
+**Les alertes** sont celles du moteur lui-même : une piste confirmée, vivante depuis `min_age_s`, avec une détection radar
+récente si elle est dans la couverture d'un radar, qui entre dans une zone. Avec `--config`, les zones viennent de la
+configuration ; sans elle, une seule zone couvre toute la portée des capteurs, si bien que chaque cible qui passe les filtres
+d'alerte en déclenche une (borne haute). Une alerte est **vraie** si un drone de la vérité terrain était à moins de `--gate`
+(60 m) de la piste à cet instant, **fausse à cause d'un oiseau** (ou d'un autre `kind`) si cet objet l'était, et **fausse à cause
+d'échos parasites** s'il n'y avait rien. Le rapport donne les fausses alertes par heure avec un intervalle de Poisson exact à
+95 % : zéro fausse alerte en une heure montre seulement que le taux est inférieur à 3,7 par heure. Montrer « moins d'une par
+jour » demande environ quatre jours sans fausse alerte.
+
+### Oiseaux et fausses alertes par heure
+
+Les oiseaux sont la première source de fausses alertes d'un radar anti-drone. Dans le simulateur (`fusion.sim.bird_targets`), le
+radar les voit comme des drones (SER en bande X du même ordre : un pigeon environ 0,001 à 0,01 m², un DJI Phantom environ 0,01 à
+0,02 m²), tandis que les capteurs RF et acoustiques ne les entendent pas. Les groupes arrivent selon un flux de Poisson ;
+certains sont des vols groupés, un cinquième tournent au-dessus d'un point (goélands, rapaces dans les ascendances) puis se
+posent. Mesuré : le recouvrement des SER et des vitesses air de 8 à 23 m/s selon les espèces
+([Alerstam et al. 2007](https://pmc.ncbi.nlm.nih.gov/articles/PMC1914071) ; Bruderer & Boldt 2001). Supposé, et marqué comme tel
+dans `BIRD` : la distribution des SER, les altitudes, la taille des groupes, les écarts de trajectoire, la part d'oiseaux qui
+tournent et surtout **la densité**. Comptez les oiseaux sur votre propre site.
+
+```sh
+python -m dronewatch.service.alarm_bench --hours 1 --birds 60 --seeds 3
+```
+
+Résultat du simulateur (3 passes, capteurs par défaut, une seule zone sur tout) :
+
+| scénario | fausses alertes par heure (95 %) | remarque |
+|---|---|---|
+| échos parasites seuls, 3 h | 0 (au plus 1,2) | les fausses détections aléatoires n'atteignent jamais l'alerte |
+| oiseaux, 60 groupes/h, 3 h | 402 (379 à 425) | 93 % des oiseaux ont déclenché une alerte, 2,5 alertes par oiseau |
+| essaim parmi les oiseaux, 600 groupes/h | — | les 24 drones trouvés, 1,7 % manqués, comme sans oiseaux |
+
+Le taux suit la densité d'oiseaux ; la part d'oiseaux qui déclenchent une alerte, non. Le système **n'a encore aucune défense
+contre les oiseaux** : un oiseau n'est vu que par le radar et se déplace comme un petit drone, il passe donc tous les filtres
+d'alerte. La piste d'un oiseau se rompt aussi et redémarre en limite de détection, et chaque nouvelle piste déclenche une nouvelle
+alerte. À titre de comparaison, la fiche technique du Blighter A400 annonce un taux de fausses alarmes d'une par jour (réglable).
+Ce sont des chiffres du simulateur, pas une mesure sur du matériel réel.
+
+### Mouvement réaliste des cibles
+
+Le scénario `swarm` vole en lignes droites à 14 à 20 m/s pour tous les modèles. `--scenario maneuver` (`fusion.motion`) fait voler
+les mêmes huit drones à la vitesse de croisière de chaque modèle (Geran-2 environ 50 m/s, quadricoptères 12 m/s), avec un
+changement de cap de 40 à 90° sur un arc limité par l'inclinaison, des quadricoptères qui freinent jusqu'à un vol stationnaire de
+15 s, et des rafales de vent. Les vitesses viennent de sources ouvertes secondaires qui divergent de dizaines de pour cent ;
+l'inclinaison, la durée du stationnaire, les changements de cap et les rafales sont des hypothèses, toutes marquées dans `FLIGHT`.
+
+```sh
+dronewatch-eval simulate --out rec/ --scenario maneuver --seed 1
+```
+
+Résultat du simulateur, facteurs ajoutés un par un (20 passes, capteurs par défaut avec radar) :
+
+| mouvement | RMSE, m | manqués, % | changements d'identifiant par passe |
+|---|---|---|---|
+| angles vifs, 14 à 20 m/s | 5,7 | 2,1 | 5,4 |
+| + vitesses des modèles, angles encore vifs | 6,3 | 1,9 | 6,1 |
+| + virages sur un arc | 5,0 | 1,7 | 1,6 |
+| + vol stationnaire | 5,0 | 1,7 | 1,6 |
+| + rafales | 5,0 | 1,7 | 2,1 |
+
+Avec un radar, le pisteur tient ce mouvement et aucun drone n'est resté introuvable. Les angles instantanés, qu'aucun aéronef ne
+peut voler, causaient la plupart des changements d'identifiant. **Sans radar** (RF et acoustique seuls), le même scénario est mal
+suivi : 77 à 95 % du temps un drone n'a aucune piste à moins de 60 m, le pire pour le plus rapide. Non modélisés : les piqués
+terminaux des munitions rôdeuses, un vent qui change la vitesse sol sur tout le vol, les montées et descentes en manœuvre.
 
 **Limite assumée :** le dépôt ne contient aucun enregistrement de capteurs réels. Tous les chiffres des tests et des exemples
 viennent du simulateur : ils vérifient l'outil lui-même et permettent de comparer des versions du pisteur, mais **ne constituent
@@ -334,11 +404,11 @@ MISTRAL_API_KEY=votre_clé docker compose --profile demo-sensors --profile ai up
 Cela ajoute le service `qdrant` (profil `ai`, réseau interne uniquement, sans port externe). Sans la clé ou sans le profil, la
 plateforme démarre de la même façon, simplement sans le panneau IA.
 
-**Mise à niveau de Qdrant.** `docker-compose.yml` fixe Qdrant en 1.20.2. Qdrant
+**Mise à niveau de Qdrant.** `docker-compose.yml` fixe Qdrant en 1.20.3. Qdrant
 [ne garantit la compatibilité du stockage que d'une version mineure à la suivante](https://qdrant.tech/documentation/upgrades/).
 Si votre volume `qdrant-data` a été utilisé en dernier par la 1.18, passez d'abord par la 1.19 : dans `docker-compose.yml`,
 mettez l'image `qdrant/qdrant:v1.19.2`, lancez `docker compose --profile ai up -d qdrant`, vérifiez avec
-`docker compose --profile ai logs qdrant` qu'elle a démarré sans erreur, puis remettez `qdrant/qdrant:v1.20.2` et relancez la
+`docker compose --profile ai logs qdrant` qu'elle a démarré sans erreur, puis remettez `qdrant/qdrant:v1.20.3` et relancez la
 même commande. Ne revenez pas à une version plus ancienne sur le même volume : ce cas n'a pas été testé. Supprimer le volume
 fait perdre l'index de recherche des alertes passées : les incidents restent dans la base principale, mais le service n'indexe
 que les nouvelles alertes et ne réindexe pas les anciennes.

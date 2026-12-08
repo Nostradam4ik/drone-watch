@@ -13,7 +13,7 @@ from helpers_auth import login_as
 
 ROOT = Path(__file__).resolve().parent.parent
 REAL = {k: v for k, v in SENSOR_TYPES.items() if "real" in v}
-PARAMS = {"max_range", "fov", "sigma", "pd", "clutter"}   # усе, що симуляція бере з типу датчика
+PARAMS = {"max_range", "fov", "vfov", "sigma", "pd", "clutter"}   # усе, що симуляція бере з типу датчика
 
 
 def test_catalog_has_the_models_we_have_datasheets_for():

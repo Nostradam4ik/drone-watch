@@ -3,6 +3,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from dronewatch.fusion.sim import make_sensor
+from dronewatch.geo import LocalFrame
 from dronewatch.service import config
 from dronewatch.service.app import app, build_runtime
 from dronewatch.service.coverage import BLIND, GOOD, MAX_CELLS, STRONG, WEAK, coverage
@@ -128,9 +129,8 @@ def test_coverage_endpoint_says_it_ignores_buildings_without_a_buildings_file(cl
 def test_coverage_endpoint_uses_buildings_and_sensor_height_when_the_file_exists(tmp_path, monkeypatch):
     import numpy as np
     lat0, lon0 = 48.8584, 2.2945
-    dlat, dlon = 1 / 111320, 1 / (111320 * np.cos(np.radians(lat0)))
-    wall = np.array([[lon0 + 100 * dlon, lat0 - 200 * dlat], [lon0 + 120 * dlon, lat0 - 200 * dlat],
-                     [lon0 + 120 * dlon, lat0 + 200 * dlat], [lon0 + 100 * dlon, lat0 + 200 * dlat]])
+    frame = LocalFrame((lat0, lon0))
+    wall = np.array([frame.to_lonlat(x, y) for x, y in [(100, -200), (120, -200), (120, 200), (100, 200)]])
     np.savez(tmp_path / "b.npz", lonlat=wall, starts=np.array([0, 4]), height=np.array([40], np.float32), min_height=np.zeros(1, np.float32))
     monkeypatch.setenv("DB_PATH", str(tmp_path / "t.db"))
     app.state.runtime = build_runtime(config.Config(mode="demo", map=config.MapCfg(buildings=str(tmp_path / "b.npz"), dem=str(tmp_path / "none.npz"))))

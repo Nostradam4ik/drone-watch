@@ -72,8 +72,13 @@ class SensorCfg(BaseModel):
     max_range: float = Field(gt=0)
     heading_deg: float = Field(default=0.0, ge=0, lt=360, description="куди дивиться датчик, компасні градуси (північ = 0); для секторних")
     fov_deg: float = Field(default=360.0, gt=0, le=360, description="ширина сектора огляду по азимуту; 360 = круговий огляд")
+    vfov_deg: float = Field(default=180.0, gt=0, le=180,
+                            description="ширина вертикального променя (по куту місця); 180 = без обмеження. З даташита радара")
+    tilt_deg: float = Field(default=0.0, ge=-90, le=90,
+                            description="нахил осі вертикального променя, градуси вгору від горизонту: як встановлено на місці")
     noise: Noise = Noise()
-    latency_s: float = Field(default=0.0, ge=0)
+    latency_s: float = Field(default=0.0, ge=0,
+                             description="затримка обробки й передачі; час поширення звуку акустичного датчика сюди НЕ входить")
     period_s: float = Field(default=0.0, ge=0, le=4.0,
                             description="лише радар: раз на скільки секунд він оглядає простір, якщо рідше за scan_dt (0 = щоскану)")
     bias: Bias = Bias()
@@ -319,6 +324,7 @@ def build_sensors(cfg: Config) -> list[Sensor]:
         s.latency_comp = sc.latency_s   # затримку вважаємо відомою (синхронізація годинників)
         s.fov = math.radians(sc.fov_deg)
         s.heading = math.radians(90.0 - sc.heading_deg)   # компас -> математичний кут
+        s.vfov, s.tilt = math.radians(sc.vfov_deg), math.radians(sc.tilt_deg)
         sensors.append(s)
     return sensors
 

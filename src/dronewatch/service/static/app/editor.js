@@ -3,7 +3,8 @@
 // на сервері (PUT /api/layout): він перевіряє її й перезапускає симуляцію, тож карта завжди показує те, що рахує рушій.
 import { serverText, serverZoneName, t } from "./i18n.js";
 import { S, api, esc, trails } from "./core.js";
-import { M_PER_DEG, fc, feat, pushData, pushSensors, pushZones, toLL } from "./map.js";
+import { fc, feat, pushData, pushSensors, pushZones, toLL } from "./map.js";
+import { frameFor } from "./geo.js";
 import { openSensors, renderSensors } from "./panels.js";
 import { stopViewer } from "./viewer3d.js";
 
@@ -12,8 +13,7 @@ export const typeInfo = id => ((S.cfg && S.cfg.sensor_types) || []).find(trk => 
 const round1 = v => Math.round(v * 10) / 10;
 
 function fromLL(lng, lat) {   // обернене до toLL: градуси -> метри (схід, північ)
-  const o = S.cfg.origin;
-  return [(lng - o.lon) * M_PER_DEG * Math.cos(o.lat * Math.PI / 180), (lat - o.lat) * M_PER_DEG];
+  return frameFor(S.cfg.origin).toXY(lng, lat);
 }
 
 function notice(text) {
@@ -50,13 +50,26 @@ const FLOOR = [
 ];
 const floorColor = m => (m === null ? FLOOR[FLOOR.length - 1] : FLOOR.find(f => m <= f.max)).color;
 const floorOn = () => document.getElementById("cov-floor").checked;
+// Карта точності: похибка позиції (1σ, м) за межами BINS_M на сервері (accuracy.py); перед останньою групою «немає позиції»
+const ACC = [
+  { max: 5,        color: "#33e6c2", label: t("acc.5") },
+  { max: 10,       color: "#9be564", label: t("acc.10") },
+  { max: 25,       color: "#ffd84d", label: t("acc.25") },
+  { max: 50,       color: "#ff9330", label: t("acc.50") },
+  { max: 100,      color: "#d9542b", label: t("acc.100") },
+  { max: Infinity, color: "#8a1f3d", label: t("acc.high") },
+  { max: null,     color: "#ff3b63", label: t("acc.none") },
+];
+const accColor = m => (m === null ? ACC[ACC.length - 1] : ACC.find(f => m <= f.max)).color;
+const accOn = () => document.getElementById("cov-acc").checked;
+const sizeOf = () => document.getElementById("cov-size").value;   // клас дрона: радар ловить малий дрон лише ближче
 const treesOn = () => document.getElementById("cov-trees").checked;
 const coverageUrl = () => {
-  const q = [floorOn() && "floor=true", treesOn() && "trees=true"].filter(Boolean).join("&");
+  const q = [floorOn() && "floor=true", accOn() && "accuracy=true", treesOn() && "trees=true", sizeOf() !== "micro" && "target=" + sizeOf()].filter(Boolean).join("&");
   return "/api/coverage" + (q ? "?" + q : "");
 };
 let covSig = "", covPending = "", covTimer = null, covSeq = 0;   // covSig: намальоване, covPending: те, що зараз летить
-const covSignature = () => JSON.stringify([floorOn(), treesOn(), S.cfg.sensors.map(s => [s.id, s.type, s.pos, s.heading_deg, s.height])]);
+const covSignature = () => JSON.stringify([floorOn(), accOn(), treesOn(), sizeOf(), S.cfg.sensors.map(s => [s.id, s.type, s.pos, s.heading_deg, s.height, s.tilt_deg])]);
 
 function clearCoverage() {
   if (S.map && S.map.getSource("coverage")) S.map.getSource("coverage").setData(fc([]));
@@ -95,12 +108,20 @@ function drawCoverage(c, askedTrees) {
   const s = c.cell;
   S.map.getSource("coverage").setData(fc(c.cells.map(([ix, iy, k], i) => feat({ type: "Polygon", coordinates: [[
     toLL(ix * s, iy * s), toLL((ix + 1) * s, iy * s), toLL((ix + 1) * s, (iy + 1) * s), toLL(ix * s, (iy + 1) * s), toLL(ix * s, iy * s)]] },
-    { color: c.floor ? floorColor(c.floor[i]) : COVERAGE[k].color }))));
+    { color: c.accuracy ? accColor(c.accuracy.h[i]) : c.floor ? floorColor(c.floor[i]) : COVERAGE[k].color }))));
   const counted = [c.terrain && t("cov.terrain_word"), c.buildings && t("cov.buildings_word")].filter(Boolean).join(t("cov.and"));
   const grounded = c.terrain || c.buildings;   // справжні дані; самі лише дерева їх не замінюють
   // Дерева: або чесно «гірший випадок з припущеною висотою», або чесно «не враховано», хоч галочка стоїть
   const treeNote = !askedTrees ? "" : `<div class="sub" style="color:var(--warn)">${esc(c.trees ? t("cov.trees_worst", { h: c.tree_height_m }) : t("cov.trees_missing"))}</div>`;
   const missed = c.trees ? t("cov.missed_wires") : t("cov.missed_all");
+  if (c.accuracy) {
+    const a = c.accuracy;
+    document.getElementById("cov-stats").innerHTML = ACC.map((f, i) =>
+      `<div><i style="background:${f.color}"></i>${esc(f.label)}<b>${a.stats[i]} %</b></div>`).join("") +
+      `<div class="sub">${esc(t("cov.acc_median", { m: a.median_h_m === null ? "-" : a.median_h_m, alt: c.target_alt_m }))}</div>` +
+      `<div class="sub">${esc(t("cov.acc_limits"))}</div>`;
+    return true;
+  }
   if (c.floor) {
     document.getElementById("cov-stats").innerHTML = FLOOR.map((f, i) =>
       `<div><i style="background:${f.color}"></i>${esc(f.label)}<b>${c.floor_stats[i]} %</b></div>`).join("") +
@@ -180,7 +201,7 @@ export async function reloadConfig() {
 // Тіло PUT /api/layout і POST /api/coverage: висота йде разом з рештою, інакше збереження скинуло б її в нуль
 function layoutBody() {
   return { sensors: S.cfg.sensors.map(s => ({ id: s.id, type: s.type, x: round1(s.pos[0]), y: round1(s.pos[1]),
-                                              heading: (s.heading_deg || 0) % 360, height: s.height || 0 })) };
+                                              heading: (s.heading_deg || 0) % 360, height: s.height || 0, tilt: s.tilt_deg || 0 })) };
 }
 
 export function setSensorHeight(id, value) {
@@ -188,6 +209,14 @@ export function setSensorHeight(id, value) {
   const h = Math.min(300, Math.max(0, Number.isFinite(value) ? round1(value) : 0));
   if (h === (s.height || 0)) return;
   s.height = h;
+  scheduleCoverage(); commitLayout();
+}
+
+export function setSensorTilt(id, value) {
+  const s = S.cfg.sensors.find(x => x.id === id); if (!s) return;
+  const v = Math.min(90, Math.max(-45, Number.isFinite(value) ? round1(value) : 0));
+  if (v === (s.tilt_deg || 0)) return;
+  s.tilt_deg = v;
   scheduleCoverage(); commitLayout();
 }
 
@@ -220,7 +249,8 @@ export function addSensor(lngLat) {
   const cz = S.cfg.zones.length ? [S.cfg.zones.reduce((a, z) => a + z.center[0], 0) / S.cfg.zones.length, S.cfg.zones.reduce((a, z) => a + z.center[1], 0) / S.cfg.zones.length] : [0, 0];
   const heading = Math.hypot(cz[0] - x, cz[1] - y) < 10 ? 0 : round1((Math.atan2(cz[0] - x, cz[1] - y) * 180 / Math.PI + 360) % 360);
   S.cfg.sensors.push({ id: prefix + n, type: info.id, kind: info.label === "radar" ? "radar" : "bearing", label: info.label, pos: [x, y],
-                     max_range: info.max_range, fov_deg: info.fov_deg, heading_deg: heading, height: 0, sigma: info.sigma, pd: info.pd });
+                     max_range: info.max_range, fov_deg: info.fov_deg, heading_deg: heading, height: 0, vfov_deg: info.vfov_deg ?? 180, tilt_deg: 0,
+                     sigma: info.sigma, pd: info.pd });
   pushSensors(); previewZones(); commitLayout();
 }
 
@@ -293,8 +323,14 @@ document.getElementById("catalog-body").addEventListener("dragstart", e => {
   });
 })();
 document.getElementById("cov-on").addEventListener("change", () => { clearCoverage(); scheduleCoverage(); });
-for (const id of ["cov-floor", "cov-trees"]) document.getElementById(id).addEventListener("change", e => {
-  if (e.target.checked) document.getElementById("cov-on").checked = true;   // обидві галочки міняють той самий шар підсвітки
+document.getElementById("cov-size").addEventListener("change", () => {
+  document.getElementById("cov-on").checked = true; clearCoverage(); scheduleCoverage();
+});
+for (const id of ["cov-floor", "cov-acc", "cov-trees"]) document.getElementById(id).addEventListener("change", e => {
+  if (e.target.checked) document.getElementById("cov-on").checked = true;   // галочки міняють той самий шар підсвітки
+  // висоти й точність показують різне в тих самих клітинках: одночасно лише одне
+  if (e.target.checked && id === "cov-floor") document.getElementById("cov-acc").checked = false;
+  if (e.target.checked && id === "cov-acc") document.getElementById("cov-floor").checked = false;
   clearCoverage(); scheduleCoverage();
 });
 document.getElementById("palette").addEventListener("click", e => {
@@ -315,8 +351,9 @@ document.getElementById("sensors").addEventListener("click", e => {
   pushSensors(); previewZones(); commitLayout();
 });
 document.getElementById("sensors").addEventListener("change", e => {
-  const inp = e.target.closest("input[data-h]"); if (!inp || !S.editing) return;
-  setSensorHeight(inp.dataset.h, inp.valueAsNumber);
+  const inp = e.target.closest("input[data-h], input[data-tilt]"); if (!inp || !S.editing) return;
+  if (inp.dataset.tilt) setSensorTilt(inp.dataset.tilt, inp.valueAsNumber);
+  else setSensorHeight(inp.dataset.h, inp.valueAsNumber);
   inp.blur();   // після blur renderSensors знову малює список, уже з прийнятим (обрізаним до 0..300) значенням
   renderSensors(S.state ? S.state.sensors || [] : []);
 });

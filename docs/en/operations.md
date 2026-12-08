@@ -240,21 +240,87 @@ computes metrics. It measures the real code, not a separate copy of the tracker.
 
 ```sh
 dronewatch-eval simulate --out rec/ --scenario swarm --seed 1                 # a recording from the simulator (ground truth known)
+dronewatch-eval simulate --out quiet/ --scenario none --birds 60 --duration 3600   # an hour with no drones, with birds
 dronewatch-eval run --events rec/events.jsonl --truth rec/truth.jsonl --sim-sensors ideal
 dronewatch-eval run --events flight.jsonl --truth gps.jsonl --config deploy/config.yaml --json report.json
+dronewatch-eval run --events day.jsonl --no-drones --config deploy/config.yaml       # a day with no flights: false alarms
 ```
 
 **Recording format**: JSONL, one event per line as in `POST /api/events`: `sensor_id`, `ts`, `azimuth_deg`, `range_m`,
 `elevation_deg` (optionally `drone_model`, `heartbeat`). **Ground truth** (where the targets really were): JSONL
 `{"t": ts, "id": "gps1", "x": m, "y": m, "z": m}` in sensor coordinates (east, north, up from the point (0, 0)); linear
-interpolation between samples; a gap longer than `--max-gap` (5 s) makes the target inactive. `--truth-offset` corrects clock
-offset. For recordings without heartbeats: `--synthetic-heartbeat`. `dronewatch-gps2truth` converts a CSV GPS log into the
-ground-truth format. The evaluation tool does not apply terrain.
+interpolation between samples; a gap longer than `--max-gap` (5 s) makes the target inactive. An optional `"kind"` says the
+object is not a drone (`"bird"`, `"car"`; default `"drone"`): it is not a target for the metrics, only a known cause of false
+tracks and alarms. `--truth-offset` corrects clock offset. For recordings without heartbeats: `--synthetic-heartbeat`.
+`dronewatch-gps2truth` converts a CSV GPS log into the ground-truth format. The evaluation tool does not apply terrain.
+`--no-drones` replaces ground truth for a recording in which no drone flew: then every alarm is false.
 
 **Metrics** (with ground truth): OSPA (`--cutoff` c, `-p`; position and cardinality parts separately), RMSE, missed targets,
-share of false tracks (by id and by frame), ID switches, time to confirmation. By default the horizontal plane is compared
-(`--dim 2`): without a radar the tracker only assumes the altitude. Without ground truth only track statistics are computed (how
-many, how long they lived, "flickering" ones), and the report states that OSPA is impossible.
+share of false tracks (by id and by frame), ID switches, time to confirmation, alarms. By default the horizontal plane is compared
+(`--dim 2`): without a radar the tracker only assumes the altitude. Without ground truth only track statistics and the alarm
+count are computed (how many tracks, how long they lived, "flickering" ones), and the report states that OSPA is impossible.
+
+**Alarms** are the engine's own: a confirmed track that lived `min_age_s`, inside the radar's cover only with a fresh radar
+detection, entering a zone. With `--config` the zones come from the config; without it there is one zone over the whole sensor
+coverage, so every target that passes the alarm filters raises one (an upper bound). An alarm is **true** if a drone of the
+ground truth was within `--gate` (60 m) of the track at that moment, **false because of a bird** (or another `kind`) if that
+object was, and **false because of clutter** if nothing was. The report gives false alarms per hour with an exact 95 % Poisson
+interval: zero false alarms in one hour only shows the rate is below 3.7 per hour. Showing "under one per day" needs about four
+days without a false alarm.
+
+### Birds and false alarms per hour
+
+Birds are the main source of false alarms for a counter-drone radar. In the simulator (`fusion.sim.bird_targets`) the radar sees
+them like drones (X-band RCS of the same order: a pigeon about 0.001 to 0.01 m², a DJI Phantom about 0.01 to 0.02 m²), while RF
+and acoustic sensors do not hear them. Groups arrive as a Poisson flow; some are flocks, a fifth circle over one point (gulls,
+raptors in thermals) and then land. Measured: the RCS overlap and airspeeds of 8 to 23 m/s across species
+([Alerstam et al. 2007](https://pmc.ncbi.nlm.nih.gov/articles/PMC1914071); Bruderer & Boldt 2001). Assumed and marked as such in
+`BIRD`: the RCS distribution, altitudes, flock sizes, path wander, share of circling birds and, above all, **density**. Count
+birds at your own site.
+
+```sh
+python -m dronewatch.service.alarm_bench --hours 1 --birds 60 --seeds 3
+```
+
+Simulator result (3 runs, default sensors, one zone over everything):
+
+| scenario | false alarms per hour (95 %) | note |
+|---|---|---|
+| clutter only, 3 h | 0 (at most 1.2) | random false detections never reach an alarm |
+| birds, 60 groups/h, 3 h | 402 (379 to 425) | 93 % of birds raised an alarm, 2.5 alarms per bird |
+| swarm among birds, 600 groups/h | — | all 24 drones found, 1.7 % missed, as without birds |
+
+The rate scales with bird density; the share of birds that raise an alarm does not. The system has **no defence against birds
+yet**: a bird is radar-only and moves like a small drone, so it passes every alarm filter. A bird track also breaks and restarts
+at the edge of detection, and each new track raises a new alarm. For comparison, the Blighter A400 datasheet states a false alarm
+rate of one per day (adjustable). These are simulator numbers, not a measurement on real hardware.
+
+### Realistic target motion
+
+The `swarm` scenario flies straight lines at 14 to 20 m/s for every model. `--scenario maneuver` (`fusion.motion`) flies the
+same eight drones with the cruise speed of each model (Geran-2 about 50 m/s, quadcopters 12 m/s), a 40 to 90° change of course
+along an arc limited by bank angle, quadcopters braking to a 15 s hover, and wind gusts. Speeds come from secondary open
+sources that disagree by tens of percent; bank angles, hover time, course changes and gusts are assumptions, all marked in
+`FLIGHT`.
+
+```sh
+dronewatch-eval simulate --out rec/ --scenario maneuver --seed 1
+```
+
+Simulator result, factors added one at a time (20 runs, default sensors with a radar):
+
+| motion | RMSE, m | missed, % | ID switches per run |
+|---|---|---|---|
+| sharp corners, 14 to 20 m/s | 5.7 | 2.1 | 5.4 |
+| + model speeds, still sharp corners | 6.3 | 1.9 | 6.1 |
+| + turns along an arc | 5.0 | 1.7 | 1.6 |
+| + hover | 5.0 | 1.7 | 1.6 |
+| + gusts | 5.0 | 1.7 | 2.1 |
+
+With a radar the tracker holds this motion, and no drone was left unfound. Instant corners, which no aircraft can fly, caused
+most of the ID switches. **Without a radar** (RF and acoustic only) the same scenario is poorly tracked: 77 to 95 % of the time a
+drone has no track within 60 m, worst for the fastest one. Not modelled: terminal dives of loitering munitions, wind that
+changes ground speed for a whole flight, climbs and descents in manoeuvres.
 
 **Honest limitation:** the repository contains no real sensor recordings. All numbers in tests and examples come from the
 simulator: they check the tool itself and allow tracker versions to be compared, but are **not** an assessment on real hardware.
@@ -315,11 +381,11 @@ MISTRAL_API_KEY=your_key docker compose --profile demo-sensors --profile ai up -
 This adds the `qdrant` service (profile `ai`, internal network only, no external port). Without the key or the profile the stand
 starts the same way, just without the AI panel.
 
-**Upgrading Qdrant.** `docker-compose.yml` pins Qdrant 1.20.2. Qdrant
+**Upgrading Qdrant.** `docker-compose.yml` pins Qdrant 1.20.3. Qdrant
 [guarantees storage compatibility only from one minor version to the next](https://qdrant.tech/documentation/upgrades/). If your
 `qdrant-data` volume was last used by 1.18, go through 1.19 first: set the image in `docker-compose.yml` to
 `qdrant/qdrant:v1.19.2`, run `docker compose --profile ai up -d qdrant`, check in `docker compose --profile ai logs qdrant` that
-it started without errors, then set the image back to `qdrant/qdrant:v1.20.2` and run the same command again. Do not go back to
+it started without errors, then set the image back to `qdrant/qdrant:v1.20.3` and run the same command again. Do not go back to
 an older version on the same volume: that has not been tested. Deleting the volume instead loses the search index of past
 alerts: the incidents stay in the main database, but the service indexes only new alerts and does not re-index old ones.
 

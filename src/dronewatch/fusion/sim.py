@@ -1,9 +1,10 @@
 """Симулятор: траєкторії цілей, шум датчиків, пропуски, хибні детекції, bias і затримки."""
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 
+from dronewatch.fusion import detection
 from dronewatch.fusion.models import Floats, Sensor
 
 Waypoints = Sequence[Sequence[float | np.floating[Any]]]   # (час, x, y, z)
@@ -24,7 +25,7 @@ def default_sensors(realistic: bool = False) -> list[Sensor]:
         sensors[1].bias = np.array([np.radians(3.0)])
         sensors[1].latency = 0.3
         sensors[2].bias = np.array([np.radians(-4.0)])
-        sensors[2].latency = 0.5  # акустика: час проходження звуку + обробка
+        sensors[2].latency = 0.2  # акустика: лише обробка; час проходження звуку симулятор рахує сам (Sensor.prop_speed)
     sensors[0].type_id = "radar-mid"
     return sensors
 
@@ -60,69 +61,82 @@ _BLIGHTER = {"vendor": "Blighter Surveillance Systems", "sources": ["https://bli
 _BLIGHTER_COMMON = {
     "assumed": ["sigma", "sigma_range", "pd", "clutter"],
     "extra": ["технічна дальність 20 км; дальність за ЕПР: 0,01 м² 2,73 км, 0,1 м² 4,87 км, 10 м² 15,4 км",
-              "кут місця 10-15° (антени M10S) або 20-30° (W20S) (не моделюється)",
+              "інші антени: W20S розширена 30°, M10S 10° або 15° (vfov_deg у конфігу); куди дивиться промінь, даташит не каже: "
+              "нахил задається при встановленні (tilt_deg), є опційна система нахилу BRTS Mk 2",
               "скан 90° за 1,0 с; Ku-діапазон; хибна тривога 1 на добу (регулюється)",
               "точність (дальність, кути) в даташиті не вказана"]}
 
 SENSOR_TYPES |= {
     "robin-iris": {
         "name": "Robin Radar IRIS", "kind": "radar", "label": "radar", "max_range": 3100.0,
-        "sigma": (0.6, 0.75, 1.0), "pd": 0.90, "clutter": 0.5,
+        "sigma": (0.6, 0.75, 1.0), "pd": 0.90, "clutter": 0.5, "vfov_deg": 60.0,
         "real": {**_ROBIN, "model": "IRIS (стандартний режим)",
                  "known": {"max_range": "3,1 км для мікродрона 0,9 кг (клас C1); інші класи див. нижче", "fov": "360° по азимуту",
+                           "vfov": "60° по куту місця (куди дивиться промінь, даташит не каже: нахил задається при встановленні)",
                            "sigma": "дальність 0,6 м, азимут 0,6-0,75°, кут місця 1° (в даташиті «accuracy», трактуємо як 1σ)"},
                  "assumed": ["pd", "clutter"],
                  "extra": ["виявлення за класами: нано 0,25 кг 1,1 км; мікро 0,9 кг 3,1 км; міні 2,9 кг 3,7 км; малі 52 кг (Шахед) 7,6 км",
                            "технічна дальність 5 км, у режимі LRM 12 км (дальності виявлення в LRM не опубліковані)",
-                           "огляд 60° по висоті (кут місця в симуляції не обмежується); оновлення 1 с (30 об/хв)",
+                           "оновлення 1 с (30 об/хв)",
                            "мікродоплер + нейромережа: класифікація квадрокоптера, літака, птаха (не моделюється)"],
                  "note": "Дальності виявлення з таблиці даташита; він називає їх орієнтовними для типових видимості, завад і погоди."}},
     "echodyne-echoguard": {
         "name": "Echodyne EchoGuard", "kind": "radar", "label": "radar", "max_range": 1000.0,
-        "sigma": (2.0, 1.0, 1.5), "pd": 0.90, "clutter": 0.5, "fov_deg": 120.0,
+        "sigma": (2.0, 1.0, 1.5), "pd": 0.90, "clutter": 0.5, "fov_deg": 120.0, "vfov_deg": 80.0,
         "real": {**_ECHO, "model": "EchoGuard (MESA, K-діапазон)",
-                 "known": {"max_range": "більше 1 км для DJI Phantom 4 (нижня межа)", "fov": "120° по азимуту × 80° по висоті",
+                 "known": {"max_range": "більше 1 км для DJI Phantom 4 (нижня межа)", "fov": "120° по азимуту",
+                           "vfov": "80° по куту місця (нахил регулюється на кріпленні, задається при встановленні)",
                            "sigma": "азимут менше 1°, кут місця менше 1,5° (верхні межі з даташита)"},
                  "assumed": ["sigma_range", "pd", "clutter"],
                  "extra": ["більше 1,4 км для Matrice 600; людина більше 2,2 км; авто більше 3,5 км",
                            "технічна дальність 6 км; оновлення треку 10 Гц; до 20 треків одночасно",
-                           "огляд 80° по висоті (кут місця в симуляції не обмежується)",
                            "точність по дальності в даташиті не вказана"],
                  "note": "«Менше 1°» і «більше 1 км» це межі, а не виміряні значення: реальна поведінка може відрізнятися."}},
     "blighter-a422": {
         "name": "Blighter A422 (180°)", "kind": "radar", "label": "radar", "max_range": 3000.0,
-        "sigma": (5.0, 0.7, 1.5), "pd": 0.90, "clutter": 0.5, "fov_deg": 180.0,
+        "sigma": (5.0, 0.7, 1.5), "pd": 0.90, "clutter": 0.5, "fov_deg": 180.0, "vfov_deg": 20.0,
         "real": {**_BLIGHTER, **_BLIGHTER_COMMON, "model": "A422, сектор 180°",
-                 "known": {"max_range": "дрони DJI Phantom: від 10 м до понад 3 км (нижня межа)", "fov": "180° по азимуту"},
+                 "known": {"max_range": "дрони DJI Phantom: від 10 м до понад 3 км (нижня межа)", "fov": "180° по азимуту",
+                           "vfov": "20° по куту місця (антени W20S, стандартне покриття)"},
                  "note": "Точність у даташиті не вказана: sigma, виявлення й хибні спрацювання взято за припущенням."}},
     "blighter-a402": {
         "name": "Blighter A402 (90°)", "kind": "radar", "label": "radar", "max_range": 3000.0,
-        "sigma": (5.0, 0.7, 1.5), "pd": 0.90, "clutter": 0.5, "fov_deg": 90.0,
+        "sigma": (5.0, 0.7, 1.5), "pd": 0.90, "clutter": 0.5, "fov_deg": 90.0, "vfov_deg": 20.0,
         "real": {**_BLIGHTER, **_BLIGHTER_COMMON, "model": "A402, сектор 90°",
-                 "known": {"max_range": "дрони DJI Phantom: від 10 м до понад 3 км (нижня межа)", "fov": "90° по азимуту"},
+                 "known": {"max_range": "дрони DJI Phantom: від 10 м до понад 3 км (нижня межа)", "fov": "90° по азимуту",
+                           "vfov": "20° по куту місця (антени W20S, стандартне покриття)"},
                  "note": "Точність у даташиті не вказана: sigma, виявлення й хибні спрацювання взято за припущенням."}},
 }
 
 
-def make_sensor(type_id: str, name: str, x: float, y: float, heading_deg: float = 0.0, height: float = 0.0) -> Sensor:
+def make_sensor(type_id: str, name: str, x: float, y: float, heading_deg: float = 0.0, height: float = 0.0,
+                tilt_deg: float = 0.0) -> Sensor:
     """Датчик із палітри в точці (x, y) метрів. Ідеальний: без зсуву й затримки (їх задають лише вбудовані датчики демо).
     heading_deg: куди він дивиться, компасні градуси (північ = 0, схід = 90); має значення лише для секторних типів.
-    height: висота над землею, м (для лінії видимості; сам трекер її не використовує)."""
+    height: висота над землею, м (для лінії видимості; сам трекер її не використовує).
+    tilt_deg: нахил осі вертикального променя, градуси вгору від горизонту (параметр встановлення: даташити його не дають)."""
     p = SENSOR_TYPES[type_id]
     sigma = (p["sigma"][0], *np.radians(p["sigma"][1:])) if p["kind"] == "radar" else (np.radians(p["sigma"][0]),)
     s = Sensor(name, p["kind"], (x, y, height), sigma, p["pd"], p["max_range"], p["clutter"], p["label"])
     s.type_id = type_id
     s.fov = np.radians(p.get("fov_deg", 360.0))
     s.heading = np.radians(90.0 - heading_deg)   # компас -> математичний кут
+    s.vfov = np.radians(p.get("vfov_deg", 180.0))
+    s.tilt = np.radians(tilt_deg)
     return s
 
 
 class Target:
-    """Рух по вершинах [(t, x, y, z), ...] з лінійною інтерполяцією: різкі повороти = маневри."""
+    """Рух по вершинах [(t, x, y, z), ...] з лінійною інтерполяцією: різкі повороти = маневри.
+    kind='bird': птах, його бачить лише радар (див. bird_targets)."""
 
-    def __init__(self, name: str, waypoints: Waypoints, model: str | None = None) -> None:
+    def __init__(self, name: str, waypoints: Waypoints | Floats, model: str | None = None, *, kind: Literal["drone", "bird"] = "drone",
+                 rel: float | None = None) -> None:
         self.name = name
         self.model = model   # ключ моделі з service/catalog.py, яку «розпізнає» RF-датчик; None = без ідентифікації
+        self.kind = kind
+        # відносна помітність для радара (клас розміру); без моделі: еталонний дрон
+        self.rel = detection.rel_of(model) if rel is None else rel
         self.wp = np.array(waypoints, float)
 
     def active(self, t: float) -> bool:
@@ -172,6 +186,102 @@ def swarm_targets(n: int = 8, seed: int = 7, models: bool = False, dive: bool = 
     return targets
 
 
+# Птахи: головне джерело хибних тривог протидронового радара. Радар бачить птаха так само, як дрон, бо їхні ЕПР одного
+# порядку, а RF-детектор і акустика птаха не чують (він не випромінює радіо й не гуде пропелерами). Як і в каталозі датчиків,
+# кожне число або виміряне (known), або чесно позначене припущенням (assumed).
+BIRD_REF_RCS = 0.01   # м², ЕПР еталонного дрона (rel = 1, мікро 0,9 кг): порядок DJI Phantom з вимірювань нижче; припущення
+BIRD: dict[str, Any] = {
+    "rcs_m2": (0.001, 0.1),         # лог-рівномірно: від горобця до мартина
+    "speed_ms": (8.0, 20.0),        # повітряна швидкість транзитного польоту
+    "alt_m": (10.0, 150.0),
+    "flock": (1, 5),                # птахів у групі (рівномірно)
+    "spacing_m": (10.0, 30.0),      # відстань між сусідами в зграї
+    "turn_deg_s": 4.0,              # σ блукання курсу за секунду: птах летить не по лінійці
+    "circling_share": 0.2,          # частка груп, що кружляють над точкою (мартини, хижі на висхідних потоках), а потім сідають
+    "circle_radius_m": (30.0, 90.0),
+    "circle_speed_ms": (7.0, 11.0),
+    "circle_s": (60.0, 300.0),
+    "wind_ms": (0.0, 3.0),          # знос кола вітром
+    "known": {"rcs_m2": "ЕПР птахів і малих дронів перекриваються (X-діапазон: голуб ≈0,001-0,01 м², DJI Phantom ≈0,01-0,02 м², "
+                        "малі дрони 0,001-0,1 м²); за самою ЕПР їх не розрізнити",
+              "speed_ms": "середні повітряні швидкості видів 8-23 м/с (радарні вимірювання 138 видів); 8-20 м/с тут: місцеві "
+                          "перельоти повільніші за міграцію"},
+    "assumed": ["rcs_m2 (розподіл)", "alt_m", "flock", "spacing_m", "turn_deg_s", "circling_share", "circle_radius_m",
+                "circle_speed_ms", "circle_s", "wind_ms", "густота (груп за годину): її треба порахувати на місці"],
+    "sources": ["https://discovery.ucl.ac.uk/id/eprint/1492763/1/Radar_2016_Birds_Paper_Final_Draft.pdf",
+                "https://pmc.ncbi.nlm.nih.gov/articles/PMC1914071 (Alerstam et al. 2007, швидкості 138 видів)",
+                "Bruderer & Boldt 2001, Ibis 143: 178-204 (швидкості 139 видів)"],
+}
+BIRD_STEP_S = 1.0     # крок вершин шляху птаха
+BIRD_MAX_S = 1800.0   # транзитний птах, що закружляв і не вилетів, зникає за стільки секунд (сів)
+
+
+def _bird_transit(rng: np.random.Generator, t0: float, radius: float) -> Floats:
+    """Транзит: входить із краю кола radius, летить у бік випадкової точки всередині, курс і швидкість трохи блукають,
+    зникає, коли вилетить за коло. Вершини (t, x, y, z)."""
+    a = rng.uniform(-np.pi, np.pi)
+    p = 1.05 * radius * np.array([np.cos(a), np.sin(a)])
+    aim = 0.7 * radius * np.sqrt(rng.uniform()) * np.array([np.cos(b := rng.uniform(-np.pi, np.pi)), np.sin(b)])
+    head = float(np.arctan2(*(aim - p)[::-1]))
+    v, z = rng.uniform(*BIRD["speed_ms"]), rng.uniform(*BIRD["alt_m"])
+    wp, t = [(t0, p[0], p[1], z)], t0
+    while t - t0 < BIRD_MAX_S:
+        head += np.radians(BIRD["turn_deg_s"]) * np.sqrt(BIRD_STEP_S) * rng.normal()
+        step = v * (1 + 0.05 * rng.normal()) * BIRD_STEP_S
+        p = p + step * np.array([np.cos(head), np.sin(head)])
+        z = float(np.clip(z + 0.5 * rng.normal(), 5.0, 200.0))
+        t += BIRD_STEP_S
+        wp.append((t, p[0], p[1], z))
+        if np.linalg.norm(p) > 1.1 * radius:
+            break
+    return np.array(wp)
+
+
+def _bird_circling(rng: np.random.Generator, t0: float, radius: float) -> Floats:
+    """Кружляння над точкою всередині кола radius зі зносом вітром і повільним набором висоти, потім птах сідає (зникає)."""
+    c = 0.8 * radius * np.sqrt(rng.uniform()) * np.array([np.cos(b := rng.uniform(-np.pi, np.pi)), np.sin(b)])
+    rc, v, dur = rng.uniform(*BIRD["circle_radius_m"]), rng.uniform(*BIRD["circle_speed_ms"]), rng.uniform(*BIRD["circle_s"])
+    w = rng.uniform(*BIRD["wind_ms"]) * np.array([np.cos(d := rng.uniform(-np.pi, np.pi)), np.sin(d)])
+    phi, z0, climb = rng.uniform(-np.pi, np.pi), rng.uniform(30.0, BIRD["alt_m"][1]), rng.uniform(0.0, 1.0)
+    ts = np.arange(0.0, dur + 1e-9, BIRD_STEP_S)
+    ang = phi + rng.choice([-1.0, 1.0]) * v / rc * ts
+    xy = c + np.outer(ts, w) + rc * np.column_stack([np.cos(ang), np.sin(ang)])
+    return np.column_stack([t0 + ts, xy, np.minimum(z0 + climb * ts, 300.0)])
+
+
+def bird_targets(duration: float, per_hour: float, radius: float = 1600.0, seed: int = 1) -> list[Target]:
+    """Птахи за `duration` секунд: групи (поодинокі птахи й зграї) прилітають пуассонівським потоком `per_hour` груп на годину
+    в коло радіуса `radius` м навколо (0, 0). Частина груп кружляє (BIRD["circling_share"]), решта летить транзитом.
+    Члени зграї летять тим самим шляхом зі сталим зсувом; ЕПР у кожного своя, помітність rel = ЕПР / BIRD_REF_RCS.
+    Генератор випадкових чисел свій: той самий seed дає тих самих птахів, хоч би що ще було в сценарії."""
+    rng = np.random.default_rng(seed)
+    out: list[Target] = []
+    log_rcs = np.log(BIRD["rcs_m2"])
+    for g in range(int(rng.poisson(max(per_hour, 0.0) * duration / 3600.0))):
+        t0 = rng.uniform(0.0, duration)
+        path = _bird_circling(rng, t0, radius) if rng.random() < BIRD["circling_share"] else _bird_transit(rng, t0, radius)
+        lo, hi = BIRD["flock"]
+        for m in range(int(rng.integers(lo, hi + 1))):
+            wp = path.copy()
+            if m:   # сусіди в зграї: сталий зсув, далі від ведучого ті, хто в хвості
+                d = rng.uniform(*BIRD["spacing_m"]) * np.sqrt(m)
+                a = rng.uniform(-np.pi, np.pi)
+                wp[:, 1:] += (d * np.cos(a), d * np.sin(a), rng.uniform(-5.0, 5.0))
+                wp[:, 3] = np.maximum(wp[:, 3], 5.0)
+            rcs = float(np.exp(rng.uniform(*log_rcs)))
+            out.append(Target(f"B{g}.{m}", wp, kind="bird", rel=rcs / BIRD_REF_RCS))
+    return out
+
+
+def emission_time(tg: Target, s: Sensor, heard: float) -> float:
+    """Коли ціль випромінила сигнал, що долетів до датчика в мить heard: t = heard - |pos(t) - датчик| / c (ітераціями; ціль
+    повільніша за звук, тож вони збігаються)."""
+    t = heard
+    for _ in range(8):
+        t = heard - float(np.linalg.norm(tg.pos(t) - s.pos)) / s.prop_speed
+    return t
+
+
 def simulate(sensors: list[Sensor], targets: list[Target], duration: float = 90.0, dt: float = 0.5, seed: int = 1) -> list[Step]:
     """Повертає список (t, [(sensor_name, z), ...], {target: pos}) у порядку часу."""
     rng = np.random.default_rng(seed)
@@ -182,16 +292,27 @@ def simulate(sensors: list[Sensor], targets: list[Target], duration: float = 90.
         for s in sensors:
             for tg in targets:
                 tm = t - s.latency  # вимірювання зроблене раніше, але мітка часу = t
-                if not tg.active(tm):
+                if s.prop_speed:    # звук: чуємо те, що дрон випромінив, коли був там, звідки звук іще мав долетіти
+                    tm = emission_time(tg, s, tm)
+                if not tg.active(tm) or (tg.kind == "bird" and s.kind != "radar"):   # птаха чує лише радар
                     continue
                 pos = tg.pos(tm)
-                if np.linalg.norm(pos - s.pos) > s.max_range or not s.in_fov(pos) or rng.random() > s.pd:
+                dist = float(np.linalg.norm(pos - s.pos))
+                # ймовірність і шум за відстанню й розміром дрона (fusion.detection); виклики ГВЧ ті самі, що зі сталою pd
+                if dist > s.max_range or not s.in_beam(pos) or rng.random() > s.pd_at(dist, tg.rel):
                     continue
-                z = s.h(np.concatenate([pos, np.zeros(3)])) + s.bias + rng.normal(0, s.sigma)
+                z = s.h(np.concatenate([pos, np.zeros(3)])) + s.bias + rng.normal(0, s.sigma_at(dist, tg.rel))
                 dets.append((s.name, z))
             for _ in range(rng.poisson(s.clutter_rate)):  # хибні детекції (птахи, відбиття, вітер)
                 az = rng.uniform(-np.pi, np.pi) if s.fov >= 2 * np.pi - 1e-9 else rng.uniform(s.heading - s.fov / 2, s.heading + s.fov / 2)
-                z = np.array([rng.uniform(50, s.max_range), az, rng.uniform(0, 0.5)]) if s.kind == "radar" else np.array([az])
+                if s.kind == "radar":   # порядок викликів ГВЧ той самий, що й без променя: старі сценарії не зсуваються
+                    r, el = rng.uniform(50, s.max_range), rng.uniform(0, 0.5)
+                    if s.vfov < np.pi - 1e-9:   # хибна відмітка теж приходить із променя: розтягуємо ту саму частку на промінь
+                        lo, hi = s.elevation_limits()
+                        el = lo + (hi - lo) * el / 0.5
+                    z = np.array([r, az, el])
+                else:
+                    z = np.array([az])
                 dets.append((s.name, z))
         rng.shuffle(dets)
         out.append((t, dets, truth))

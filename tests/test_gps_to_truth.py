@@ -18,9 +18,11 @@ def write(tmp_path, text):
 
 
 def test_projection_matches_dashboard_scale():
+    # ряди для довжини градуса на WGS84 (NGA); стара константа 111 320 давала 111,32 м на 0,001° широти
     x, y = to_meters(45.001, 4.001, ORIGIN)
-    assert y == pytest.approx(111.32, abs=0.01)
-    assert x == pytest.approx(111.32 * math.cos(math.radians(45.0)), abs=0.01)
+    p = math.radians(45.0)
+    assert y == pytest.approx((111132.954 - 559.822 * math.cos(2 * p) + 1.175 * math.cos(4 * p)) / 1000, abs=0.002)
+    assert x == pytest.approx((111412.84 * math.cos(p) - 93.5 * math.cos(3 * p) + 0.118 * math.cos(5 * p)) / 1000, abs=0.002)
     assert to_meters(*ORIGIN, ORIGIN) == (0.0, 0.0)
 
 
@@ -30,7 +32,7 @@ def test_epoch_rows_sorted_and_altitude_offset(tmp_path):
     assert skipped == 0
     assert [r["t"] for r in rows] == [100.0, 101.0]
     assert [r["z"] for r in rows] == [10.0, 20.0]
-    assert rows[1]["y"] == pytest.approx(111.32, abs=0.01)
+    assert rows[1]["y"] == pytest.approx(111.13, abs=0.01)
 
 
 def test_time_formats(tmp_path):

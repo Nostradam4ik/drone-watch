@@ -138,6 +138,27 @@ def test_read_truth_validates_and_applies_offset(tmp_path):
         read_truth(tmp_path / "немає.jsonl")
 
 
+def test_read_truth_kind_marks_non_drones(tmp_path):
+    p = tmp_path / "t.jsonl"
+    p.write_text('{"t":0,"id":"g","x":0,"y":0}\n{"t":0,"id":"b1","x":5,"y":5,"kind":"bird"}\n'
+                 '{"t":1,"id":"b1","x":6,"y":5,"kind":"bird"}\n', encoding="utf-8")
+    assert read_truth(p).kinds == {"b1": "bird"}   # без kind ціль це дрон
+    for bad in ('"kind":"Bird!"', '"kind":5', '"kind":"clutter"'):   # clutter означає «нікого», ціль ним бути не може
+        p.write_text('{"t":0,"id":"b1","x":5,"y":5,' + bad + "}\n", encoding="utf-8")
+        with pytest.raises(EvalError, match="kind"):
+            read_truth(p)
+    p.write_text('{"t":0,"id":"b1","x":5,"y":5,"kind":"bird"}\n{"t":1,"id":"b1","x":5,"y":5}\n', encoding="utf-8")
+    with pytest.raises(EvalError, match=r"t\.jsonl:2"):
+        read_truth(p)
+
+
+def test_engine_without_config_has_one_zone_over_all_coverage():
+    _, _, sensors = simulate_recording(targets="base", duration=1.0)
+    eng = evaluate.engine_for(sensors, evaluate._Clock(0.0), scan_dt=0.5)
+    assert len(eng.zones) == 1 and eng.zones[0].radius == pytest.approx(evaluate.reach_m(sensors))
+    assert all(np.linalg.norm(s.pos[:2]) + s.max_range <= eng.zones[0].radius + 1e-9 for s in sensors)
+
+
 # ---------- прогін через справжній Engine ----------
 @pytest.fixture(scope="module")
 def sim_run():
@@ -153,6 +174,7 @@ def test_replay_of_simulated_flight_tracks_targets_well(sim_run):
     assert r["rmse_m"] < 40 and r["missed_pct"] < 25 and r["false_track_pct"] < 40
     assert r["ospa_mean"] < 60
     assert r["events"]["rejected"] == 0
+    assert r["alarms_by"].get("drone", 0) >= 3 and r["false_alarms"] <= 1   # кожна ціль дала тривогу, хибних майже нема
 
 
 def test_replay_is_deterministic(sim_run):
@@ -194,6 +216,30 @@ def test_cli_simulate_then_run_writes_json_report(tmp_path, capsys):
     text = capsys.readouterr().out
     assert code == 0 and "OSPA" in text and "хибні треки" in text
     assert json.loads(report.read_text(encoding="utf-8"))["has_truth"] is True
+
+
+def test_cli_birds_go_to_truth_as_birds_and_report_counts_their_alarms(tmp_path, capsys):
+    out = tmp_path / "rec"
+    assert evaluate.main(["simulate", "--out", str(out), "--scenario", "none", "--birds", "400", "--duration", "150"]) == 0
+    rows = [json.loads(x) for x in (out / "truth.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert rows and all(r["kind"] == "bird" for r in rows)
+    capsys.readouterr()
+    assert evaluate.main(["run", "--events", str(out / "events.jsonl"), "--truth", str(out / "truth.jsonl"), "--sim-sensors", "ideal"]) == 0
+    text = capsys.readouterr().out
+    assert "Дронів у записі не було" in text and "хибні тривоги" in text and "птахи" in text
+
+
+def test_cli_quiet_recording_without_truth_uses_no_drones(tmp_path, capsys):
+    out = tmp_path / "rec"
+    assert evaluate.main(["simulate", "--out", str(out), "--scenario", "none", "--duration", "60"]) == 0
+    assert "--no-drones" in capsys.readouterr().out   # еталон порожній: підказка не на --truth, який порожнього не прийме
+    report = tmp_path / "r.json"
+    assert evaluate.main(["run", "--events", str(out / "events.jsonl"), "--no-drones", "--sim-sensors", "ideal",
+                          "--json", str(report)]) == 0
+    r = json.loads(report.read_text(encoding="utf-8"))
+    assert r["has_truth"] is True and r["truth_targets"] == 0 and "false_alarms_per_hour_ci95" in r
+    with pytest.raises(SystemExit):   # або еталон, або «дронів не було», не обидва
+        evaluate.main(["run", "--events", str(out / "events.jsonl"), "--no-drones", "--truth", "x", "--sim-sensors", "ideal"])
 
 
 def test_cli_bad_input_is_exit_2_not_traceback(tmp_path, capsys):

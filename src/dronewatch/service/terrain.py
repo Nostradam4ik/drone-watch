@@ -12,8 +12,8 @@ import numpy as np
 from numpy.typing import NDArray
 
 from dronewatch.fusion.models import Sensor
+from dronewatch.geo import LocalFrame
 
-M_PER_DEG = 111320.0   # як у дашборді й occlusion.py: однакові метри на градус, щоб рельєф і будинки лягали в одну сітку
 TILE = 256
 IMPACT_HORIZON_S = 120.0   # далі цього часу траєкторію до землі не продовжуємо
 IMPACT_STEP_S = 0.25       # крок пошуку зустрічі з землею; всередині кроку інтерполюємо
@@ -27,8 +27,8 @@ class Terrain:
         self.zoom = zoom
         self.tile0 = tile0
         self.lat0, self.lon0 = origin
+        self._frame = LocalFrame(origin)   # ті самі метри, що в дашборді й occlusion.py: рельєф і будинки лягають в одну сітку
         self.height, self.width = elev.shape
-        self._kx = M_PER_DEG * math.cos(math.radians(self.lat0))
 
     @classmethod
     def load(cls, path: Path, origin: tuple[float, float]) -> "Terrain":
@@ -42,8 +42,7 @@ class Terrain:
         return cls(elev.astype(np.float32), zoom, (int(tile0[0]), int(tile0[1])), origin)
 
     def _pixels(self, x: Arr, y: Arr) -> tuple[Arr, Arr]:
-        lon = self.lon0 + x / self._kx
-        lat = self.lat0 + y / M_PER_DEG
+        lon, lat = self._frame.to_lonlat(x, y)
         n = 2.0 ** self.zoom * TILE
         px = (lon + 180.0) / 360.0 * n - self.tile0[0] * TILE
         py = (1.0 - np.arcsinh(np.tan(np.radians(lat))) / math.pi) / 2.0 * n - self.tile0[1] * TILE

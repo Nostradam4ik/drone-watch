@@ -7,6 +7,14 @@
 The dashboard shows a real 3D map around the site (MapLibre). The `origin: {lat, lon}` setting says where on Earth the point
 (0, 0) of the sensor coordinates lies (`position` is in metres: east, north). The default is the Eiffel Tower, Paris.
 
+**Coordinates are true metres.** Degrees and metres are converted with an exact local projection on the WGS84 ellipsoid (the
+same code on the server, `dronewatch/geo.py`, and in the browser, `static/app/geo.js`; a test compares them). It replaced a
+spherical rule of 111,320 m per degree, which at the latitude of Paris stretched the north axis by 0.10 % and shrank the east
+axis by 0.19 %, up to about 6 m at 3 km. This matters when you compare tracks with a GPS log (`dronewatch-gps2truth`) and when
+buildings and terrain must line up with the sensors. Sensor positions in the configuration are already metres and are not
+affected. Round trip error is a few millimetres within 5 km. Building, terrain and tree files store degrees, so they did not
+need rebuilding.
+
 The map lives in **one file of your own** instead of coming from someone else's server: a third-party tile server sees which
 area the operator is looking at, and the map disappears without Internet. Build the file once, where Internet is available:
 
@@ -69,9 +77,60 @@ above) at least one radar or RF sensor sees it, grouped as up to 10, 30, 60, 120
 This shows where a drone could fly low and unnoticed. It is computed exactly along each ray, only on request
 (`/api/coverage?floor=true`).
 
-Acoustic sensors are not counted (nothing occludes them), the radar's vertical field of view is not modelled, RF gives a
-direction only, and overhanging parts of buildings are treated as solid. Without building and terrain files the view shows
-only range and sector, and the dashboard says so.
+Acoustic sensors are not counted (nothing occludes them), RF gives a direction only, the radar's vertical beam is taken into
+account (see [vertical beam](#vertical-beam): above its upper edge near the radar a drone is not seen either), and
+overhanging parts of buildings are treated as solid. Without building and terrain files the view shows only range and sector,
+and the dashboard says so.
+
+## How accurately a drone is located
+
+Another checkbox recolours the zone by the **theoretical position error** (1σ, metres) of a target at the coverage height
+(`/api/coverage?accuracy=true`). It is the Cramér-Rao bound for a single scan: every sensor that sees the cell adds its
+Fisher information (range, azimuth and elevation for a radar, azimuth only for RF and acoustic), and the inverse of the sum
+is the best error any estimator could reach without motion history. Groups: up to 5, 10, 25, 50, 100 m, over 100 m (no usable
+fix: for example a single bearing sensor, which gives no distance) and not seen. The panel also shows the median.
+
+What it does **not** include: sensor bias, latency (or the travel time of sound) and wrong sensor coordinates. It is a bound for calibrated sensors.
+`python -m dronewatch.fusion.accuracy_bench` runs the whole pipeline (sensor simulation and tracker) against a known
+trajectory and compares the real error with this bound. On the built-in scenarios the tracker stays under the bound for
+ideal sensors (it averages over time). An uncalibrated radar offset (8 m in range, 1° in azimuth) pushes the error about
+1.6 times over it, and the reference-flight calibration brings it back under (about 11.5 m before, 4.9 m after, in the swarm
+scenario). In practice: trust the map for calibrated sensors, and calibrate with a reference flight.
+
+## Calibrating sensors with a reference flight
+
+A sensor is never installed exactly as on paper. `dronewatch-calibrate` takes the events recorded while your own drone flew,
+its GNSS log and the service config, and estimates for each sensor **together**: where it really stands (east, north), its
+azimuth offset, for a radar also range and elevation offsets, and the clock offset beyond the configured `latency_s`. For
+microphones the travel time of sound is taken into account.
+
+```sh
+dronewatch-gps2truth --csv flight.csv --config deploy/config.yaml --alt-col alt --alt-offset 130 --out gps.jsonl
+dronewatch-calibrate --events flight.jsonl --truth gps.jsonl --config deploy/config.yaml --json calibration.json
+```
+
+It **never edits the config**: it prints each correction with its uncertainty and a fragment to copy. What a flight cannot
+determine is marked as such and left out of the fragment. For example, one circle in one direction around a sensor cannot tell
+a late clock from a rotated sensor. Fly circles of **different radius, in both directions, at two heights**, not only around
+the sensor itself. Raw events are needed: the configured `bias` is not subtracted, the corrections are complete values.
+
+Position is only as good as the GNSS: a constant offset of the receiver goes into the sensor position one to one and cannot be
+seen in the data. The tool assumes 2 m (1σ) and includes it in the position uncertainty; set `--gps-error` (near 0 with RTK).
+The GNSS and sensor clocks must be common (NTP or GPS): the same clock offset on every sensor means the log is shifted.
+
+Simulator result (30 random installations: position error 5 m, azimuth 3°, range 8 m, elevation 1°, latency up to 0.5 s; two
+circles of 250 and 450 m; accuracy then measured on the swarm scenario, with a GNSS offset of 2 m and 0.7 m noise):
+
+| sensors | RMSE, m | ID switches per run |
+|---|---|---|
+| as on paper | 23.7 | 3.9 |
+| median offsets only (no position, no clock) | 10.2 | 2.9 |
+| `dronewatch-calibrate` | 5.3 | 1.7 |
+| perfect knowledge | 4.5 | 1.7 |
+
+The radar and the RF detector were calibrated; the **microphone (10° noise, 700 m) could not be**, and the tool said so in all
+30 runs. With an exact GNSS log the result was 4.55 m. This is simulation: not checked with real sensors, and it does not
+model reflections, offsets that depend on direction, or a drifting clock.
 
 ## What if trees block the view
 
@@ -178,7 +237,7 @@ not committed, sources are listed in `sources`).
 Catalogue rule (`SENSOR_TYPES`, field `real`, checked by `tests/test_catalog.py`): every simulation parameter (range, sector,
 accuracy, detection probability, false alarms) is either confirmed by the datasheet (`known`) or marked as an assumption
 (`assumed`), and the dashboard shows this next to the sources. What a datasheet states but the simulation does not model
-(elevation, update rate, classification) goes into `extra`. For real models, `max_range` is the datasheet range for detecting a
+(update rate, classification) goes into `extra`. For real models, `max_range` is the datasheet range for detecting a
 small drone (where given), not the radar's technical range. It is often a lower bound ("over 1 km"), so the true value may
 differ. To add a model, put its datasheet in `docs/datasheets/` (locally) and enter only what it states.
 
@@ -189,5 +248,77 @@ sector it sees nothing, in the simulation and in coverage, and the tracker does 
 editor a sector sensor has a white handle on its viewing axis: drag it to rotate. The palette has a generic "120° sector radar"
 (parameters of the medium radar; not a specific model). In `mode: live` the sector is set with `heading_deg` and `fov_deg` next
 to the sensor (default 360, all around); the emulator reads them from `/api/config`.
+
+## Detection probability and drone size
+
+A sensor does not see a drone with the same probability at every distance. The simulator, the emulator and coverage use the
+radar equation: the signal-to-noise ratio falls as R⁴ for a radar (out and back) and R² for RF and acoustic sensors (they
+receive what the drone emits). The drone is a fluctuating target (Swerling I), so for one detection
+Pd = Pfa^(1/(1+SNR)). Calibration: at the sensor's `max_range`, for the reference drone, Pd equals the catalogue `pd`. Closer
+it is higher, further it falls: a radar with pd 0.9 at 1500 m has 0.99 at 750 m and 0.22 at 3000 m (where `max_range` still
+cuts it off).
+
+Drone size changes what a radar sees (not RF or sound). Classes and their relative visibility come from the IRIS datasheet
+(field tests): nano (up to 250 g) 1.1 km, micro (0.9 kg) 3.1 km, mini (2.9 kg) 3.7 km, small aircraft and Shahed types 7.6 km.
+With R⁴ a nano drone is about 63 times less visible than a micro one. The R⁴ law itself is confirmed by the Blighter datasheet:
+its ranges for RCS 0.01, 0.1, 1 and 10 m² differ exactly by the fourth root of the RCS. Each drone in the catalogue has a class
+(an assumption by type and size, not a measured RCS; where unsure, the smaller class, so coverage is not overstated).
+
+Measurement noise is the datasheet value at best (it does not improve closer). When the signal is weaker than for the reference
+drone at `max_range`, the error grows as 1/√SNR, so a small drone far away is located more coarsely.
+
+The legend has a drone size selector (`/api/coverage?target=nano|micro|mini|small`, micro by default). A cell counts as seen
+by a radar when it detects that drone at least every second scan (Pd ≥ 0.5). For example, a 1500 m radar sees a nano drone that
+often only up to about 860 m. The accuracy map uses the same noise model.
+
+Assumptions: the reference drone for every `max_range` is micro (IRIS states it; EchoGuard and Blighter quote a DJI Phantom,
+close to micro; generic sensors by assumption); Pfa = 1e-6 per resolution cell (a textbook value, no datasheet gives it); `pd`
+at `max_range` is still an assumption (no datasheet gives a probability with its range). The tracker still uses the datasheet
+noise: real radars may report SNR per detection, ours do not, so for a weak target the tracker is somewhat overconfident.
+
+## Vertical beam
+
+A radar also sees only within a vertical beam: width `vfov_deg` (from the datasheet) and tilt `tilt_deg` (degrees up from the
+horizon, as installed: no datasheet says where the beam points). Above or below the beam it sees nothing. Near a radar with a
+narrow beam there is a cone above it where a drone is not seen: with a 20° beam pointing at the horizon, a drone at 120 m is
+above the beam closer than about 680 m, at 60 m closer than about 340 m. Tilting the beam up shrinks the cone but opens a gap
+under the beam for low drones far away.
+
+From the datasheets: IRIS 60°, EchoGuard 80°, Blighter A400 20° (W20S antennas, standard; also 30° extended, or M10S 10° or
+15°: set `vfov_deg` to match). Generic radars have no limit (180°). In the editor a radar with a limited beam gets a tilt field
+next to its height; in `mode: live` set `vfov_deg` and `tilt_deg` next to the sensor. The beam is taken into account in the
+simulation, the emulator, coverage, the "from what height" and accuracy maps.
+
+The tracker uses it in the "the radar must see it" rule (a track in radar cover that the radar does not confirm is removed as a
+false one, and no alert is raised without radar). The radar is excused only when it physically cannot see the target:
+
+- the target's height was measured by a radar: the radar is expected to see it only when the target is surely inside the beam
+  (two standard deviations of height and distance). At the edge or above the beam its silence proves nothing, so a drone
+  flying over the radar keeps its track, carried by bearings;
+- the height is known only from bearings (an assumption, about a hundred metres of uncertainty): the radar is still expected
+  to see it unless the target is surely outside the beam. This keeps the existing fail-closed behaviour: a false crossing of
+  bearings near the radar is still removed. The cost: a drone that was never seen by any radar and flies only in the cone
+  above it is removed as well.
+
+The edge of the beam is sharp in the model; a real radar loses a target gradually near the edge.
+
+## Speed of sound
+
+An acoustic sensor hears a drone where it was `distance / 343` seconds ago: 2 s at 700 m, during which a drone at 20 m/s moves
+about 40 m, so the bearing points behind it by several degrees. The tracker accounts for this: it solves for the moment the sound
+left the target, assuming constant velocity, and the simulator and the sensor emulator delay the sound the same way. RF and radar
+have no such delay.
+
+- `latency_s` of an acoustic sensor is **processing and transmission only**. If it already included the travel time of sound,
+  lower it, otherwise the delay is counted twice.
+- Only the horizontal distance is used. A bearing says nothing about altitude, and letting the delay depend on it made the
+  filter "learn" altitude from azimuth noise (tracks drifted kilometres underground in simulation). The cost is about 0.02 s for
+  a drone 60 m high and 300 m away.
+- 343 m/s is dry air at 20 °C; between -10 and +35 °C the speed is 325 to 352 m/s. Wind is not modelled.
+
+In simulation with four microphones and no radar, the along-track lag of the estimate went from 14 m to 0 m at 15 m/s and from
+29 m to 1 m at 30 m/s. With a radar present the results do not change: the radar dominates. With only one RF detector and one
+microphone, where tracking is already poor (about half of the target time missed), there was no gain, and misses went from
+52.0 to 53.6 % (40 runs, on the edge of significance). Not checked on real hardware.
 
 Types: long-range radar (3000 m, coarse accuracy), medium (1500 m), short-range (800 m, accurate), RF detector, acoustic.
