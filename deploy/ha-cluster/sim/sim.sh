@@ -49,6 +49,11 @@ gen_certs() {
         -v "$HERE/../gen-certs.sh:/gen-certs.sh:ro" -v "$HERE/certs:/out" --entrypoint sh alpine/openssl /gen-certs.sh /out
 }
 
+# Сервіс працює під uid 10001, не root: ключі HTTPS обох копій мусять належати йому, і ті, що згенеровані раніше, теж
+own_http_keys() {
+    docker run --rm -v "$HERE/certs:/out" --entrypoint chown alpine/openssl 10001:10001 /out/node-a/http.key /out/node-b/http.key
+}
+
 # Секрети стенда: ключі датчиків, користувач дашборда й логіни брокера генеруються випадково (dronewatch-keygen з образу сервісу).
 # Публічних демо-секретів тут нема: кластерний режим відмовив би на них. Ключі датчиків і пароль дашборда лишаються в .env.
 keygen() { docker run --rm --entrypoint dronewatch-keygen dw-service:ha "$@" | tr -d '\r'; }
@@ -58,7 +63,8 @@ gen_secrets() {
     set -a; . ./.env; set +a
     dc build service-a
     : > mosquitto.passwd
-    sed -e 's/10\.10\.0\.1/10.77.0.11/g' -e 's/10\.10\.0\.2/10.77.0.12/g' -e 's/10\.10\.0\.3/10.77.0.13/g' \n        ../config.cluster.yaml > config.sim.yaml.tmp
+    sed -e 's/10\.10\.0\.1\b/10.77.0.11/g' -e 's/10\.10\.0\.2\b/10.77.0.12/g' -e 's/10\.10\.0\.3\b/10.77.0.13/g' \
+        ../config.cluster.yaml > config.sim.yaml.tmp
     for sid in radar1 rf1 ac1; do
         out="$(keygen "$sid")"
         key="$(printf '%s\n' "$out" | sed -n 's/.*ключ датчика[^:]*: //p')"
@@ -112,7 +118,7 @@ as_leader_psql() {   # as_leader_psql ФАЙЛ_SQL: виконати на том
 }
 
 up() {
-    gen_env; gen_certs; gen_secrets
+    gen_env; gen_certs; own_http_keys; gen_secrets
     set -a; . ./.env; set +a
     dc up -d --build node-a node-b witness etcd-a etcd-b etcd-w pg-a pg-b redis-a redis-b sentinel-a sentinel-b sentinel-w mosquitto-a mosquitto-b
     wait_for "лідер PostgreSQL (Patroni)" 240 has_leader

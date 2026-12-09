@@ -114,6 +114,14 @@ Le même service `certs` crée le certificat du service, mais **distinct** (SAN 
 valable pour le nom du broker, et inversement (vérifié). La même CA à usage unique signe les deux. Le healthcheck du conteneur
 (`healthcheck.py`) passe en HTTPS et vérifie le certificat aussi strictement que les clients.
 
+**Conteneur.** L'image du service tourne sous l'uid 10001, pas sous root. Dans `docker-compose.yml`, son système de fichiers est
+en lecture seule (il n'écrit que dans le volume `incidents` et dans `/tmp`), toutes les capacités du noyau sont retirées et
+`no-new-privileges` est activé ; le nœud du cluster (`deploy/ha-cluster`) fait de même. La clé HTTPS et le volume `incidents`
+appartiennent à cet uid : `certs` lui attribue la clé et, sur un stand créé avant ce changement, n'en change que le propriétaire
+(les certificats ne sont pas réémis, la CA reste donc de confiance) ; le service ponctuel `data-owner` lui remet le volume
+`incidents` avant le démarrage du service. Sur un nœud du cluster, exécutez une fois `chown 10001:10001 certs/http.key`. Vérifié
+en CI par `sh scripts/check_service_user.sh`.
+
 **Clients.**
 - **Émulateur :** `--url https://service:8000 --ca CA.PEM` (adresse par défaut : `https://127.0.0.1:8000`). Pour un service de
   développement sans TLS : `--url http://127.0.0.1:8000` (avec l'avertissement que les clés circuleront en clair).

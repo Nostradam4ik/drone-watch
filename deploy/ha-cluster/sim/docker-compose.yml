@@ -59,6 +59,14 @@ x-service-env: &service-env
   DRONEWATCH_PG_PASSWORD: ${DW_APP_PASSWORD}
   DRONEWATCH_REDIS_PASSWORD: ${REDIS_PASSWORD}
 
+# Як на вузлі (docker-compose.node.yml): процес не root (uid 10001 з образу; ключі http.key йому віддає sim.sh), файлова система
+# образу лише для читання, без можливостей ядра й без підвищення прав
+x-unprivileged: &unprivileged
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
 x-broker-cmd: &broker-cmd
   - |
     set -e
@@ -192,6 +200,7 @@ services:
       - ./certs/node-b/broker.key:/run/broker-src/broker.key:ro
 
   service-a:
+    <<: *unprivileged
     build: {context: ../../.., dockerfile: docker/service.Dockerfile}
     image: dw-service:ha
     network_mode: "service:node-a"
@@ -200,6 +209,7 @@ services:
     volumes: ["./config.sim.yaml:/config/config.yaml:ro", "./certs/node-a/ca.crt:/certs/ca.crt:ro", "./certs/node-a/http.crt:/tls/http.crt:ro", "./certs/node-a/http.key:/tls/http.key:ro"]
     depends_on: [mosquitto-a]
   service-b:
+    <<: *unprivileged
     image: dw-service:ha
     pull_policy: never
     network_mode: "service:node-b"
