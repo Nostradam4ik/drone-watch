@@ -63,7 +63,8 @@ gen_secrets() {
     set -a; . ./.env; set +a
     dc build service-a
     : > mosquitto.passwd
-    sed -e 's/10\.10\.0\.1/10.77.0.11/g' -e 's/10\.10\.0\.2/10.77.0.12/g' -e 's/10\.10\.0\.3/10.77.0.13/g' \n        ../config.cluster.yaml > config.sim.yaml.tmp
+    sed -e 's/10\.10\.0\.1\b/10.77.0.11/g' -e 's/10\.10\.0\.2\b/10.77.0.12/g' -e 's/10\.10\.0\.3\b/10.77.0.13/g' \
+        ../config.cluster.yaml > config.sim.yaml.tmp
     for sid in radar1 rf1 ac1; do
         out="$(keygen "$sid")"
         key="$(printf '%s\n' "$out" | sed -n 's/.*ключ датчика[^:]*: //p')"
