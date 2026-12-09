@@ -11,6 +11,15 @@
 # Контейнери бачать один одного по мережі Docker, тож емулятору це не заважає. Щоб приймати датчики з мережі, замініть
 # демо-секрети й сертифікати своїми (див. README.md), і лише тоді змініть "127.0.0.1:" на "0.0.0.0:" (або адресу інтерфейсу).
 # Свої сертифікати замість демо: див. README.md, розділи про TLS і HTTPS.
+
+# Сервіс і його копії (service, ha-a, ha-b, sandbox): процес не root (USER 10001 в образі), файлова система образу лише для читання
+# (писати можна лише в /data і /tmp), без жодної можливості ядра (порт 8000 непривілейований) і без підвищення прав через setuid
+x-unprivileged: &unprivileged
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
 services:
   certs:   # одноразово (і при перевипуску) створює CA й сертифікат брокера в томах; приватних ключів у репозиторії немає
     image: alpine/openssl
@@ -20,6 +29,15 @@ services:
       - certs-ca:/out/ca              # публічний ca.crt: його читають брокер, сервіс і емулятор
       - certs-server:/out/server      # server.crt і server.key: бачить лише брокер
       - certs-http:/out/http          # http.crt і http.key: бачить лише сервіс (HTTPS API, дашборд, WebSocket)
+    restart: "no"
+
+  data-owner:   # на кожен up: том incidents належить користувачу сервісу (uid 10001). Новий том і так бере власника з образу;
+                # це для тому стенда, піднятого ще образом під root, інакше сервіс не відкрив би журнал тривог
+    image: alpine/openssl
+    entrypoint: ["chown", "-R", "10001:10001", "/data"]
+    volumes:
+      - incidents:/data
+    network_mode: none
     restart: "no"
 
   mosquitto:
@@ -51,6 +69,7 @@ services:
     restart: unless-stopped
 
   service:
+    <<: *unprivileged
     build: {context: ., dockerfile: docker/service.Dockerfile}
     ports: ["127.0.0.1:8000:8000"]
     environment:
@@ -73,6 +92,7 @@ services:
       - certs-http:/tls:ro       # сертифікат і ключ сервісу: лише він їх бачить
     depends_on:
       certs: {condition: service_completed_successfully}
+      data-owner: {condition: service_completed_successfully}
       mosquitto: {condition: service_healthy}
     restart: unless-stopped
 
@@ -89,6 +109,7 @@ services:
     restart: unless-stopped
 
   ha-a:
+    <<: *unprivileged
     profiles: ["ha"]
     build: {context: ., dockerfile: docker/service.Dockerfile}
     network_mode: "service:redis"
@@ -111,11 +132,13 @@ services:
       - certs-http:/tls:ro
     depends_on:
       certs: {condition: service_completed_successfully}
+      data-owner: {condition: service_completed_successfully}
       mosquitto: {condition: service_healthy}
       redis: {condition: service_started}
     restart: unless-stopped
 
   ha-b:
+    <<: *unprivileged
     profiles: ["ha"]
     build: {context: ., dockerfile: docker/service.Dockerfile}
     network_mode: "service:redis"
@@ -128,11 +151,13 @@ services:
     volumes: *ha-volumes
     depends_on:
       certs: {condition: service_completed_successfully}
+      data-owner: {condition: service_completed_successfully}
       mosquitto: {condition: service_healthy}
       redis: {condition: service_started}
     restart: unless-stopped
 
   sandbox:                        # лише з профілем sandbox: демо-режим із розстановкою датчиків мишею, https://localhost:8001
+    <<: *unprivileged
     profiles: ["sandbox"]
     build: {context: ., dockerfile: docker/service.Dockerfile}
     ports: ["127.0.0.1:8001:8000"]

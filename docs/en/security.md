@@ -111,6 +111,13 @@ The same `certs` service creates the service certificate, but a **separate** one
 certificate is not valid for the broker name and vice versa (verified). The same single-use CA signs both. The container
 healthcheck (`healthcheck.py`) uses HTTPS and verifies the certificate as strictly as any client.
 
+**Container.** The service image runs as uid 10001, not root. In `docker-compose.yml` its file system is read-only (it writes
+only to the `incidents` volume and to `/tmp`), all kernel capabilities are dropped and `no-new-privileges` is set; the cluster
+node (`deploy/ha-cluster`) does the same. The HTTPS key and the `incidents` volume belong to that uid: `certs` issues the key
+to it, and on a stand created before this change it only changes the owner (certificates are not reissued, so the CA stays
+trusted); the one-shot `data-owner` service hands the `incidents` volume over before the service starts. On a cluster node, run
+`chown 10001:10001 certs/http.key` once. Checked in CI by `sh scripts/check_service_user.sh`.
+
 **Clients.**
 - **Emulator:** `--url https://service:8000 --ca CA.PEM` (the default address is `https://127.0.0.1:8000`). For a development
   service without TLS: `--url http://127.0.0.1:8000` (with a warning that keys will travel in clear text).

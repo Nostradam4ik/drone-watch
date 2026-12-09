@@ -37,7 +37,9 @@ trois. Le témoin ne détient aucune donnée, seulement deux processus de servic
 2. **Certificats** (sur une machine de confiance) : `A_IP=10.10.0.1 B_IP=10.10.0.2 W_IP=10.10.0.3 A_PUBLIC_SAN=DNS:a.example.org
    B_PUBLIC_SAN=DNS:b.example.org sh gen-certs.sh`. On obtient `certs/ca/ca.key` (à garder **hors ligne**), `certs/node-a`,
    `certs/node-b`, `certs/witness`. Copiez sur chaque machine uniquement son propre répertoire, sous le nom `./certs` (à côté du
-   fichier compose) ; clés en `0600`.
+   fichier compose) ; clés en `0600`. Sur les nœuds de données, le service tourne sous l'uid 10001, pas sous root : donnez-lui sa
+   clé avec `sudo chown 10001:10001 certs/http.key` (un cluster installé avant ce changement le fait une fois avant la mise à
+   jour).
 3. **Variables** : `cp env.example .env`, `chmod 600 .env`, remplissez-le. Générez les mots de passe (`openssl rand -hex 24`),
    identiques sur toutes les machines ; `NODE_NAME`/`NODE_IP`/`MQTT_USER` diffèrent (voir les commentaires de `env.example`) ; sur
    node-b `REDIS_REPLICAOF=<A_IP>`.

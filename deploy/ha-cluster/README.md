@@ -35,7 +35,8 @@ service processes.
 2. **Certificates** (on a trusted machine): `A_IP=10.10.0.1 B_IP=10.10.0.2 W_IP=10.10.0.3 A_PUBLIC_SAN=DNS:a.example.org
    B_PUBLIC_SAN=DNS:b.example.org sh gen-certs.sh`. This produces `certs/ca/ca.key` (keep it **offline**), `certs/node-a`,
    `certs/node-b`, `certs/witness`. Copy to each machine only its own directory, as `./certs` (next to the compose file); keys
-   `0600`.
+   `0600`. On the data nodes the service runs as uid 10001, not root, so give it its key: `sudo chown 10001:10001
+   certs/http.key` (a cluster set up before this change needs this once before the update).
 3. **Variables**: `cp env.example .env`, `chmod 600 .env`, fill it in. Generate the passwords (`openssl rand -hex 24`), the same
    on all machines; `NODE_NAME`/`NODE_IP`/`MQTT_USER` differ (see the comments in `env.example`); on node-b
    `REDIS_REPLICAOF=<A_IP>`.
