@@ -15,6 +15,10 @@ gen_env() {
         grep -q '^DW_BACKUP_PASSWORD=' .env || printf 'DW_BACKUP_PASSWORD=%s
 ' "$(head -c 18 /dev/urandom | od -An -tx1 | tr -d ' 
 ')" >> .env
+        grep -q '^DW_WALRECV_PASSWORD=' .env || printf 'DW_WALRECV_PASSWORD=%s
+BACKUP_IP=10.77.0.14
+' "$(head -c 18 /dev/urandom | od -An -tx1 | tr -d ' 
+')" >> .env
         return 0
     fi
     pw() { head -c 18 /dev/urandom | od -An -tx1 | tr -d ' \n'; }   # лише шістнадцяткові символи: підходять під обмеження паролів
@@ -28,6 +32,8 @@ PG_REPLICATION_PASSWORD=$(pw)
 DW_OWNER_PASSWORD=$(pw)
 DW_APP_PASSWORD=$(pw)
 DW_BACKUP_PASSWORD=$(pw)
+DW_WALRECV_PASSWORD=$(pw)
+BACKUP_IP=10.77.0.14
 REDIS_PASSWORD=$(pw)
 SIM_MQTT_PW_A=$(pw)
 SIM_MQTT_PW_B=$(pw)

@@ -108,8 +108,8 @@ chiffrée avec `age` et conservée. Le dump en clair et les données restaurées
 considéré comme **non fiable** : la restauration d'essai et la vérification se connectent avec un rôle jetable sans aucun
 privilège, de sorte qu'un code placé dans la base par un cluster compromis n'obtient aucun droit sur la machine de sauvegarde.
 
-**Ce que cela ne fait pas.** Ce sont des instantanés planifiés, pas une archive WAL continue : après un sinistre, tout ce qui a
-été écrit depuis la dernière sauvegarde est perdu (typiquement jusqu'à une journée ; pour plus souvent : `BACKUP_INTERVAL_S`). À elles seules, les sauvegardes résident sur cette même
+**Ce que cela ne fait pas.** Les dumps sont des instantanés planifiés : après un sinistre, tout ce qui a
+été écrit depuis le dernier est perdu (typiquement jusqu'à une journée ; pour plus souvent : `BACKUP_INTERVAL_S`), sauf si l'archive WAL continue ci-dessous est activée. À elles seules, les sauvegardes résident sur cette même
 machine, et un échec n'est visible que dans le healthcheck et le journal : voir « Seconde copie et notifications » ci-dessous.
 
 ### Configuration
@@ -135,6 +135,66 @@ machine, et un échec n'est visible que dans le healthcheck et le journal : voir
 4. Démarrage depuis `deploy/ha-cluster/backup` : `docker compose -f docker-compose.backup.yml --env-file .env up -d --build`.
    La première sauvegarde est faite immédiatement. Vérifiez : `docker compose -f docker-compose.backup.yml logs backup` contient
    une ligne `OK: ...`.
+
+### Archive WAL continue et restauration à un instant donné (facultatif)
+La machine de sauvegarde reçoit aussi en continu le journal des écritures (WAL) de PostgreSQL depuis le leader et fait une
+sauvegarde physique de base dans le même cycle que le dump. Avec les deux, la base peut être reconstruite **telle qu'elle était à
+un instant choisi**. Un segment WAL est fermé au moins une fois par minute (`archive_timeout`) : un sinistre fait perdre environ
+la dernière minute. Les segments sont compressés et chiffrés avec la même clé `age`. Une sauvegarde de base ne compte que si elle
+démarre dans un serveur jetable, passe les mêmes contrôles des tables et du journal d'audit qu'un dump, et que les WAL dont elle a
+besoin sont déjà dans l'archive.
+
+**Non couvert.** La seconde copie sur une autre machine ne prend que les dumps, **pas** `wal/` ni `base/` : si la machine de
+sauvegarde est perdue, la restauration à un instant donné l'est aussi. Vérifié sur `sim` (`sh scripts/ha_pitr_drill.sh`), pas sur
+de vrais serveurs.
+
+**Côté cluster.** Un nouveau cluster reçoit tout des modèles si le `.env` des nœuds A et B contient `DW_WALRECV_PASSWORD` et
+`BACKUP_IP` (l'adresse WireGuard de la machine de sauvegarde) **avant le premier démarrage**. Pour un cluster déjà déployé :
+1. Sur le leader avec `postgres` : `CREATE ROLE dw_walrecv LOGIN REPLICATION PASSWORD '...';`
+2. `patronictl edit-config` :
+   - `slots.dw_wal.type: physical` ;
+   - `postgresql.parameters.archive_timeout: 60` et `postgresql.parameters.max_slot_wal_keep_size: 10240` (Mo) ;
+   - dans `postgresql.pg_hba` (la liste complète des règles), ajoutez `hostssl replication dw_walrecv <BACKUP_IP>/32 scram-sha-256`.
+3. `patronictl list` : si un nœud attend un redémarrage, redémarrez-le avec `patronictl restart`.
+
+**Machine de sauvegarde.** Ajoutez à `backup/.env` : `DW_WALRECV_PASSWORD`, `BACKUP_WAL=1`, `COMPOSE_PROFILES=wal`, puis lancez
+`docker compose -f docker-compose.backup.yml --env-file .env up -d --build`. `BACKUP_TMPFS_SIZE` doit contenir environ deux fois
+tout le répertoire de données PostgreSQL. Première sauvegarde de base à la main :
+`docker compose -f docker-compose.backup.yml run --rm backup base`.
+
+**Surveillance.** Le conteneur `walreceiver` est « unhealthy » quand le dernier segment a plus de 5 minutes (`WAL_MAX_AGE_S`), que
+la suite des segments a un trou ou qu'un fichier est abîmé. Le conteneur `backup` vérifie aussi que la dernière sauvegarde de base
+est récente (`BACKUP_MAX_AGE_H`) et bonne. Après un trou, refaites une sauvegarde de base : les instants postérieurs au trou ne
+sont pas atteignables depuis les anciennes. Dès qu'une bonne sauvegarde de base commence après le trou, la vérification repasse au
+vert et se contente de le signaler. Avec `BACKUP_WAL=1`, le signal « vivant » (heartbeat) n'est envoyé que si l'export et la
+sauvegarde de base d'un même cycle programmé ont tous deux réussi.
+
+**Ce qu'un redémarrage peut perdre.** Le cluster considère un segment comme livré dès que le récepteur l'a reçu, avant son
+chiffrement sur disque. À un arrêt normal, le récepteur chiffre d'abord ce qui reste ; si le chiffrement échoue (disque plein), il
+cesse de recevoir et attend. Une coupure de courant ou un arrêt forcé de la machine de sauvegarde peut encore perdre les dernières
+secondes : la vérification signale alors un trou.
+
+**Un autre cluster dans le même dossier.** Si le cluster a été réinitialisé, les noms de segments se répètent. Le récepteur garde
+les nouvelles données en mémoire et le signale au lieu d'écraser ou de jeter quoi que ce soit : mettez les anciens `wal/` et
+`base/` de côté. De même si vous désactivez l'archivage des WAL : supprimez ces deux dossiers, sinon la vérification continue de
+les surveiller.
+
+**Disque.** Une machine de sauvegarde morte fait conserver aux nœuds au plus `WAL_SLOT_KEEP_MB` (10 Go) de WAL ; au-delà, le slot
+est invalidé et l'archive a un trou. Sur la machine de sauvegarde, les WAL sont gardés à partir de la plus ancienne des
+`BACKUP_KEEP` sauvegardes de base : surveillez l'espace libre les premiers jours.
+
+**Restaurer à un instant** (sur une machine avec la clé privée, PostgreSQL 16, `age`, `gzip` et `dronewatch` ; l'image
+`dw-backup:16` a tout sauf la clé) :
+1. Copiez les deux dossiers depuis la machine de sauvegarde :
+   `docker compose -f docker-compose.backup.yml cp backup:/backups/wal ./pitr/wal` et de même pour `base`.
+2. `dronewatch-backup pitr-restore --out ./pitr --target-time 2026-12-06T16:30:00Z --key-file dw-backup.key --into ./restored`
+   (une heure avec fuseau ; des chemins sans espaces).
+3. Lancez la commande de démarrage affichée. Le serveur n'écoute que sur un socket local. Si son journal dit
+   `recovery ended before configured recovery target was reached`, rien n'a été validé après cet instant dans l'archive :
+   choisissez un instant plus tôt.
+4. Vérifiez les données, puis faites un `pg_dump -Fc` de la base `dronewatch` par ce socket et chargez-le dans le cluster avec les
+   étapes de « Restauration » ci-dessous (à partir de l'étape 2). Supprimez le répertoire restauré et le dump : ils ne sont pas
+   chiffrés.
 
 ### Surveillance
 Conteneur **unhealthy** = il n'y a pas de sauvegarde récente et saine (périmée, suspecte ou fichier endommagé). La même chose à la

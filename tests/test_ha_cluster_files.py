@@ -1,5 +1,6 @@
 """deploy/ha-cluster: статичні перевірки файлів розгортання (без docker): безпека за замовчуванням, узгодженість із кодом."""
 import re
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -171,7 +172,7 @@ def test_backup_role_is_read_only_and_optional():
 
 def test_backup_machine_holds_no_private_key_no_ports_and_keeps_plaintext_in_memory():
     spec = load(BACKUP)["services"]
-    assert set(spec) == {"backup"}
+    assert set(spec) == {"backup", "walreceiver"}
     svc = spec["backup"]
     assert "ports" not in svc and svc.get("network_mode") != "host"
     assert any(str(t).startswith("/tmp") for t in svc["tmpfs"])   # дамп і пробне відновлення не торкаються диска
@@ -184,6 +185,21 @@ def test_backup_machine_holds_no_private_key_no_ports_and_keeps_plaintext_in_mem
     assert not any(k in env for k in ("DW_OWNER_PASSWORD", "DW_APP_PASSWORD", "PG_SUPERUSER_PASSWORD"))
     assert not any(".key" in str(v) for v in svc["volumes"])   # жодних приватних ключів
     assert "check" in svc["healthcheck"]["test"]
+
+
+def test_wal_receiver_is_as_locked_down_and_off_until_asked_for():
+    svc = load(BACKUP)["services"]["walreceiver"]
+    assert svc["profiles"] == ["wal"]   # без COMPOSE_PROFILES=wal копії працюють як раніше
+    assert "ports" not in svc and svc.get("network_mode") != "host"
+    assert any(str(t).startswith("/tmp") for t in svc["tmpfs"])   # відкритий WAL не торкається диска
+    assert svc["read_only"] is True and svc["cap_drop"] == ["ALL"]
+    env = svc["environment"]
+    assert env["BACKUP_RECIPIENT"].startswith("${BACKUP_RECIPIENT:?")
+    assert env["DW_WALRECV_PASSWORD"].startswith("${DW_WALRECV_PASSWORD:-}")   # `:?` зламав би compose і без профілю
+    dsn = env["WALRECV_DSN"]
+    assert "user=dw_walrecv" in dsn and "sslmode=verify-full" in dsn and "target_session_attrs=read-write" in dsn
+    assert not any(k in env for k in ("DW_OWNER_PASSWORD", "DW_APP_PASSWORD", "PG_SUPERUSER_PASSWORD", "DRONEWATCH_PG_PASSWORD"))
+    assert not any(".key" in str(v) for v in svc["volumes"])
 
 
 def test_restore_never_loads_the_dump_as_superuser():
@@ -245,3 +261,10 @@ def test_second_copy_setup_warns_about_what_goes_wrong_when_followed_literally(n
     assert guide.index("install -d -m 700 /etc/dronewatch") < guide.index("ssh-keygen -t ed25519")   # інакше ssh-keygen падає
     assert "DOCKER-USER" in guide                       # порт Docker обходить звичайні правила фаєрвола
     assert "`received`" in guide and "`created`" in guide   # якому часу вірити, обираючи копію після зламу
+
+
+def test_backup_healthcheck_uses_the_same_limits_as_the_environment():
+    test = load(BACKUP)["services"]["backup"]["healthcheck"]["test"]
+    pairs = dict(pairwise(test))
+    assert pairs["--base-max-age-hours"] == "${BACKUP_MAX_AGE_H:-26}"
+    assert pairs["--wal-max-age-s"] == "${WAL_MAX_AGE_S:-300}"

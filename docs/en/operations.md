@@ -190,8 +190,10 @@ backup role, restore of the cluster from that copy, next backup). It does not ru
 servers.**
 
 **Limits**
-- These are scheduled snapshots, with no continuous WAL archive: after a failure, everything written since the last copy is lost
-  (up to a day by default; `BACKUP_INTERVAL_S` shortens it).
+- The dumps are scheduled snapshots: after a failure, everything written since the last copy is lost (up to a day by default;
+  `BACKUP_INTERVAL_S` shortens it). An optional continuous WAL archive allows restoring to a chosen moment: see the
+  [cluster guide](../../deploy/ha-cluster/README.md#continuous-wal-archive-and-point-in-time-restore-optional). It is not
+  included in the second copy.
 - Without the second copy (below), the copies exist only on the backup machine.
 - A change to the contents of incident rows that leaves their number unchanged is not detected by comparing copies.
 - Suspect copies are not removed automatically: watch the disk space if an alarm lasts.

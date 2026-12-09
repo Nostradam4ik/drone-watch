@@ -23,6 +23,10 @@ services:
       BACKUP_RECIPIENT: ${BACKUP_RECIPIENT:?задайте BACKUP_RECIPIENT (відкритий ключ age1...) у .env}
       BACKUP_INTERVAL_S: ${BACKUP_INTERVAL_S:-86400}
       BACKUP_KEEP: ${BACKUP_KEEP:-14}
+      # Безперервний архів WAL і базові копії (PITR): BACKUP_WAL=1 вмикає щоденну базову копію разом із дампом.
+      BACKUP_WAL: ${BACKUP_WAL:-0}
+      BASEBACKUP_DSN: host=${A_IP},${B_IP} port=5432 user=dw_walrecv sslmode=verify-full sslrootcert=/certs/ca.crt target_session_attrs=read-write
+      DW_WALRECV_PASSWORD: ${DW_WALRECV_PASSWORD:-}
       DRONEWATCH_NOTIFY_URL: ${BACKUP_NOTIFY_URL:-}
       DRONEWATCH_HEARTBEAT_URL: ${BACKUP_HEARTBEAT_URL:-}
     volumes:
@@ -30,10 +34,37 @@ services:
       - ${CA_CERT:-./ca.crt}:/certs/ca.crt:ro
     healthcheck:
       # Нездоровий контейнер = немає свіжої доброї копії (застаріла, підозріла чи пошкоджена). Повісьте на це моніторинг.
-      test: ["CMD", "dronewatch-backup", "check", "--out", "/backups", "--max-age-hours", "${BACKUP_MAX_AGE_H:-26}"]
+      test: ["CMD", "dronewatch-backup", "check", "--out", "/backups", "--max-age-hours", "${BACKUP_MAX_AGE_H:-26}",
+             "--base-max-age-hours", "${BACKUP_MAX_AGE_H:-26}", "--wal-max-age-s", "${WAL_MAX_AGE_S:-300}"]
       interval: 5m
       timeout: 2m
       start_period: 10m
+
+  # Безперервний архів WAL (PITR): pg_receivewal -> шифрування age -> /backups/wal. Потребує на кластері роль dw_walrecv, правило
+  # pg_hba і слот dw_wal (README, «Безперервний архів WAL»). Без цього сервісу копії працюють як раніше (знімки раз на добу).
+  walreceiver:
+    profiles: [wal]   # вмикається COMPOSE_PROFILES=wal у .env
+    image: dw-backup:16
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    entrypoint: ["/opt/dw/walreceiver-entrypoint.sh"]
+    tmpfs: ["/tmp:size=${WAL_TMPFS_SIZE:-256m},mode=1777"]   # лише поточні сегменти: 16 МБ кожен
+    depends_on: [backup]
+    environment:
+      WALRECV_DSN: host=${A_IP:?задайте A_IP у .env},${B_IP:?задайте B_IP у .env} port=5432 user=dw_walrecv sslmode=verify-full sslrootcert=/certs/ca.crt target_session_attrs=read-write
+      DW_WALRECV_PASSWORD: ${DW_WALRECV_PASSWORD:-}   # порожній відхиляє entrypoint; `:?` зламав би compose без WAL
+      BACKUP_RECIPIENT: ${BACKUP_RECIPIENT:?задайте BACKUP_RECIPIENT (відкритий ключ age1...) у .env}
+      WAL_SHIP_INTERVAL_S: ${WAL_SHIP_INTERVAL_S:-5}
+    volumes:
+      - dw-backups:/backups
+      - ${CA_CERT:-./ca.crt}:/certs/ca.crt:ro
+    healthcheck:
+      test: ["CMD", "dronewatch-backup", "check", "--out", "/backups", "--wal-only", "--wal-max-age-s", "${WAL_MAX_AGE_S:-300}"]
+      interval: 1m
+      timeout: 1m
+      start_period: 5m
 
 volumes:
   dw-backups:

@@ -101,8 +101,8 @@ unencrypted dump and the restored data live only in memory (tmpfs). The dump is 
 the verification log in as a throwaway role with no privileges, so code planted in the database by a compromised cluster gets no
 rights on the backup machine.
 
-**What this does not do.** These are scheduled snapshots, not a continuous WAL archive: after a disaster everything written since
-the last backup is lost (typically up to a day; for more often: `BACKUP_INTERVAL_S`). On their own, the backups sit on that same backup
+**What this does not do.** The dumps are scheduled snapshots: after a disaster everything written since the last one is lost
+(typically up to a day; for more often: `BACKUP_INTERVAL_S`), unless the continuous WAL archive below is enabled. On their own, the backups sit on that same backup
 machine, and a failure is visible only in the healthcheck and the log: see "Second copy and notifications" below.
 
 ### Setup
@@ -127,6 +127,59 @@ machine, and a failure is visible only in the healthcheck and the log: see "Seco
    about 2 database sizes + 50 MB).
 4. Start from `deploy/ha-cluster/backup`: `docker compose -f docker-compose.backup.yml --env-file .env up -d --build`.
    The first backup is made immediately. Check: `docker compose -f docker-compose.backup.yml logs backup` has an `OK: ...` line.
+
+### Continuous WAL archive and point-in-time restore (optional)
+The backup machine also streams the PostgreSQL write-ahead log (WAL) from the leader and takes a physical base backup in the
+same cycle as the dump. With both, the database can be rebuilt **as it was at a chosen moment**. A WAL segment is closed at
+least once a minute (`archive_timeout`), so a disaster loses about the last minute. Segments are compressed and encrypted with
+the same `age` key. A base backup only counts if it starts in a throwaway server, passes the same table and audit log checks as
+a dump, and the WAL it needs is already in the archive.
+
+**Not covered.** The second copy on another machine takes the dumps only, **not** `wal/` and `base/`: if the backup machine is
+lost, point-in-time restore is lost with it. Verified on `sim` (`sh scripts/ha_pitr_drill.sh`), not on real servers.
+
+**Cluster side.** A new cluster gets everything from the templates if `.env` of nodes A and B has `DW_WALRECV_PASSWORD` and
+`BACKUP_IP` (the WireGuard address of the backup machine) **before the first start**. For an already deployed cluster:
+1. On the leader as `postgres`: `CREATE ROLE dw_walrecv LOGIN REPLICATION PASSWORD '...';`
+2. `patronictl edit-config`:
+   - `slots.dw_wal.type: physical`;
+   - `postgresql.parameters.archive_timeout: 60` and `postgresql.parameters.max_slot_wal_keep_size: 10240` (MB);
+   - in `postgresql.pg_hba` (the full list of rules) add `hostssl replication dw_walrecv <BACKUP_IP>/32 scram-sha-256`.
+3. `patronictl list`: if a node shows a pending restart, restart it with `patronictl restart`.
+
+**Backup machine.** Add to `backup/.env`: `DW_WALRECV_PASSWORD`, `BACKUP_WAL=1`, `COMPOSE_PROFILES=wal`, then run
+`docker compose -f docker-compose.backup.yml --env-file .env up -d --build`. Make `BACKUP_TMPFS_SIZE` hold about twice the
+whole PostgreSQL data directory. First base backup by hand: `docker compose -f docker-compose.backup.yml run --rm backup base`.
+
+**Monitoring.** The `walreceiver` container is unhealthy when the newest segment is older than 5 minutes (`WAL_MAX_AGE_S`),
+the segment sequence has a hole, or a file is damaged. The `backup` container also checks that the newest base backup is fresh
+(`BACKUP_MAX_AGE_H`) and good. After a hole, take a new base backup: moments after the hole cannot be reached from older ones.
+Once a good base backup starts past the hole, the check passes again and only warns about it. With `BACKUP_WAL=1` the heartbeat is
+sent only when both the dump and the base backup of one scheduled cycle succeed.
+
+**What a restart can lose.** The cluster considers a segment delivered as soon as the receiver has it, before it is encrypted to
+disk. On a normal stop the receiver encrypts what is left first, and if encrypting fails (full disk) it stops receiving and waits.
+A power cut or a forced kill of the backup machine can still lose the last few seconds: the check then reports a hole.
+
+**Another cluster in the same folder.** If the cluster was initialised again, the segment names repeat. The receiver keeps the new
+data in memory and reports it instead of overwriting or dropping it: move the old `wal/` and `base/` aside. The same applies when
+you turn WAL archiving off: remove those two folders, or the check keeps watching them.
+
+**Disk.** A dead backup machine makes the nodes keep at most `WAL_SLOT_KEEP_MB` (10 GB) of WAL; beyond that the slot is
+invalidated and the archive gets a hole. On the backup machine the WAL is kept from the oldest of the `BACKUP_KEEP` base backups
+onward: watch the free space during the first days.
+
+**Restore to a moment** (on a machine with the private key, with PostgreSQL 16, `age`, `gzip` and `dronewatch`; the `dw-backup:16`
+image has all but the key):
+1. Copy the two folders from the backup machine:
+   `docker compose -f docker-compose.backup.yml cp backup:/backups/wal ./pitr/wal` and the same for `base`.
+2. `dronewatch-backup pitr-restore --out ./pitr --target-time 2026-12-06T16:30:00Z --key-file dw-backup.key --into ./restored`
+   (a time with a time zone; paths without spaces).
+3. Run the start command it prints. The server listens only on a local socket. If its log says
+   `recovery ended before configured recovery target was reached`, nothing was committed after that moment in the archive:
+   choose an earlier one.
+4. Check the data, then `pg_dump -Fc` the `dronewatch` database from that socket and load it into the cluster with the steps
+   of "Restore" below (from step 2). Delete the restored directory and the dump: they are not encrypted.
 
 ### Monitoring
 The container is **unhealthy** = there is no fresh good backup (stale, suspicious, or the file is damaged). The same by hand:

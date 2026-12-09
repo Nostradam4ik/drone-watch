@@ -1,0 +1,295 @@
+"""Безперервний архів WAL: закриті сегменти шифруються age, пропуски й підміна видно в перевірці.
+
+Потрібні програми age й age-keygen (без бази). DW_REQUIRE_BACKUP=1 (CI) перетворює пропуск на збій."""
+import gzip
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from dronewatch.service import backup, walarchive
+
+
+@pytest.fixture
+def env(tmp_path):
+    missing = [t for t in ("age", "age-keygen") if not shutil.which(t)]
+    if missing:
+        why = f"немає програм: {', '.join(missing)}"
+        if os.environ.get("DW_REQUIRE_BACKUP") == "1":
+            pytest.fail(why)
+        pytest.skip(why)
+    key = tmp_path / "key.txt"
+    subprocess.run(["age-keygen", "-o", str(key)], check=True, capture_output=True)
+    recipient = subprocess.run(["age-keygen", "-y", str(key)], check=True, capture_output=True, text=True).stdout.strip()
+
+    class Env:
+        pass
+
+    e = Env()
+    e.inp, e.out, e.key, e.recipient = tmp_path / "in", tmp_path / "wal", key, recipient
+    e.inp.mkdir()
+    e.put = lambda name, data=b"wal-bytes": (e.inp / name).write_bytes(data)
+    e.ship = lambda: walarchive.ship_closed(e.inp, e.out, recipient)
+    e.status = lambda max_age=300.0, now=None: walarchive.wal_status(e.out, max_age, now)
+    return e
+
+
+def seg(timeline: int, n: int) -> str:
+    return f"{timeline:08X}{n // 256:08X}{n % 256:08X}"
+
+
+def decrypt(env, path: Path) -> bytes:
+    """Вміст файлу архіву: age, а всередині gzip."""
+    packed = subprocess.run(["age", "--decrypt", "-i", str(env.key), str(path)], check=True, capture_output=True).stdout
+    return gzip.decompress(packed)
+
+
+def test_idle_segment_takes_little_space(env):
+    """archive_timeout закриває сегмент щохвилини, майже весь із нулів: без стискання це ~23 ГБ на добу."""
+    env.put(seg(1, 3), b"record" + bytes(16 * 1024 * 1024 - 6))
+    env.ship()
+    assert (env.out / "00000001" / (seg(1, 3) + ".age")).stat().st_size < 200_000
+    assert not list(env.inp.iterdir())   # і проміжного стиснутого файлу не лишається
+
+
+def test_closed_segment_is_encrypted_and_plaintext_removed(env):
+    env.put(seg(1, 3), b"secret wal")
+    assert env.ship() == [seg(1, 3)]
+    enc = env.out / "00000001" / (seg(1, 3) + ".age")
+    assert enc.read_bytes().startswith(b"age-encryption.org/") and b"secret wal" not in enc.read_bytes()
+    assert not (env.inp / seg(1, 3)).exists()
+    meta = json.loads((env.out / "00000001" / (seg(1, 3) + ".age.json")).read_text())
+    assert meta["size"] == enc.stat().st_size and meta["sha256"] == backup.sha256_of(enc)
+
+
+def test_decrypted_segment_equals_original(env):
+    env.put(seg(1, 3), b"\x00\x01payload" * 1000)
+    env.ship()
+    assert decrypt(env, env.out / "00000001" / (seg(1, 3) + ".age")) == b"\x00\x01payload" * 1000
+
+
+def test_partial_without_newer_timeline_is_left_alone(env):
+    env.put(seg(1, 4) + ".partial")
+    assert env.ship() == []
+    assert (env.inp / (seg(1, 4) + ".partial")).exists() and not list(env.out.glob("*/*"))
+
+
+def test_partial_is_shipped_when_a_newer_timeline_covers_it(env):
+    env.put(seg(1, 4) + ".partial", b"old timeline tail")
+    env.put(seg(2, 4), b"new timeline")
+    env.put("00000002.history", b"1\t0/4006750\tno recovery target specified\n")
+    shipped = env.ship()
+    assert sorted(shipped) == sorted([seg(1, 4) + ".partial", seg(2, 4), "00000002.history"])
+    assert decrypt(env, env.out / "00000001" / (seg(1, 4) + ".partial.age")) == b"old timeline tail"
+    assert not (env.inp / (seg(1, 4) + ".partial")).exists()
+
+
+def test_history_file_is_shipped(env):
+    env.put("00000002.history", b"history")
+    assert env.ship() == ["00000002.history"]
+    assert decrypt(env, env.out / "00000002" / "00000002.history.age") == b"history"
+
+
+def test_shipping_twice_is_a_noop(env):
+    env.put(seg(1, 3))
+    env.ship()
+    before = (env.out / "00000001" / (seg(1, 3) + ".age")).read_bytes()
+    assert env.ship() == []
+    assert (env.out / "00000001" / (seg(1, 3) + ".age")).read_bytes() == before
+
+
+def test_unrelated_files_are_ignored(env):
+    env.put("notes.txt")
+    env.put("0000000100000000000000G1")
+    assert env.ship() == []
+    assert (env.inp / "notes.txt").exists()
+
+
+def test_contiguous_archive_is_ok(env):
+    for n in range(5, 9):
+        env.put(seg(1, n))
+    env.ship()
+    s = env.status()
+    assert s["segments"] == 4 and s["newest"] == seg(1, 8) and s["gaps"] == []
+
+
+def test_gap_is_reported(env):
+    for n in (5, 6, 8):
+        env.put(seg(1, n))
+    env.ship()
+    with pytest.raises(backup.BackupError, match=seg(1, 7)):
+        env.status()
+
+
+def test_gap_across_a_log_boundary_is_reported(env):
+    for n in (254, 255, 257):   # 0xFE, 0xFF, 0x101: нема 0x100
+        env.put(seg(1, n))
+    env.ship()
+    with pytest.raises(backup.BackupError, match=seg(1, 256)):
+        env.status()
+
+
+def test_new_timeline_without_history_file_is_reported(env):
+    env.put(seg(1, 4) + ".partial")
+    env.put(seg(2, 4))
+    env.ship()
+    with pytest.raises(backup.BackupError, match=r"00000002\.history"):
+        env.status()
+
+
+def test_failover_archive_is_ok(env):
+    env.put(seg(1, 3))
+    env.put(seg(1, 4) + ".partial")
+    env.put(seg(2, 4))
+    env.put(seg(2, 5))
+    env.put("00000002.history")
+    env.ship()
+    assert env.status()["gaps"] == []
+
+
+def test_tampered_newest_file_is_reported(env):
+    env.put(seg(1, 3))
+    env.ship()
+    path = env.out / "00000001" / (seg(1, 3) + ".age")
+    path.write_bytes(path.read_bytes()[:-1] + b"X")
+    with pytest.raises(backup.BackupError, match="пошкоджен"):
+        env.status()
+
+
+def test_truncated_old_file_is_reported(env):
+    for n in (3, 4, 5):
+        env.put(seg(1, n))
+    env.ship()
+    old = env.out / "00000001" / (seg(1, 3) + ".age")
+    old.write_bytes(old.read_bytes()[:-5])
+    with pytest.raises(backup.BackupError, match=seg(1, 3)):
+        env.status()
+
+
+def test_stale_archive_is_reported(env):
+    env.put(seg(1, 3))
+    env.ship()
+    with pytest.raises(backup.BackupError, match="застарів"):
+        env.status(max_age=300.0, now=__import__("time").time() + 3600)
+
+
+def test_empty_archive_is_reported(env):
+    with pytest.raises(backup.BackupError, match="архіву WAL немає"):
+        env.status()
+
+
+# ---------- командний рядок ----------
+def test_wal_ship_once_ships_and_exits_zero(env, capsys):
+    env.put(seg(1, 3))
+    assert backup.main(["wal-ship", "--in", str(env.inp), "--out", str(env.out), "--recipient", env.recipient, "--once"]) == 0
+    assert (env.out / "00000001" / (seg(1, 3) + ".age")).is_file()
+    assert seg(1, 3) in capsys.readouterr().out
+
+
+def test_wal_ship_rejects_a_private_key_as_recipient(env, tmp_path):
+    secret = env.key.read_text().splitlines()[-1]   # AGE-SECRET-KEY-...
+    assert backup.main(["wal-ship", "--in", str(env.inp), "--out", str(env.out), "--recipient", secret, "--once"]) == 2
+
+
+def test_check_wal_only_ok_and_stale(env, capsys):
+    env.put(seg(1, 3))
+    env.ship()
+    assert backup.main(["check", "--out", str(env.out.parent), "--wal-only"]) == 0
+    assert "архів WAL" in capsys.readouterr().out
+    assert backup.main(["check", "--out", str(env.out.parent), "--wal-only", "--wal-max-age-s", "0.000001"]) == 1
+    assert "застарів" in capsys.readouterr().err
+
+
+def test_check_wal_only_without_archive_fails(env, capsys):
+    assert backup.main(["check", "--out", str(env.out.parent), "--wal-only"]) == 1
+    assert "архіву WAL немає" in capsys.readouterr().err
+
+
+def test_check_without_wal_directory_keeps_the_dump_message(env, capsys):
+    assert backup.main(["check", "--out", str(env.out.parent)]) == 1
+    assert "копій немає" in capsys.readouterr().err
+
+
+# ---------- те саме імʼя, інший вміст ----------
+def test_same_name_with_other_content_is_not_silently_dropped(env):
+    """Кластер переініціалізували, том копій лишився: імена сегментів повторюються, а вміст інший."""
+    env.put(seg(1, 3), b"old cluster")
+    env.ship()
+    env.put(seg(1, 3), b"new cluster")
+    env.put(seg(1, 4), b"next")
+    with pytest.raises(backup.BackupError, match=seg(1, 3)):
+        env.ship()
+    assert (env.inp / seg(1, 3)).read_bytes() == b"new cluster"   # єдина копія нового WAL не стерта
+    assert decrypt(env, env.out / "00000001" / (seg(1, 3) + ".age")) == b"old cluster"
+    assert (env.out / "00000001" / (seg(1, 4) + ".age")).is_file()   # решта все одно збережена
+
+
+def test_same_segment_received_again_is_removed_quietly(env):
+    env.put(seg(1, 3), b"same")
+    env.ship()
+    env.put(seg(1, 3), b"same")
+    assert env.ship() == []
+    assert not (env.inp / seg(1, 3)).exists()
+
+
+def test_archive_is_flushed_to_disk_before_the_plaintext_goes(env, monkeypatch):
+    events = []
+    real_fsync, real_unlink = os.fsync, Path.unlink
+
+    def fsync(fd):
+        events.append(("fsync", Path(f"/proc/self/fd/{fd}").readlink().name))
+        real_fsync(fd)
+
+    def unlink(self, *args, **kwargs):
+        if self == env.inp / seg(1, 3):
+            events.append(("unlink", self.name))
+        real_unlink(self, *args, **kwargs)
+
+    if not Path("/proc/self/fd").is_dir():
+        pytest.skip("потрібен /proc")
+    monkeypatch.setattr(os, "fsync", fsync)
+    monkeypatch.setattr(Path, "unlink", unlink)
+    env.put(seg(1, 3))
+    env.ship()
+    before = [name for kind, name in events[:events.index(("unlink", seg(1, 3)))] if kind == "fsync"]
+    assert f".{seg(1, 3)}.age.tmp" in before and f".{seg(1, 3)}.json.tmp" in before
+    assert "00000001" in before   # і сам каталог, інакше перейменування може не пережити вимкнення
+
+
+# ---------- пропуски ----------
+def test_gap_between_timelines_is_reported(env):
+    env.put(seg(1, 9))
+    env.put(seg(1, 10))
+    env.put(seg(2, 15))
+    env.put("00000002.history")
+    env.ship()
+    with pytest.raises(backup.BackupError, match=seg(2, 11)):
+        env.status()
+
+
+def test_gap_older_than_the_needed_segment_is_only_a_warning(env):
+    for n in (5, 7, 8, 9):
+        env.put(seg(1, n))
+    env.ship()
+    s = walarchive.wal_status(env.out, 300.0, since=8)
+    assert s["gaps"] == [(seg(1, 6), seg(1, 6))]
+    with pytest.raises(backup.BackupError, match=seg(1, 6)):
+        walarchive.wal_status(env.out, 300.0, since=6)
+
+
+def test_check_passes_once_a_new_base_backup_is_past_the_hole(env, capsys):
+    for n in (5, 7, 8, 9):
+        env.put(seg(1, n))
+    env.ship()
+    out = env.out.parent
+    assert backup.main(["check", "--out", str(out), "--wal-only"]) == 1
+    capsys.readouterr()
+    base = out / "base" / "20261201T000000000Z"
+    base.mkdir(parents=True)
+    (base / "manifest.json").write_text(json.dumps({"label": base.name, "file": "base.tar.age", "created": 1.0, "suspect": False,
+                                                    "start_lsn": "0/8000000", "timeline": 1}))
+    assert backup.main(["check", "--out", str(out), "--wal-only"]) == 0
+    assert seg(1, 6) in capsys.readouterr().out   # про стару дірку все одно сказано
