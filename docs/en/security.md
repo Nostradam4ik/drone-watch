@@ -248,7 +248,9 @@ grants nothing.
 
 The service, backup and Patroni images install Python packages only at the exact versions and SHA-256 hashes listed in the
 repository (`pip install --require-hashes`), so a new or replaced release does not enter a build by itself. CI actions are
-referenced by commit, not by tag. Dependabot proposes updates weekly, for `deploy/ha-cluster` too.
+referenced by commit, not by tag. Dependabot proposes updates weekly, for `deploy/ha-cluster` too. It does not propose a
+new major version of PostgreSQL or a new minor version of etcd: an existing cluster needs a planned upgrade for those, which
+CI, starting from empty data, would not test.
 
 After changing dependencies in `pyproject.toml`, regenerate the lock with [uv](https://docs.astral.sh/uv/); a test
 (`tests/test_lock.py`) fails if the lock no longer satisfies `pyproject.toml`:
