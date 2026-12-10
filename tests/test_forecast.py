@@ -130,7 +130,7 @@ def test_merged_duplicate_track_is_not_a_lost_target():
     clock = Clock()
     radar = Sensor("radar1", "radar", (0, 0, 0), (5.0, 0.012, 0.026), 0.9, 1500, 0.0, "radar")
     eng = Engine([radar], [Zone("z", 600, "WARNING")], clock=clock, min_age_s=0.0)
-    eng.snaps[999] = {"id": 999, "t": 0.0, "x": 100.0, "y": 100.0, "z": 50.0, "vx": 1.0, "vy": 0.0, "vz": 0.0, "err": 5.0,
+    eng.watch.snaps[999] = {"id": 999, "t": 0.0, "x": 100.0, "y": 100.0, "z": 50.0, "vx": 1.0, "vy": 0.0, "vz": 0.0, "err": 5.0,
                       "diving": False, "alt_known": True, "misses": 0, "radar_miss": 0, "radar_miss_limit": 6, "max_misses": 6,
                       "age": 30.0, "model_name": None, "side": "unknown", "level": "NONE"}
     # поруч є живий підтверджений трек: імітуємо його у трекері
@@ -138,5 +138,6 @@ def test_merged_duplicate_track_is_not_a_lost_target():
     tr = Track(np.array([110.0, 100.0, 50.0, 1.0, 0.0, 0.0]), np.eye(6), 0.0, 1)
     tr.state = "CONFIRMED"
     eng.tracker.tracks.append(tr)
-    eng._track_losses(1.0, set())
-    assert 999 not in eng.lost and 999 not in eng.snaps
+    eng.watch.track_losses(1.0, eng.tracker.confirmed(), down=set(), sensors=eng.sensors, ground=eng.ground, zones=eng.zones,
+                           min_age_s=eng.min_age_s)
+    assert 999 not in eng.watch.lost and 999 not in eng.watch.snaps

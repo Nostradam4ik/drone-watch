@@ -11,6 +11,7 @@ from dronewatch.service.dashboard_web import DashboardAccess
 from dronewatch.service.demo import DemoSource, make_sensors, to_event
 from dronewatch.service.engine import Engine, Zone
 from dronewatch.service.layout import LIMIT_M, MAX_SENSORS
+from dronewatch.service.zones import highest_zone
 from helpers_auth import login_as
 
 
@@ -168,10 +169,10 @@ def test_a_zone_that_moved_with_its_radar_decides_where_alerts_fire():
     from dronewatch.service.layout import derive_zones
     here = Engine([make_sensor("radar-mid", "r1", 0, 0)], derive_zones([make_sensor("radar-mid", "r1", 0, 0)]))
     point = np.array([1500.0, 0.0, 50.0])   # далеко від радара в нулі
-    assert here._highest_zone(point) is None
+    assert highest_zone(here.zones, point) is None
     moved = [make_sensor("radar-mid", "r1", 1500, 0)]
     here.set_sensors(moved, derive_zones(moved))
-    zone = here._highest_zone(point)
+    zone = highest_zone(here.zones, point)
     assert zone is not None and zone.level == "CRITICAL"   # точка тепер у центрі критичної зони радара
 
 

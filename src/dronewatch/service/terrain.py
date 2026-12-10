@@ -104,3 +104,22 @@ class GroundFrame:
         if i == 0 or math.isnan(gap[i]):
             return None
         return float(tau[i - 1] + IMPACT_STEP_S * gap[i - 1] / (gap[i - 1] - gap[i]))
+
+
+# --- висоти цілі: у трекері z від землі в (0, 0), назовні віддаємо висоту над землею під ціллю; ground=None це пласка земля
+def agl(ground: GroundFrame | None, x: Arr) -> tuple[float, bool]:
+    """(висота над землею, чи відома земля під ціллю). Поза файлом рельєфу повертає z трекера й False."""
+    z = float(x[2])
+    if ground is None:
+        return z, True
+    under = ground.height(float(x[0]), float(x[1]))
+    return (z, False) if math.isnan(under) else (z - under, True)
+
+
+def time_to_ground(ground: GroundFrame | None, x: Arr) -> float | None:
+    """Секунди до землі за поточної швидкості; None, якщо ціль не знижується або це невідомо."""
+    if x[5] >= -0.5:
+        return None
+    if ground is not None:
+        return ground.impact_time(x)
+    return float(x[2]) / -float(x[5]) if x[2] > 0 else None

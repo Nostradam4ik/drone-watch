@@ -8,8 +8,10 @@ import pytest
 
 from dronewatch.service.catalog import DRONES
 from dronewatch.service.demo import DemoSource, make_sensors
-from dronewatch.service.engine import IMPACT_FLOOR_M, Zone
+from dronewatch.service.engine import Zone
 from dronewatch.service.forecast import forecast, turn_offset, turn_rate
+from dronewatch.service.terrain import time_to_ground
+from dronewatch.service.watch import IMPACT_FLOOR_M, impact
 from test_identification import Clock, bearing, make_engine
 
 
@@ -101,7 +103,7 @@ def test_impact_zone_is_marked_uncertain_near_a_zone_boundary(east, zone, near_e
     eng = make_engine(Clock())
     eng.zones = [Zone("outer", 600, "WARNING"), Zone("inner", 200, "CRITICAL")]
     x = np.array([east, 0.0, 40.0, 0.0, 0.0, -20.0])   # прямовисно вниз, 2 с до землі: точка під ціллю
-    imp = eng._impact(x, np.diag([4.0, 4.0, 4.0, 1.0, 1.0, 1.0]), 2.0)
+    imp = impact(x, np.diag([4.0, 4.0, 4.0, 1.0, 1.0, 1.0]), 2.0, eng.zones)
     assert (imp["zone"], imp["near_edge"]) == (zone, near_edge), imp
 
 
@@ -110,9 +112,9 @@ def test_impact_circle_does_not_shrink_to_nothing_just_above_the_ground():
     eng = make_engine(Clock())
     x = np.array([300.0, 0.0, 10.0, 0.0, 0.0, -20.0])
     tight = np.diag([0.5, 0.5, 0.5, 0.1, 0.1, 0.1])
-    assert eng._impact(x, tight, 0.5)["r"] == pytest.approx(IMPACT_FLOOR_M, abs=0.5)
+    assert impact(x, tight, 0.5, eng.zones)["r"] == pytest.approx(IMPACT_FLOOR_M, abs=0.5)
     wide = forecast(x, tight * 400, horizons=(8.0,))[0]["r"]   # далеко від землі: запас додається квадратично й майже непомітний
-    assert eng._impact(x, tight * 400, 8.0)["r"] == pytest.approx(math.hypot(wide, IMPACT_FLOOR_M), abs=0.1)
+    assert impact(x, tight * 400, 8.0, eng.zones)["r"] == pytest.approx(math.hypot(wide, IMPACT_FLOOR_M), abs=0.1)
 
 
 # ---------- поворот: точка лишається, коло ширшає ----------
@@ -160,12 +162,12 @@ def test_a_turning_dive_gets_a_wider_circle_around_the_same_point():
     hist = circle_hist(10.0)
     x = np.array([300.0, 0.0, 80.0, hist[-1][1], hist[-1][2], -16.0])
     P = np.diag([4.0, 4.0, 4.0, 1.0, 1.0, 1.0])
-    plain, turning = eng._impact(x, P, 5.0), eng._impact(x, P, 5.0, hist)
+    plain, turning = impact(x, P, 5.0, eng.zones), impact(x, P, 5.0, eng.zones, hist)
     assert (turning["x"], turning["y"]) == (plain["x"], plain["y"])
     bend = turn_offset(float(x[3]), float(x[4]), turn_rate(hist), 5.0)
     assert bend > 5.0
     assert turning["r"] == pytest.approx(math.hypot(plain["r"], bend), abs=0.1)
-    assert eng._impact(x, P, 5.0, circle_hist(0.0)) == plain
+    assert impact(x, P, 5.0, eng.zones, circle_hist(0.0)) == plain
 
 
 def turning_dive():
@@ -193,17 +195,17 @@ def test_the_dashboard_circle_of_a_turning_dive_is_widened_by_the_track_history(
     tracks = eng.state()["tracks"]
     assert len(tracks) == 1 and tracks[0]["impact"] is not None
     tr = eng.tracker.tracks[0]
-    plain = eng._impact(tr.x, tr.P, eng._time_to_ground(tr.x))
+    plain = impact(tr.x, tr.P, time_to_ground(eng.ground, tr.x), eng.zones)
     assert tracks[0]["impact"]["r"] > plain["r"] + 3.0
 
 
 def test_velocity_history_is_dropped_with_the_track_and_on_reset():
     eng = turning_dive()
-    assert list(eng.v_hist) == [eng.tracker.tracks[0].id]
-    assert eng.v_hist[eng.tracker.tracks[0].id][0][0] >= eng.v_hist[eng.tracker.tracks[0].id][-1][0] - 6.0 - 1e-6
+    assert list(eng.watch.v_hist) == [eng.tracker.tracks[0].id]
+    assert eng.watch.v_hist[eng.tracker.tracks[0].id][0][0] >= eng.watch.v_hist[eng.tracker.tracks[0].id][-1][0] - 6.0 - 1e-6
     eng.reset()
-    assert eng.v_hist == {}
+    assert eng.watch.v_hist == {}
     eng = turning_dive()
     eng.tracker.tracks.clear()
     eng.tick()
-    assert eng.v_hist == {}
+    assert eng.watch.v_hist == {}

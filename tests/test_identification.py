@@ -106,9 +106,9 @@ def test_oversized_model_key_is_rejected():
 
 def test_idents_are_dropped_with_the_track():
     eng = run(["geran-2"], [(-300, 500, 80)], (15, 0))
-    assert eng.idents
+    assert eng.watch.idents
     eng.reset()
-    assert not eng.idents and not eng.ident_buffer
+    assert not eng.watch.idents and not eng.ident_buffer
 
 
 # ---------- стійкість до підміни (security-review) ----------
@@ -161,7 +161,7 @@ def test_unknown_model_keys_collapse_into_one_bucket():
         eng.ingest(events_for(clock, pos, rng, [f"fake-model-{i}"]))
         eng.tick()
         clock.now += 0.5
-    keys = {k for per_sensor in eng.idents.values() for votes in per_sensor.values() for k in votes}
+    keys = {k for per_sensor in eng.watch.idents.values() for votes in per_sensor.values() for k in votes}
     assert keys <= {"unknown"}, keys
     assert eng.state()["tracks"][0]["side"] == "unknown"
 
