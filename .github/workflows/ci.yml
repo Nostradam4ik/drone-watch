@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
 
+# Дії закріплені повним SHA коміту (тег можна пересунути на чужий код); номер версії в коментарі оновлює Dependabot
 permissions:
   contents: read
 
@@ -22,12 +23,16 @@ jobs:
       matrix:
         python: ["3.12", "3.13", "3.15"]   # 3.12 = мінімум із pyproject, 3.15 = версія Docker-образів (docker/*.Dockerfile)
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
           cache: pip
-          cache-dependency-path: pyproject.toml
+          cache-dependency-path: |
+            pyproject.toml
+            requirements-lock.txt
+      - name: Залежності з lock-файлу (ті самі версії, що в образах)
+        run: pip install --require-hashes -r requirements-lock.txt
       - name: Встановлення пакета з dev-залежностями
         run: pip install -e ".[dev]"
       - name: Лінтер
@@ -42,12 +47,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
           cache: pip
-          cache-dependency-path: pyproject.toml
+          cache-dependency-path: |
+            pyproject.toml
+            requirements-lock.txt
+      - name: Залежності з lock-файлу (ті самі версії, що в образах)
+        run: pip install --require-hashes -r requirements-lock.txt
       - name: Встановлення пакета з Playwright
         run: pip install -e ".[dev,browser]"
       - name: Chromium і системні бібліотеки до нього
@@ -70,12 +79,16 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
           cache: pip
-          cache-dependency-path: pyproject.toml
+          cache-dependency-path: |
+            pyproject.toml
+            requirements-lock.txt
+      - name: Залежності з lock-файлу (ті самі версії, що в образах)
+        run: pip install --require-hashes -r requirements-lock.txt
       - name: Встановлення пакета з драйвером PostgreSQL і Redis
         run: pip install -e ".[dev,postgres,redis]"
       - name: age і клієнт PostgreSQL 16 для тестів резервних копій
@@ -97,7 +110,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: docker compose config, обов'язкові змінні, shellcheck
         run: sh scripts/check_ha_cluster.sh
 
@@ -106,7 +119,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Образ сервісу
         run: docker build -f docker/service.Dockerfile -t dronewatch-service .
       - name: Сервіс не під root; стенд зі старого образу (ключ і журнал належали root) оновлюється сам
@@ -115,6 +128,8 @@ jobs:
         run: docker build -f deploy/ha-cluster/backup/Dockerfile -t dw-backup:16 .
       - name: Репетиція другої копії (віддача, забір, заборони ключа)
         run: sh scripts/offsite_backup_drill.sh
+      - name: Образ Patroni (кластер) збирається із залежностей за хешами
+        run: docker build deploy/ha-cluster/patroni -t dw-patroni:16
       - name: Образ емулятора
         run: docker build -f docker/emulator.Dockerfile -t dronewatch-emulator .
       - name: Сервіс стартує без TLS-змінних лише в fail-closed режимі
@@ -129,7 +144,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Підняти стенд (certs, mosquitto, сервіс, емулятор датчиків)
         run: docker compose --profile demo-sensors up --build -d --wait
       - name: Наскрізна перевірка (HTTPS, вхід, MQTT по TLS, датчики, брокер)
