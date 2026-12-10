@@ -34,11 +34,23 @@ updates:
     directories: [/deploy/ha-cluster/backup, /deploy/ha-cluster/backup/export, /deploy/ha-cluster/patroni]
     schedule: {interval: weekly, day: monday}
     labels: [dependencies]
+    ignore:
+      # Нова мажорна версія PostgreSQL не відкриє наявний каталог даних (потрібен pg_upgrade чи dump/restore),
+      # а CI піднімає порожню базу й лишається зеленим. Оновлювати лише вручну.
+      - dependency-name: postgres
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: docker-compose
     directories: [/deploy/ha-cluster, /deploy/ha-cluster/sim, /deploy/ha-cluster/backup]
     schedule: {interval: weekly, day: monday}
     labels: [dependencies]
+    ignore:
+      # Наші образи збираються на місці, у реєстрах їх немає: без цього правила завдання падає
+      # (private_source_authentication_failure)
+      - dependency-name: "dw-*"
+      # etcd оновлюється лише по одній мінорній версії за раз; виправлення 3.5.x пропонуються далі
+      - dependency-name: coreos/etcd
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
 
   # Зафіксовані пакети образу Patroni (requirements*.in -> requirements*.txt)
   - package-ecosystem: pip

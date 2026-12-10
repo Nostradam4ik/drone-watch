@@ -258,7 +258,9 @@ au moins 12 caractères (`dronewatch-keygen` refuse les plus courts).
 Les images du service, des sauvegardes et de Patroni n'installent les paquets Python qu'aux versions exactes et avec les hachés
 SHA-256 inscrits dans le dépôt (`pip install --require-hashes`) : une version nouvelle ou remplacée n'entre pas d'elle-même
 dans un build. Les actions de la CI sont désignées par commit, pas par tag. Dependabot propose des mises à jour chaque semaine,
-y compris pour `deploy/ha-cluster`.
+y compris pour `deploy/ha-cluster`. Il ne propose ni nouvelle version majeure de PostgreSQL ni nouvelle version mineure
+d'etcd : pour celles-ci, un cluster existant demande une mise à niveau planifiée, que la CI, partant de données vides, ne
+testerait pas.
 
 Après un changement de dépendances dans `pyproject.toml`, régénérez le fichier de verrouillage avec
 [uv](https://docs.astral.sh/uv/) ; un test (`tests/test_lock.py`) échoue s'il ne satisfait plus `pyproject.toml` :
