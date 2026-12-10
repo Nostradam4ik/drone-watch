@@ -22,7 +22,7 @@
   <span id="overload" class="chip off" hidden></span>
   <span id="denied" class="chip off" hidden></span>
   <span class="stat"><span data-i18n="head.tracks">Tracks:</span> <b id="s-tracks">0</b></span>
-  <span class="stat"><span data-i18n="head.enemy">Hostile:</span> <b id="s-enemy" style="color:var(--crit)">0</b></span>
+  <span class="stat"><span data-i18n="head.enemy">Hostile:</span> <b id="s-enemy">0</b></span>
   <span class="stat"><span data-i18n="head.candidates">Candidates:</span> <b id="s-tent">0</b></span>
   <span class="stat"><span data-i18n="head.events">Events:</span> <b id="s-ev">0</b></span>
   <span class="spacer"></span>
@@ -51,14 +51,14 @@
     <div id="legend" class="collapsed">
       <button id="legend-toggle" type="button" aria-expanded="false" data-i18n="legend.title">Legend and coverage</button>
       <div id="legend-body">
-      <div><i style="background:#ff3b63"></i><span data-i18n="legend.enemy">hostile target</span></div>
-      <div><i style="background:#33e6c2"></i><span data-i18n="legend.friend">friendly target</span></div>
-      <div><i style="background:#b9c6cf"></i><span data-i18n="legend.unknown">affiliation unknown</span></div>
-      <div><i style="background:transparent;border:2px solid var(--warn)"></i><span data-i18n="legend.ring_buffer">ring: in the buffer zone</span></div>
-      <div><i style="background:transparent;border:2px solid var(--crit)"></i><span data-i18n="legend.ring_critical">ring: in the critical zone</span></div>
-      <div><i style="background:#4fc3ff"></i><span data-i18n="legend.radar">radar</span></div>
-      <div><i style="background:#b48cff"></i><span data-i18n="legend.rf">RF detector</span></div>
-      <div><i style="background:#ffb86b"></i><span data-i18n="legend.acoustic">acoustic sensor</span></div>
+      <div><i class="sw-enemy"></i><span data-i18n="legend.enemy">hostile target</span></div>
+      <div><i class="sw-friend"></i><span data-i18n="legend.friend">friendly target</span></div>
+      <div><i class="sw-unknown"></i><span data-i18n="legend.unknown">affiliation unknown</span></div>
+      <div><i class="sw-ring-buffer"></i><span data-i18n="legend.ring_buffer">ring: in the buffer zone</span></div>
+      <div><i class="sw-ring-critical"></i><span data-i18n="legend.ring_critical">ring: in the critical zone</span></div>
+      <div><i class="sw-radar"></i><span data-i18n="legend.radar">radar</span></div>
+      <div><i class="sw-rf"></i><span data-i18n="legend.rf">RF detector</span></div>
+      <div><i class="sw-acoustic"></i><span data-i18n="legend.acoustic">acoustic sensor</span></div>
       <div class="tip" data-i18n="legend.tip">Rotate and tilt the map: right mouse button + move, or the ⟲ button on the right (then use the left button).</div>
       <label><input type="checkbox" id="fc-on" checked> <span data-i18n="legend.forecast">motion forecast: position in 5, 10, 15 s (estimate, circle = 1σ spread)</span></label>
       <label id="cov-row"><input type="checkbox" id="cov-on" checked> <span data-i18n="legend.coverage">show buffer zone coverage</span></label>

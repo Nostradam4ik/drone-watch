@@ -375,6 +375,37 @@ def test_responses_carry_security_headers():
         assert r.headers["referrer-policy"] == "no-referrer"
 
 
+def _policy(response) -> dict[str, list[str]]:
+    parts = [p.split() for p in response.headers["content-security-policy"].split(";") if p.strip()]
+    return {p[0]: p[1:] for p in parts}
+
+
+def test_content_security_policy_allows_nothing_inline_and_nothing_foreign():
+    c, rt, _ = _client()
+    rt.map_file, rt.map_online = None, False
+    # сторінка, її код, воркер карти (для воркера діє політика ЙОГО відповіді, а не сторінки) і відповідь API
+    for path in ("/login", "/static/app/main.js", "/static/vendor/maplibre-gl-csp-worker.js", "/api/health"):
+        r = c.get(path)
+        policy = _policy(r)
+        for directive in ("default-src", "script-src", "style-src", "font-src", "connect-src", "worker-src", "form-action"):
+            assert policy[directive] == ["'self'"], (path, directive)
+        assert policy["img-src"] == ["'self'", "data:", "blob:"], path
+        for directive in ("object-src", "base-uri", "frame-ancestors"):
+            assert policy[directive] == ["'none'"], (path, directive)
+        assert "unsafe" not in r.headers["content-security-policy"], path
+
+
+def test_online_tiles_open_the_policy_for_the_tile_host_only():
+    c, rt, _ = _client()
+    rt.map_file, rt.map_online = None, True
+    policy = _policy(c.get("/login"))
+    assert policy["connect-src"] == ["'self'", "https://tiles.openfreemap.org"]
+    assert policy["img-src"] == ["'self'", "data:", "blob:", "https://tiles.openfreemap.org"]
+    assert policy["script-src"] == ["'self'"] and policy["default-src"] == ["'self'"]
+    rt.map_file = Path("paris.pmtiles")   # власний файл карти переважає дозвіл: назовні не ходимо
+    assert _policy(c.get("/login"))["connect-src"] == ["'self'"]
+
+
 def test_logs_never_contain_passwords_and_are_injection_safe():
     made = _client()
     c, _, _ = made

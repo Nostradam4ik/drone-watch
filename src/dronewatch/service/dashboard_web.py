@@ -19,7 +19,7 @@ import os
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Protocol
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -337,17 +337,43 @@ def me(ident: Annotated[Identity, Depends(require_role("viewer"))], request: Req
     return {"user": ident.user, "role": ident.role, "auth": get_access(request).enabled}
 
 
+TILES_ORIGIN = "https://tiles.openfreemap.org"   # хост онлайн-тайлів зі static/app/map.js (тест звіряє, що це той самий)
+
+
+class MapSource(Protocol):
+    map_file: Path | None
+    map_online: bool
+
+
+def map_mode(rt: MapSource) -> str:
+    """offline: власний файл; online: сторонні тайли (лише з дозволу в конфігу); none: без підкладки, лише охоронні шари."""
+    return "offline" if rt.map_file is not None else "online" if rt.map_online else "none"
+
+
+def content_security_policy(tiles: str = "") -> str:
+    """Друга стіна проти XSS: код, стилі й воркер карти лише з нашого сервера, нічого вбудованого, жодних чужих адрес.
+    `tiles`: хост онлайн-тайлів, коли їх свідомо ввімкнено. Політика йде з КОЖНОЮ відповіддю: для воркера діє та, що прийшла
+    з його файлом, а не зі сторінкою."""
+    extra = f" {tiles}" if tiles else ""
+    return ("default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; worker-src 'self'; "
+            f"connect-src 'self'{extra}; img-src 'self' data: blob:{extra}; "
+            "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+
+
 SECURITY_HEADERS = {
     "Cache-Control": "no-store",                        # стан і тривоги не мають осідати в кеші браузера чи проксі
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",                          # дашборд не вбудовують у чужі сторінки (clickjacking)
-    "Content-Security-Policy": "frame-ancestors 'none'",
+    "Content-Security-Policy": content_security_policy(),
     "Referrer-Policy": "no-referrer",
 }
 
 
 async def add_security_headers(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
     response = await call_next(request)
+    rt = getattr(request.app.state, "runtime", None)
+    if rt is not None and map_mode(rt) == "online":
+        response.headers.setdefault("Content-Security-Policy", content_security_policy(TILES_ORIGIN))
     for name, value in SECURITY_HEADERS.items():
         response.headers.setdefault(name, value)
     return response

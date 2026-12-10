@@ -2,7 +2,7 @@
 // Датчик ставиться кліком по карті, перетягується мишею, прибирається кнопкою ×. Кожна зміна це повна нова розстановка
 // на сервері (PUT /api/layout): він перевіряє її й перезапускає симуляцію, тож карта завжди показує те, що рахує рушій.
 import { serverText, serverZoneName, t } from "./i18n.js";
-import { S, api, esc, trails } from "./core.js";
+import { S, api, esc, paint, trails } from "./core.js";
 import { fc, feat, pushData, pushSensors, pushZones, toLL } from "./map.js";
 import { frameFor } from "./geo.js";
 import { openSensors, renderSensors } from "./panels.js";
@@ -112,27 +112,30 @@ function drawCoverage(c, askedTrees) {
   const counted = [c.terrain && t("cov.terrain_word"), c.buildings && t("cov.buildings_word")].filter(Boolean).join(t("cov.and"));
   const grounded = c.terrain || c.buildings;   // справжні дані; самі лише дерева їх не замінюють
   // Дерева: або чесно «гірший випадок з припущеною висотою», або чесно «не враховано», хоч галочка стоїть
-  const treeNote = !askedTrees ? "" : `<div class="sub" style="color:var(--warn)">${esc(c.trees ? t("cov.trees_worst", { h: c.tree_height_m }) : t("cov.trees_missing"))}</div>`;
+  const treeNote = !askedTrees ? "" : `<div class="sub t-warn">${esc(c.trees ? t("cov.trees_worst", { h: c.tree_height_m }) : t("cov.trees_missing"))}</div>`;
   const missed = c.trees ? t("cov.missed_wires") : t("cov.missed_all");
   if (c.accuracy) {
     const a = c.accuracy;
     document.getElementById("cov-stats").innerHTML = ACC.map((f, i) =>
-      `<div><i style="background:${f.color}"></i>${esc(f.label)}<b>${a.stats[i]} %</b></div>`).join("") +
+      `<div><i data-bg="${f.color}"></i>${esc(f.label)}<b>${a.stats[i]} %</b></div>`).join("") +
       `<div class="sub">${esc(t("cov.acc_median", { m: a.median_h_m === null ? "-" : a.median_h_m, alt: c.target_alt_m }))}</div>` +
       `<div class="sub">${esc(t("cov.acc_limits"))}</div>`;
+    paint(document.getElementById("cov-stats"));
     return true;
   }
   if (c.floor) {
     document.getElementById("cov-stats").innerHTML = FLOOR.map((f, i) =>
-      `<div><i style="background:${f.color}"></i>${esc(f.label)}<b>${c.floor_stats[i]} %</b></div>`).join("") +
+      `<div><i data-bg="${f.color}"></i>${esc(f.label)}<b>${c.floor_stats[i]} %</b></div>`).join("") +
       `<div class="sub">${esc(grounded ? t("cov.floor_grounded", { what: counted, missed }) : t("cov.floor_flat"))}</div>` + treeNote +
       `<div class="sub">${esc(t("cov.floor_limits"))}</div>`;
+    paint(document.getElementById("cov-stats"));
     return true;
   }
   document.getElementById("cov-stats").innerHTML = COVERAGE.slice().reverse().map(k =>
-    `<div><i style="background:${k.color}"></i>${esc(k.label)}<b>${c.stats[k.name]} %</b></div>`).join("") +
+    `<div><i data-bg="${k.color}"></i>${esc(k.label)}<b>${c.stats[k.name]} %</b></div>`).join("") +
     `<div class="sub"><span>${t("cov.ident", { pct: Number(c.stats.ident) })}</span></div>` +   // розмітка лише зі словника, число з сервера
     `<div class="sub">${esc(grounded ? t("cov.grounded", { what: counted, alt: c.target_alt_m }) : t("cov.flat"))}</div>` + treeNote;
+  paint(document.getElementById("cov-stats"));
   return true;
 }
 
