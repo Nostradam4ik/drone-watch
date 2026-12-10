@@ -7,6 +7,7 @@
 - [TLS between the broker and its clients](#tls-between-the-broker-and-its-clients)
 - [HTTPS for the API, dashboard and WebSocket](#https-for-the-api-dashboard-and-websocket)
 - [Dashboard sign-in](#dashboard-sign-in)
+- [Dependencies and builds](#dependencies-and-builds)
 - [What is not covered](#what-is-not-covered)
 - [Untrusted events](#untrusted-events)
 
@@ -116,7 +117,12 @@ only to the `incidents` volume and to `/tmp`), all kernel capabilities are dropp
 node (`deploy/ha-cluster`) does the same. The HTTPS key and the `incidents` volume belong to that uid: `certs` issues the key
 to it, and on a stand created before this change it only changes the owner (certificates are not reissued, so the CA stays
 trusted); the one-shot `data-owner` service hands the `incidents` volume over before the service starts. On a cluster node, run
-`chown 10001:10001 certs/http.key` once. Checked in CI by `sh scripts/check_service_user.sh`.
+`chown 10001:10001 certs/http.key` once.
+
+The sensor emulator (uid 65534) and Qdrant (the `-unprivileged` image, uid 1000) run under the same limits; Qdrant writes only to
+its `qdrant-data` and `qdrant-snapshots` volumes and to `/tmp`. On a stand whose `qdrant-data` volume was written by the older
+root image, the one-shot `qdrant-owner` service changes the owner before Qdrant starts, and the data stays. All of this is
+checked in CI by `sh scripts/check_service_user.sh`.
 
 **Clients.**
 - **Emulator:** `--url https://service:8000 --ca CA.PEM` (the default address is `https://127.0.0.1:8000`). For a development
@@ -215,6 +221,11 @@ grants nothing.
   `Origin`, if present, must match the host (for WebSocket too). The cookie is `SameSite=Strict`.
 - **Headers:** `Cache-Control: no-store`, `X-Frame-Options: DENY` and `frame-ancestors 'none'` (the dashboard cannot be
   embedded elsewhere), `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`.
+- **Content-Security-Policy:** scripts, styles, fonts and the map worker load from the service itself only; there is no
+  `unsafe-inline` and no `unsafe-eval`, so injected markup cannot run code. `connect-src` and `img-src` also name
+  `https://tiles.openfreemap.org`, but only when online tiles are turned on deliberately (`map.online_tiles: true`) and there is
+  no local map file (see [map and coverage](map-and-coverage.md)). The map library (MapLibre GL JS, the CSP build) is served from `static/vendor`,
+  not from a CDN.
 - **Audit:** every sign-in, sign-out, failed attempt and block (name and address, never the password; the name is escaped, so a
   line break cannot forge a record). See [audit log](operations.md#audit-log).
 
@@ -232,6 +243,27 @@ grants nothing.
 - The `Secure` cookie flag is set when the request arrived over HTTPS; behind a TLS-terminating proxy set `COOKIE_SECURE=1`.
 - The emulator signs in by itself (`--dashboard-user NAME`, password in `DRONEWATCH_DASHBOARD_PASSWORD`, not in arguments).
   Real sensors need no dashboard sign-in.
+
+## Dependencies and builds
+
+The service, backup and Patroni images install Python packages only at the exact versions and SHA-256 hashes listed in the
+repository (`pip install --require-hashes`), so a new or replaced release does not enter a build by itself. CI actions are
+referenced by commit, not by tag. Dependabot proposes updates weekly, for `deploy/ha-cluster` too.
+
+After changing dependencies in `pyproject.toml`, regenerate the lock with [uv](https://docs.astral.sh/uv/); a test
+(`tests/test_lock.py`) fails if the lock no longer satisfies `pyproject.toml`:
+
+```sh
+uv pip compile --universal --generate-hashes --extra redis --extra postgres pyproject.toml requirements-build.in -o requirements-lock.txt
+# the cluster's Patroni image, from deploy/ha-cluster/patroni:
+uv pip compile --universal --python-version 3.13 --generate-hashes requirements.in -o requirements.txt
+uv pip compile --universal --python-version 3.13 --generate-hashes requirements-build.in -o requirements-build.txt
+```
+
+uv keeps the versions already in the output file; add `--upgrade-package NAME` to move one.
+
+Not pinned: development and test tools, the `map` extra, system packages installed with `apt`, and base images (pinned by tag,
+not by digest).
 
 ## What is not covered
 

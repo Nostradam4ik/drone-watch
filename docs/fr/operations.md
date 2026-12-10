@@ -407,11 +407,11 @@ MISTRAL_API_KEY=votre_clé docker compose --profile demo-sensors --profile ai up
 Cela ajoute le service `qdrant` (profil `ai`, réseau interne uniquement, sans port externe). Sans la clé ou sans le profil, la
 plateforme démarre de la même façon, simplement sans le panneau IA.
 
-**Mise à niveau de Qdrant.** `docker-compose.yml` fixe Qdrant en 1.20.3. Qdrant
+**Mise à niveau de Qdrant.** `docker-compose.yml` fixe Qdrant en 1.20.3 (image `-unprivileged`). Qdrant
 [ne garantit la compatibilité du stockage que d'une version mineure à la suivante](https://qdrant.tech/documentation/upgrades/).
 Si votre volume `qdrant-data` a été utilisé en dernier par la 1.18, passez d'abord par la 1.19 : dans `docker-compose.yml`,
-mettez l'image `qdrant/qdrant:v1.19.2`, lancez `docker compose --profile ai up -d qdrant`, vérifiez avec
-`docker compose --profile ai logs qdrant` qu'elle a démarré sans erreur, puis remettez `qdrant/qdrant:v1.20.3` et relancez la
+mettez l'image `qdrant/qdrant:v1.19.2-unprivileged`, lancez `docker compose --profile ai up -d qdrant`, vérifiez avec
+`docker compose --profile ai logs qdrant` qu'elle a démarré sans erreur, puis remettez `qdrant/qdrant:v1.20.3-unprivileged` et relancez la
 même commande. Ne revenez pas à une version plus ancienne sur le même volume : ce cas n'a pas été testé. Supprimer le volume
 fait perdre l'index de recherche des alertes passées : les incidents restent dans la base principale, mais le service n'indexe
 que les nouvelles alertes et ne réindexe pas les anciennes.
