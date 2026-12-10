@@ -101,14 +101,14 @@ def test_oversized_model_key_is_rejected():
     clock = Clock()
     eng = make_engine(clock)
     eng.ingest([{"sensor_id": "rf1", "ts": clock.now, "azimuth_deg": 10.0, "drone_model": "x" * 500}])
-    assert eng.ident_buffer == []
+    assert eng.intake.ident_buffer == []
 
 
 def test_idents_are_dropped_with_the_track():
     eng = run(["geran-2"], [(-300, 500, 80)], (15, 0))
     assert eng.watch.idents
     eng.reset()
-    assert not eng.watch.idents and not eng.ident_buffer
+    assert not eng.watch.idents and not eng.intake.ident_buffer
 
 
 # ---------- стійкість до підміни (security-review) ----------
@@ -192,7 +192,7 @@ def test_ident_of_a_measurement_over_the_cap_is_not_counted():
     events = [{"sensor_id": "rf1", "ts": clock.now, "azimuth_deg": az + i * 0.01} for i in range(3)]
     events += [{"sensor_id": "rf1", "ts": clock.now, "azimuth_deg": az, "drone_model": "geran-2"} for _ in range(50)]
     eng.ingest(events)
-    assert eng.ident_buffer == []
+    assert eng.intake.ident_buffer == []
 
 
 # ---------- мітка «свій» не глушить тривогу (RF-ідентифікація не автентифікована) ----------
