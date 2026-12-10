@@ -87,7 +87,16 @@ def test_dashboard_page_has_no_third_party_scripts():
     """Код сторінки — лише з нашого сервера. Шрифти (CSS) і дані тайлів карти йдуть ззовні, але це не виконуваний код."""
     html = dashboard_source()
     assert "cdn.jsdelivr.net" not in html and "unpkg.com" not in html
-    assert '<script src="/static/vendor/maplibre-gl.js">' in html
+    assert '<script src="/static/vendor/maplibre-gl-csp.js">' in html
+
+
+@pytest.mark.parametrize("name", ["maplibre-gl-csp.js", "maplibre-gl-csp-worker.js"])
+def test_vendored_maplibre_has_the_attribution_xss_fix(name):
+    """GHSA-jrc7-96c5-q579 (XSS через підпис карти з чужих тайлів) виправлено в 5.24.1: стара копія в vendor/ повернула б ваду."""
+    head = (STATIC / "vendor" / name).read_text(encoding="utf-8")[:600]
+    found = re.search(r"maplibre-gl-js/blob/v(\d+)\.(\d+)\.(\d+)/LICENSE", head)
+    assert found, "у файлі нема позначки версії"
+    assert tuple(int(x) for x in found.groups()) >= (5, 24, 1), found.group(0)
 
 
 def test_vendor_files_are_packaged_into_the_wheel(tmp_path):

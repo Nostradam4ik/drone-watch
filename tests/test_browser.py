@@ -293,6 +293,18 @@ def test_unmeasured_altitude_is_shown_as_a_dash_not_as_assumed_metres(dash):
     expect(dash.page.locator('#tbody tr[data-id="2"] td').nth(4)).to_have_text("83")
 
 
+def test_the_map_draws_a_track(dash):
+    """Цілі на карті малює воркер MapLibre. Без нього (не той шлях воркера чи його заборонила CSP) таблиця заповнена, а карта
+    порожня: інші тести цього не помітять."""
+    dash.push(dash.state(tracks=[track(1)]))
+    drawn = """async () => { const {S} = await import("/static/app/core.js");
+        return S.map && S.map.getLayer("tracks-hit") ? S.map.queryRenderedFeatures({layers: ["tracks-hit"]}).length : 0; }"""
+    deadline = time.time() + 20
+    while not dash.page.evaluate(drawn):
+        assert time.time() < deadline, "карта не намалювала ціль"
+        dash.page.wait_for_timeout(200)
+
+
 def test_clicking_a_track_row_selects_and_second_click_deselects(dash):
     dash.push(dash.state(tracks=[track(1), track(2)]))
     row = dash.page.locator('#tbody tr[data-id="2"]')

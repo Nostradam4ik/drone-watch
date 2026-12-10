@@ -356,6 +356,8 @@ function setupRotateMode() {
 export function initMap() {
   if (typeof maplibregl === "undefined") { mapTag(t("map.no_webgl")); return; }
   try {
+    // CSP-збірка MapLibre: воркер лежить окремим файлом на нашому сервері, тож політика не мусить дозволяти blob:-воркери
+    maplibregl.setWorkerUrl("/static/vendor/maplibre-gl-csp-worker.js");
     const mode = (S.cfg.map && S.cfg.map.mode) || "none";
     if (mode === "offline") {
       if (typeof pmtiles === "undefined") throw new Error(t("map.no_pmtiles"));

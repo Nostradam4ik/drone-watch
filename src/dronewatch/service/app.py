@@ -533,8 +533,8 @@ def panel(name: str, ident: Annotated[Identity | None, Depends(page_identity)]) 
     return FileResponse(BASE / "static" / "index.html")
 
 
-VENDOR_FILES = {"maplibre-gl.js": "text/javascript", "maplibre-gl.css": "text/css", "three.module.min.js": "text/javascript",
-                "pmtiles.js": "text/javascript"}
+VENDOR_FILES = {"maplibre-gl-csp.js": "text/javascript", "maplibre-gl-csp-worker.js": "text/javascript", "maplibre-gl.css": "text/css",
+                "three.module.min.js": "text/javascript", "pmtiles.js": "text/javascript"}
 
 
 @app.get("/static/vendor/{name}", include_in_schema=False)
