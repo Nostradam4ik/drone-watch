@@ -1,6 +1,6 @@
 # PostgreSQL 16 під керуванням Patroni (лідерство в etcd). Spilo не береться: він важкий і заточений під AWS/Kubernetes.
 # Збирати на кожному вузлі даних (A і B): docker compose -f docker-compose.node.yml build postgres
-FROM postgres:16
+FROM postgres:19
 # Зафіксовані версії з хешами (requirements.txt). Спершу збірник: python-etcd приходить без колеса
 COPY requirements-build.txt requirements.txt /tmp/
 RUN apt-get update \
