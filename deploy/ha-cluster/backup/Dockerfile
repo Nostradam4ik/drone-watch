@@ -1,6 +1,6 @@
 # Контейнер резервних копій: pg_dump/pg_restore тієї ж версії, що кластер, age і пакет dronewatch. Збирати з кореня репозиторію:
 #   docker build -f deploy/ha-cluster/backup/Dockerfile -t dw-backup:16 .
-FROM postgres:16
+FROM postgres:19
 RUN apt-get update \
     && apt-get install -y --no-install-recommends python3 python3-venv age ca-certificates rsync openssh-client \
     && rm -rf /var/lib/apt/lists/* \
