@@ -12,8 +12,9 @@
 # демо-секрети й сертифікати своїми (див. README.md), і лише тоді змініть "127.0.0.1:" на "0.0.0.0:" (або адресу інтерфейсу).
 # Свої сертифікати замість демо: див. README.md, розділи про TLS і HTTPS.
 
-# Сервіс і його копії (service, ha-a, ha-b, sandbox): процес не root (USER 10001 в образі), файлова система образу лише для читання
-# (писати можна лише в /data і /tmp), без жодної можливості ядра (порт 8000 непривілейований) і без підвищення прав через setuid
+# Спільні обмеження для сервісу і його копій (service, ha-a, ha-b, sandbox), емулятора й Qdrant: процес не root (USER в образі),
+# файлова система образу лише для читання (писати можна лише в томи й /tmp), без жодної можливості ядра (порти непривілейовані)
+# і без підвищення прав через setuid
 x-unprivileged: &unprivileged
   read_only: true
   tmpfs: [/tmp]
@@ -176,15 +177,32 @@ services:
       certs: {condition: service_completed_successfully}
     restart: unless-stopped
 
-  qdrant:                         # лише з профілем ai: векторне сховище минулих інцидентів для AI-асистента
+  qdrant-owner:   # на кожен up: том qdrant-data належить користувачу Qdrant (uid 1000). Для тому, записаного ще образом під
+                  # root; сам Qdrant без прав root забрати чужі файли не може
     profiles: ["ai"]
-    image: qdrant/qdrant:v1.20.3
+    image: alpine/openssl
+    entrypoint: ["chown", "-R", "1000:1000", "/qdrant/storage"]
     volumes:
       - qdrant-data:/qdrant/storage
+    network_mode: none
+    restart: "no"
+
+  qdrant:                         # лише з профілем ai: векторне сховище минулих інцидентів для AI-асистента
+    <<: *unprivileged             # образ -unprivileged (uid 1000); пише лише в storage, snapshots і /tmp
+    profiles: ["ai"]
+    image: qdrant/qdrant:v1.20.3-unprivileged
+    environment:
+      QDRANT_INIT_FILE_PATH: /tmp/.qdrant-initialized   # позначка «стартував»: інакше пише її в образ, а той лише для читання
+    volumes:
+      - qdrant-data:/qdrant/storage
+      - qdrant-snapshots:/qdrant/snapshots
+    depends_on:
+      qdrant-owner: {condition: service_completed_successfully}
     restart: unless-stopped
     # без published-порту: лише сервіс docker-compose мережі звертається до qdrant:6333, ззовні не видно
 
   emulator:                      # лише з профілем demo-sensors
+    <<: *unprivileged
     profiles: ["demo-sensors"]
     build: {context: ., dockerfile: docker/emulator.Dockerfile}
     volumes:
@@ -203,3 +221,4 @@ volumes:
   certs-server:
   certs-http:
   qdrant-data:
+  qdrant-snapshots:

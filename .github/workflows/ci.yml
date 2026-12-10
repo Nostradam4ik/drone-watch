@@ -122,7 +122,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Образ сервісу
         run: docker build -f docker/service.Dockerfile -t dronewatch-service .
-      - name: Сервіс не під root; стенд зі старого образу (ключ і журнал належали root) оновлюється сам
+      - name: Сервіс, емулятор і Qdrant не під root; стенд зі старих образів (ключ, журнал і дані належали root) оновлюється сам
         run: sh scripts/check_service_user.sh
       - name: Образ резервних копій
         run: docker build -f deploy/ha-cluster/backup/Dockerfile -t dw-backup:16 .
