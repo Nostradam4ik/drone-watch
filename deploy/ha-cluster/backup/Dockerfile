@@ -6,9 +6,12 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && python3 -m venv /opt/dw-venv
 WORKDIR /opt/dw-src
+# Ті самі зафіксовані версії з хешами, що в образі сервісу
+COPY requirements-lock.txt .
+RUN /opt/dw-venv/bin/pip install --no-cache-dir --require-hashes --only-binary :all: -r requirements-lock.txt
 COPY pyproject.toml .
 COPY src src
-RUN /opt/dw-venv/bin/pip install --no-cache-dir ".[postgres]"
+RUN /opt/dw-venv/bin/pip install --no-cache-dir --no-deps --no-build-isolation . && /opt/dw-venv/bin/pip uninstall --yes setuptools
 COPY deploy/ha-cluster/backup/entrypoint.sh deploy/ha-cluster/backup/pull-entrypoint.sh deploy/ha-cluster/backup/walreceiver-entrypoint.sh /opt/dw/
 RUN chmod 0755 /opt/dw/entrypoint.sh /opt/dw/pull-entrypoint.sh /opt/dw/walreceiver-entrypoint.sh && install -d -m 0700 -o postgres -g postgres /backups
 ENV PATH=/opt/dw-venv/bin:$PATH PYTHONUNBUFFERED=1

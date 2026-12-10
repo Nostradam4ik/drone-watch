@@ -2,7 +2,7 @@
 // Радар міряє лише положення й рух. Тип і приналежність дає RF-ідентифікація (протокол дрона), а без неї лишається
 // явно позначена оцінка за швидкістю й висотою, а не вигадана класифікація.
 import { serverText, t } from "./i18n.js";
-import { KIND_TEXT, LEVEL_TEXT, S, SIDE, esc, mdLite } from "./core.js";
+import { KIND_TEXT, LEVEL_TEXT, S, SIDE, esc, mdLite, paint } from "./core.js";
 import { pushData, toLL } from "./map.js";
 import { ensureViewer, setDroneModel, startViewer, stopViewer } from "./viewer3d.js";
 
@@ -36,7 +36,7 @@ function dossierParts(track) {
     ? `<div class="hint">${esc(t("dossier.identified", { demo: S.cfg.demo ? t("dossier.demo_note") : "" }))}</div>`
     : `<div class="hint">${esc(t("dossier.estimate", { guess: guessClass(track) }))}</div>`;
   const dive = track.diving ? `<div class="dive">${esc(t("dossier.dive", { detail: track.ttg ? t("dossier.dive_known", { n: track.ttg }) : t("dossier.dive_unknown") }))}${impactLine(track)}</div>` : "";
-  const head = `<div class="ttl"><span>${esc(t("dossier.target", { id: track.id }))}</span><b style="color:${side.color}">${esc(side.label)}</b></div>` + dive +
+  const head = `<div class="ttl"><span>${esc(t("dossier.target", { id: track.id }))}</span><b data-fg="${side.color}">${esc(side.label)}</b></div>` + dive +
     `<div class="model">${esc(serverText(track.model_name) || (track.identity_conflict ? t("dossier.rf_conflict") : t("dossier.no_type")))}</div>` +
     (track.drone_kind ? `<div class="sub">${esc(serverText(track.drone_kind))} · ${esc(serverText(track.country))}</div>` : "");
   const row = (key, value, cls = "") => `<dt>${esc(t(key))}</dt><dd${cls ? ` class="${cls}"` : ""}>${value}</dd>`;
@@ -58,6 +58,7 @@ function dossierParts(track) {
 function fillDossier(p, track) {
   const parts = dossierParts(track);
   p._head.innerHTML = parts.head;
+  paint(p._head);
   p._body.innerHTML = parts.body;
   const det = p._body.querySelector("details");
   if (det) det.addEventListener("toggle", () => { detailsOpen = det.open; });

@@ -1,7 +1,8 @@
 # Dependabot: щотижня перевіряє залежності й відкриває pull request-и; CI (тести, збірка образів, повний стенд) їх перевіряє.
 version: 2
 updates:
-  # Python-залежності з pyproject.toml. Це застосунок, а не бібліотека, тож нижні межі (>=) піднімаємо до актуальних
+  # Python-залежності з pyproject.toml і requirements-lock.txt (те, що стає в образи; tests/test_lock.py звіряє їх).
+  # Це застосунок, а не бібліотека, тож нижні межі (>=) піднімаємо до актуальних
   # версій (increase): із «>=» сам Dependabot ніколи б не побачив застарілості.
   - package-ecosystem: pip
     directory: /
@@ -25,6 +26,23 @@ updates:
   # Базові образи в Dockerfile (docker/service.Dockerfile, docker/emulator.Dockerfile)
   - package-ecosystem: docker
     directory: /docker
+    schedule: {interval: weekly, day: monday}
+    labels: [dependencies]
+
+  # Кластер HA (deploy/ha-cluster): без цих записів його образи й пакети ніхто не перевіряв
+  - package-ecosystem: docker
+    directories: [/deploy/ha-cluster/backup, /deploy/ha-cluster/backup/export, /deploy/ha-cluster/patroni]
+    schedule: {interval: weekly, day: monday}
+    labels: [dependencies]
+
+  - package-ecosystem: docker-compose
+    directories: [/deploy/ha-cluster, /deploy/ha-cluster/sim, /deploy/ha-cluster/backup]
+    schedule: {interval: weekly, day: monday}
+    labels: [dependencies]
+
+  # Зафіксовані пакети образу Patroni (requirements*.in -> requirements*.txt)
+  - package-ecosystem: pip
+    directory: /deploy/ha-cluster/patroni
     schedule: {interval: weekly, day: monday}
     labels: [dependencies]
 

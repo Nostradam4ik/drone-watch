@@ -7,6 +7,7 @@
 - [TLS entre le broker et ses clients](#tls-entre-le-broker-et-ses-clients)
 - [HTTPS pour l'API, le tableau de bord et WebSocket](#https-pour-lapi-le-tableau-de-bord-et-websocket)
 - [Connexion au tableau de bord](#connexion-au-tableau-de-bord)
+- [Dépendances et builds](#dépendances-et-builds)
 - [Ce qui n'est pas couvert](#ce-qui-nest-pas-couvert)
 - [Événements non fiables](#événements-non-fiables)
 
@@ -119,8 +120,12 @@ en lecture seule (il n'écrit que dans le volume `incidents` et dans `/tmp`), to
 `no-new-privileges` est activé ; le nœud du cluster (`deploy/ha-cluster`) fait de même. La clé HTTPS et le volume `incidents`
 appartiennent à cet uid : `certs` lui attribue la clé et, sur un stand créé avant ce changement, n'en change que le propriétaire
 (les certificats ne sont pas réémis, la CA reste donc de confiance) ; le service ponctuel `data-owner` lui remet le volume
-`incidents` avant le démarrage du service. Sur un nœud du cluster, exécutez une fois `chown 10001:10001 certs/http.key`. Vérifié
-en CI par `sh scripts/check_service_user.sh`.
+`incidents` avant le démarrage du service. Sur un nœud du cluster, exécutez une fois `chown 10001:10001 certs/http.key`.
+
+L'émulateur de capteurs (uid 65534) et Qdrant (image `-unprivileged`, uid 1000) tournent avec les mêmes restrictions ; Qdrant
+n'écrit que dans ses volumes `qdrant-data` et `qdrant-snapshots` et dans `/tmp`. Sur un stand dont le volume `qdrant-data` a été
+écrit par l'ancienne image sous root, le service ponctuel `qdrant-owner` en change le propriétaire avant le démarrage de Qdrant,
+et les données restent. Tout cela est vérifié en CI par `sh scripts/check_service_user.sh`.
 
 **Clients.**
 - **Émulateur :** `--url https://service:8000 --ca CA.PEM` (adresse par défaut : `https://127.0.0.1:8000`). Pour un service de
@@ -222,6 +227,11 @@ au moins 12 caractères (`dronewatch-keygen` refuse les plus courts).
   peut pas l'envoyer) ; `Origin`, s'il est présent, doit correspondre à l'hôte (WebSocket compris). Cookie `SameSite=Strict`.
 - **En-têtes :** `Cache-Control: no-store`, `X-Frame-Options: DENY` et `frame-ancestors 'none'` (le tableau de bord ne peut pas
   être intégré ailleurs), `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`.
+- **Content-Security-Policy :** les scripts, les styles, les polices et le worker de la carte ne viennent que du service
+  lui-même ; ni `unsafe-inline` ni `unsafe-eval`, un balisage injecté ne peut donc pas exécuter de code. `connect-src` et
+  `img-src` nomment aussi `https://tiles.openfreemap.org`, mais seulement quand les tuiles en ligne sont activées délibérément
+  (`map.online_tiles: true`) et qu'il n'y a pas de fichier de carte local (voir [carte et couverture](map-and-coverage.md)). La bibliothèque de cartographie (MapLibre GL JS, build CSP) est
+  servie depuis `static/vendor`, pas depuis un CDN.
 - **Audit :** les connexions, déconnexions, échecs et blocages sont tous journalisés (nom et adresse, jamais le mot de passe ;
   le nom est échappé, un saut de ligne ne peut pas forger une entrée). Voir [journal d'audit](operations.md#journal-daudit).
 
@@ -242,6 +252,28 @@ au moins 12 caractères (`dronewatch-keygen` refuse les plus courts).
   `COOKIE_SECURE=1`.
 - L'émulateur se connecte lui-même (`--dashboard-user NOM`, mot de passe dans `DRONEWATCH_DASHBOARD_PASSWORD`, pas dans les
   arguments). Les vrais capteurs n'ont pas besoin de se connecter au tableau de bord.
+
+## Dépendances et builds
+
+Les images du service, des sauvegardes et de Patroni n'installent les paquets Python qu'aux versions exactes et avec les hachés
+SHA-256 inscrits dans le dépôt (`pip install --require-hashes`) : une version nouvelle ou remplacée n'entre pas d'elle-même
+dans un build. Les actions de la CI sont désignées par commit, pas par tag. Dependabot propose des mises à jour chaque semaine,
+y compris pour `deploy/ha-cluster`.
+
+Après un changement de dépendances dans `pyproject.toml`, régénérez le fichier de verrouillage avec
+[uv](https://docs.astral.sh/uv/) ; un test (`tests/test_lock.py`) échoue s'il ne satisfait plus `pyproject.toml` :
+
+```sh
+uv pip compile --universal --generate-hashes --extra redis --extra postgres pyproject.toml requirements-build.in -o requirements-lock.txt
+# l'image Patroni du cluster, depuis deploy/ha-cluster/patroni :
+uv pip compile --universal --python-version 3.13 --generate-hashes requirements.in -o requirements.txt
+uv pip compile --universal --python-version 3.13 --generate-hashes requirements-build.in -o requirements-build.txt
+```
+
+uv conserve les versions déjà présentes dans le fichier de sortie ; ajoutez `--upgrade-package NOM` pour en faire avancer une.
+
+Ne sont pas fixés : les outils de développement et de test, l'extra `map`, les paquets système installés par `apt` et les images
+de base (fixées par tag, pas par empreinte).
 
 ## Ce qui n'est pas couvert
 

@@ -98,6 +98,12 @@ main { display: grid; grid-template-columns: 1fr 6px var(--aside-w, 348px); min-
 #legend-body { display: grid; gap: 3px; }
 #legend i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 7px; vertical-align: -1px; }
 #legend label { cursor: pointer; color: var(--text); }
+#legend i.sw-enemy { background: #ff3b63; } #legend i.sw-friend { background: #33e6c2; } #legend i.sw-unknown { background: #b9c6cf; }
+#legend i.sw-ring-buffer { border: 2px solid var(--warn); } #legend i.sw-ring-critical { border: 2px solid var(--crit); }
+#legend i.sw-radar { background: #4fc3ff; } #legend i.sw-rf { background: #b48cff; } #legend i.sw-acoustic { background: #ffb86b; }
+/* Замість style="..." (його забороняє CSP). Селектори точні, щоб перебити загальні правила на кшталт `.stat b` */
+#s-enemy { color: var(--crit); } #tbody td b.t-crit { color: var(--crit); } #tbody td.dim { opacity: .55; }
+#cov-stats .t-warn { color: var(--warn); }
 
 aside { border-left: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column;
         min-height: 0; overflow-y: auto; }   /* запобіжник: якщо все разом не влазить у висоту вікна, прокручується бокова панель,

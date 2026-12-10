@@ -533,8 +533,8 @@ def panel(name: str, ident: Annotated[Identity | None, Depends(page_identity)]) 
     return FileResponse(BASE / "static" / "index.html")
 
 
-VENDOR_FILES = {"maplibre-gl.js": "text/javascript", "maplibre-gl.css": "text/css", "three.module.min.js": "text/javascript",
-                "pmtiles.js": "text/javascript"}
+VENDOR_FILES = {"maplibre-gl-csp.js": "text/javascript", "maplibre-gl-csp-worker.js": "text/javascript", "maplibre-gl.css": "text/css",
+                "three.module.min.js": "text/javascript", "pmtiles.js": "text/javascript"}
 
 
 @app.get("/static/vendor/{name}", include_in_schema=False)
@@ -546,9 +546,9 @@ def vendor(name: str) -> Response:   # бібліотеки віддаємо с�
 
 # Код і стилі самого дашборда. JS це ES-модулі: index.html підключає лише main.js, решту він тягне через import (сервер віддає
 # тільки файли з цього списку, тож новий модуль треба додати сюди).
-APP_FILES = {"dashboard.css": "text/css", **{f"{n}.js": "text/javascript" for n in
+APP_FILES = {"dashboard.css": "text/css", "login.css": "text/css", **{f"{n}.js": "text/javascript" for n in
              ("core", "geo", "map", "viewer3d", "dossier", "panels", "sound", "editor", "audit", "replay", "layout", "main",
-              "i18n", "lang_en", "lang_fr", "lang_uk")}}
+              "i18n", "lang_en", "lang_fr", "lang_uk", "login")}}
 
 
 @app.get("/static/app/{name}", include_in_schema=False)
@@ -596,14 +596,9 @@ def map_pmtiles(rt: RuntimeDep) -> Response:
     return FileResponse(rt.map_file, media_type="application/octet-stream", headers={"Cache-Control": "private, max-age=3600"})
 
 
-def map_mode(rt: Runtime) -> str:
-    """offline: власний файл; online: сторонні тайли (лише з дозволу в конфігу); none: без підкладки, лише охоронні шари."""
-    return "offline" if rt.map_file is not None else "online" if rt.map_online else "none"
-
-
 @app.get("/api/config", dependencies=[Depends(require_role("viewer"))])
 def get_config(rt: RuntimeDep) -> dict[str, Any]:
-    return {**rt.engine.config(), "demo": rt.demo, "map": {"mode": map_mode(rt)},
+    return {**rt.engine.config(), "demo": rt.demo, "map": {"mode": dashboard_web.map_mode(rt)},
             "editable": rt.demo_src is not None, "sensor_types": layout.type_catalog(), "max_sensors": layout.MAX_SENSORS,
             "layout_limit_m": layout.LIMIT_M, "zone_rule": {"buffer": layout.BUFFER_FRAC, "critical": layout.CRITICAL_FRAC}}
 

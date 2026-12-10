@@ -282,7 +282,7 @@ def test_track_table_is_sorted_by_threat_and_friend_level_is_dimmed(dash):
     assert [rows.nth(i).get_attribute("data-id") for i in range(3)] == ["7", "6", "5"]
     friend_level = rows.nth(1).locator("td").nth(2)
     expect(friend_level).to_have_text("увага")
-    assert "opacity" in (friend_level.get_attribute("style") or "")
+    assert friend_level.evaluate("el => getComputedStyle(el).opacity") == "0.55"
 
 
 def test_unmeasured_altitude_is_shown_as_a_dash_not_as_assumed_metres(dash):
@@ -291,6 +291,69 @@ def test_unmeasured_altitude_is_shown_as_a_dash_not_as_assumed_metres(dash):
     expect(unknown).to_have_text("—")
     assert "висоту не виміряно" in (unknown.get_attribute("title") or "")
     expect(dash.page.locator('#tbody tr[data-id="2"] td').nth(4)).to_have_text("83")
+
+
+def test_the_map_draws_a_track(dash):
+    """Цілі на карті малює воркер MapLibre. Без нього (не той шлях воркера чи його заборонила CSP) таблиця заповнена, а карта
+    порожня: інші тести цього не помітять."""
+    dash.push(dash.state(tracks=[track(1)]))
+    drawn = """async () => { const {S} = await import("/static/app/core.js");
+        return S.map && S.map.getLayer("tracks-hit") ? S.map.queryRenderedFeatures({layers: ["tracks-hit"]}).length : 0; }"""
+    deadline = time.time() + 20
+    while not dash.page.evaluate(drawn):
+        assert time.time() < deadline, "карта не намалювала ціль"
+        dash.page.wait_for_timeout(200)
+
+
+def test_side_and_legend_colours_are_painted(dash):
+    """Кольори сторін і легенд задаються без style="..." (CSP): якщо щось не пофарбувалось, тут видно."""
+    page = dash.page
+
+    def css(selector, prop):
+        return page.locator(selector).first.evaluate("(el, p) => getComputedStyle(el)[p]", prop)
+
+    dash.push(dash.state(tracks=[track(1, level="CRITICAL", side="enemy", diving=True), track(2, side="friend")],
+                         alerts=[alert(1, 1, side="enemy")]))
+    expect(page.locator("#tbody tr")).to_have_count(2)
+    assert css('#tbody tr[data-id="1"] i.sd', "backgroundColor") == "rgb(255, 59, 99)"
+    assert css('#tbody tr[data-id="2"] i.sd', "backgroundColor") == "rgb(51, 230, 194)"
+    assert css('#tbody tr[data-id="1"] td:nth-child(2) b', "color") == "rgb(255, 59, 99)"   # стрілка піке
+    assert css('#tbody tr[data-id="2"] td:nth-child(3)', "opacity") == "0.55"               # своя ціль приглушена
+    assert css("#alerts .tag", "color") == "rgb(255, 59, 99)"
+    assert css("#s-enemy", "color") == "rgb(255, 59, 99)"
+    page.locator('#tbody tr[data-id="1"]').click()
+    expect(page.locator(".dossier .ttl b")).to_be_visible()
+    assert css(".dossier .ttl b", "color") == "rgb(255, 59, 99)"
+    swatches = page.eval_on_selector_all("#legend-body > div > i", "els => els.map(e => [getComputedStyle(e).backgroundColor, "
+                                         "getComputedStyle(e).borderTopColor, getComputedStyle(e).borderTopWidth])")
+    assert [s[0] for s in swatches[:3]] == ["rgb(255, 59, 99)", "rgb(51, 230, 194)", "rgb(185, 198, 207)"]
+    assert [s[2] for s in swatches[3:5]] == ["2px", "2px"] and swatches[3][1] != swatches[4][1]   # кільця зон
+    assert [s[0] for s in swatches[5:]] == ["rgb(79, 195, 255)", "rgb(180, 140, 255)", "rgb(255, 184, 107)"]
+    expect(page.locator("#cov-stats i").first).to_be_attached()
+    fills = page.eval_on_selector_all("#cov-stats i", "els => els.map(e => getComputedStyle(e).backgroundColor)")
+    assert fills and "rgba(0, 0, 0, 0)" not in fills, fills
+
+
+def test_login_and_dashboard_break_no_content_security_policy(server, browser):
+    ctx = browser.new_context(locale=UK)
+    ctx.add_init_script("""window.__csp = []; addEventListener("securitypolicyviolation",
+        e => window.__csp.push(e.violatedDirective + " " + e.blockedURI + " " + e.sourceFile + ":" + e.lineNumber));""")
+    page = ctx.new_page()
+    errors = watch_errors(page)
+    page.goto(server["base"] + "/login")
+    expect(page.locator("#submit")).to_have_text("Увійти")   # код сторінки входу виконався
+    assert page.evaluate("window.__csp") == []
+    page.locator('input[name="username"]').fill("admin")
+    page.locator('input[name="password"]').fill(PASSWORD)
+    page.locator("#submit").click()
+    expect(page.locator("#conn")).to_have_text("на звʼязку", timeout=20_000)
+    expect(page.locator("#tbody tr").first).to_be_visible(timeout=20_000)
+    # клік у самій сторінці: живі кадри перебудовують таблицю, і «звичайний» клік по рядку іноді не встигає
+    page.evaluate("document.querySelector('#tbody tr').click()")
+    expect(page.locator(".maplibregl-popup-content")).to_be_visible()
+    assert page.evaluate("window.__csp") == []
+    ctx.close()
+    assert not errors, "\n".join(errors)
 
 
 def test_clicking_a_track_row_selects_and_second_click_deselects(dash):

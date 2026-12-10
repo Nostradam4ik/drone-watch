@@ -28,6 +28,12 @@ export const S = { cfg: null, state: null, selected: null, map: null, popup: nul
   editing: false, tool: null, drag: null, suppressClick: false, reloading: false,
   replay: null, liveMsg: null };   // replay: відтворення інциденту (replay.js); liveMsg: останній живий кадр, поки воно йде
 export const trails = new Map();   // id цілі -> останні точки шлейфу
+// CSP (style-src 'self') забороняє атрибут style у розмітці. Колір, відомий лише з даних, кладемо в data-bg чи data-fg і
+// фарбуємо через CSSOM одразу після вставки: paint(елемент, у який щойно поклали розмітку).
+export function paint(root) {
+  for (const el of root.querySelectorAll("[data-bg]")) el.style.background = el.dataset.bg;
+  for (const el of root.querySelectorAll("[data-fg]")) el.style.color = el.dataset.fg;
+}
 // Роль користувача з /api/me. Лише для показу: сервер усе одно відхиляє заборонені запити (403), UI ховає недоступне.
 export const ROLE_TEXT = { viewer: t("role.viewer"), operator: t("role.operator"), admin: t("role.admin") };
 const ROLE_RANK = { viewer: 0, operator: 1, admin: 2 };

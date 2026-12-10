@@ -58,16 +58,18 @@ def test_app_dir_has_no_unlisted_files():
     assert {p.name for p in (STATIC / "app").iterdir()} == set(APP_FILES)
 
 
-def test_index_loads_only_main_as_a_module_and_every_import_resolves():
-    """Єдина точка входу: <script type="module" src=main.js>. Решта файлів потрапляє через import, і кожен import має вказувати
-    на файл зі списку APP_FILES та на ім'я, яке той файл справді експортує (інакше сторінка мовчки не стартує)."""
+def test_each_page_loads_one_module_and_every_import_resolves():
+    """Одна точка входу на сторінку: main.js для дашборда, login.js для входу. Решта файлів потрапляє через import, і кожен
+    import має вказувати на файл зі списку APP_FILES та на ім'я, яке той файл справді експортує (інакше сторінка мовчки не стартує)."""
     html = (STATIC / "index.html").read_text(encoding="utf-8")
     assert re.findall(r'<script src="/static/app/', html) == []   # жодних звичайних скриптів нашого коду
     assert re.findall(r'<script type="module" src="/static/app/([^"]+)"></script>', html) == ["main.js"]
+    login = (STATIC / "login.html").read_text(encoding="utf-8")
+    assert re.findall(r'<script type="module" src="/static/app/([^"]+)"></script>', login) == ["login.js"]
     js = {n for n in APP_FILES if n.endswith(".js")}
     exported = {n: set(re.findall(r"^export (?:async function|function|const|class)\s+(\w+)", (STATIC / "app" / n).read_text(encoding="utf-8"), re.M))
                 for n in js}
-    reached, todo = set(), ["main.js"]
+    reached, todo = set(), ["main.js", "login.js"]
     while todo:
         n = todo.pop()
         if n in reached:
@@ -80,14 +82,22 @@ def test_index_loads_only_main_as_a_module_and_every_import_resolves():
             todo.append(mod)
     assert reached == js, f"модулі, до яких не веде жоден import: {js - reached}"
     assert '<link rel="stylesheet" href="/static/app/dashboard.css">' in html
-    assert "<style>" not in html and "<script>" not in html   # увесь код і стилі у файлах, не вбудовані
 
 
 def test_dashboard_page_has_no_third_party_scripts():
     """Код сторінки — лише з нашого сервера. Шрифти (CSS) і дані тайлів карти йдуть ззовні, але це не виконуваний код."""
     html = dashboard_source()
     assert "cdn.jsdelivr.net" not in html and "unpkg.com" not in html
-    assert '<script src="/static/vendor/maplibre-gl.js">' in html
+    assert '<script src="/static/vendor/maplibre-gl-csp.js">' in html
+
+
+@pytest.mark.parametrize("name", ["maplibre-gl-csp.js", "maplibre-gl-csp-worker.js"])
+def test_vendored_maplibre_has_the_attribution_xss_fix(name):
+    """GHSA-jrc7-96c5-q579 (XSS через підпис карти з чужих тайлів) виправлено в 5.24.1: стара копія в vendor/ повернула б ваду."""
+    head = (STATIC / "vendor" / name).read_text(encoding="utf-8")[:600]
+    found = re.search(r"maplibre-gl-js/blob/v(\d+)\.(\d+)\.(\d+)/LICENSE", head)
+    assert found, "у файлі нема позначки версії"
+    assert tuple(int(x) for x in found.groups()) >= (5, 24, 1), found.group(0)
 
 
 def test_vendor_files_are_packaged_into_the_wheel(tmp_path):
@@ -102,6 +112,29 @@ def test_vendor_files_are_packaged_into_the_wheel(tmp_path):
         assert f"dronewatch/service/static/vendor/{name}" in names, name
     for name in APP_FILES:   # та сама пастка для static/app/: без нього в образі сторінка без коду
         assert f"dronewatch/service/static/app/{name}" in names, name
+
+
+# ---------- CSP: нічого вбудованого ----------
+@pytest.mark.parametrize("name", ["index.html", "login.html"])
+def test_pages_have_nothing_inline_for_the_policy_to_block(name):
+    html = (STATIC / name).read_text(encoding="utf-8")
+    assert not re.search(r"<script(?![^>]*\bsrc=)[^>]*>", html), "вбудований <script>"
+    assert "<style" not in html and not re.search(r"\sstyle=", html), "вбудовані стилі"
+    assert not re.search(r"\son[a-z]+=", html), "обробник в атрибуті"
+
+
+def test_js_templates_set_no_style_attributes():
+    """style="..." у розмітці, зібраній у JS, CSP теж блокує: колір чи прозорість задають класом або paint() (core.js)."""
+    for name in APP_FILES:
+        if name.endswith(".js"):
+            code = (STATIC / "app" / name).read_text(encoding="utf-8")
+            assert not re.search(r"""\sstyle=["'$]|setAttribute\(["']style["']""", code), name
+
+
+def test_the_policy_names_the_tile_host_the_map_really_uses():
+    from dronewatch.service.dashboard_web import TILES_ORIGIN
+    code = (STATIC / "app" / "map.js").read_text(encoding="utf-8")
+    assert re.search(r'STYLE_URL = "(https://[^/"]+)/', code).group(1) == TILES_ORIGIN
 
 
 # ---------- шрифти й карта: нічого зовнішнього ----------

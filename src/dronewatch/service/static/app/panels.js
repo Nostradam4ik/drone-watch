@@ -1,6 +1,6 @@
 // ---------- кадр стану з сервера: шапка, таблиця треків, тривоги, список датчиків ----------
 import { LOCALE, serverText, t } from "./i18n.js";
-import { KIND_TEXT, LEVEL_TEXT, LOST_TEXT, PANEL, S, SENSOR_TEXT, SIDE, altText, can, esc, trails } from "./core.js";
+import { KIND_TEXT, LEVEL_TEXT, LOST_TEXT, PANEL, S, SENSOR_TEXT, SIDE, altText, can, esc, paint, trails } from "./core.js";
 import { select, toast, updateDossier } from "./dossier.js";
 import { realInfoHtml, reloadConfig, sensorSpec, typeInfo } from "./editor.js";
 import { isSector, pushData, shortName, toLL } from "./map.js";
@@ -55,9 +55,9 @@ export function render(msg) {
   const rows = msg.tracks.filter(trk => !trk.coasting).sort((a, b) => ({ CRITICAL: 2, WARNING: 1, NONE: 0 }[b.level] - { CRITICAL: 2, WARNING: 1, NONE: 0 }[a.level]) || a.id - b.id);
   const tbodyHtml = rows.map(tr =>
     `<tr data-id="${tr.id}" class="${tr.id === S.selected ? "sel" : ""}"><td>#${tr.id}</td>` +
-    `<td class="l"><i class="sd" style="background:${(SIDE[tr.side] || SIDE.unknown).color}"></i>${esc(tr.model_name ? shortName(tr) : "—")}${tr.diving ? ' <b style="color:var(--crit)">⬇</b>' : ""}</td>` +
-    `<td class="${tr.level}"${tr.side === "friend" ? ` style="opacity:.55" title="${esc(t("track.friend_tip"))}"` : ""}>${LEVEL_TEXT[tr.level]}</td><td>${tr.speed}</td><td${tr.alt_known === false ? ` title="${esc(t("track.alt_tip"))}"` : ""}>${altText(tr)}</td></tr>`).join("");
-  if (!S.replay && tbodyHtml !== lastTbody) { lastTbody = tbodyHtml; document.getElementById("tbody").innerHTML = tbodyHtml; }   // не чіпаємо DOM, коли нічого не змінилось
+    `<td class="l"><i class="sd" data-bg="${(SIDE[tr.side] || SIDE.unknown).color}"></i>${esc(tr.model_name ? shortName(tr) : "—")}${tr.diving ? ' <b class="t-crit">⬇</b>' : ""}</td>` +
+    `<td class="${tr.level}${tr.side === "friend" ? " dim" : ""}"${tr.side === "friend" ? ` title="${esc(t("track.friend_tip"))}"` : ""}>${LEVEL_TEXT[tr.level]}</td><td>${tr.speed}</td><td${tr.alt_known === false ? ` title="${esc(t("track.alt_tip"))}"` : ""}>${altText(tr)}</td></tr>`).join("");
+  if (!S.replay && tbodyHtml !== lastTbody) { lastTbody = tbodyHtml; const body = document.getElementById("tbody"); body.innerHTML = tbodyHtml; paint(body); }   // не чіпаємо DOM, коли нічого не змінилось
 
   const box = document.getElementById("alerts");
   const counter = document.getElementById("alerts-new");
@@ -127,6 +127,7 @@ function rebuildAlerts(box, html) {
   const keep = act && act.matches && act.matches("input[data-note]") && box.contains(act)
     ? { id: act.closest(".rv").dataset.id, s: act.selectionStart, e: act.selectionEnd } : null;
   box.innerHTML = html;
+  paint(box);
   box.querySelectorAll("input[data-note]").forEach(i => { const v = noteDraft[i.closest(".rv").dataset.id]; if (v) i.value = v; });
   if (keep) {
     const i = box.querySelector(`.rv[data-id="${keep.id}"] input[data-note]`);
@@ -156,7 +157,7 @@ function alertTag(msg, a) {
   const track = a.model_name ? a : msg.tracks.find(tt => tt.id === a.track_id);
   if (!track || !track.model_name) return "";
   const side = SIDE[track.side] || SIDE.unknown;
-  return ` <span class="tag" style="color:${side.color}">${esc(shortName(track))} · ${esc(side.label)}</span>`;
+  return ` <span class="tag" data-fg="${side.color}">${esc(shortName(track))} · ${esc(side.label)}</span>`;
 }
 
 // Датчик із вузьким вертикальним променем (менше 180°): для нього є сенс задавати нахил

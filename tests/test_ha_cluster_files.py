@@ -142,7 +142,11 @@ def test_cluster_config_with_fresh_secrets_loads_and_matches_demo_base(tmp_path)
 
 
 def test_service_image_has_postgres_driver():
-    assert "'postgres'" in (ROOT / "docker" / "service.Dockerfile").read_text(encoding="utf-8")
+    """Образ ставить саме requirements-lock.txt, а в ньому є драйвер із бінарною частиною: без неї вузол кластера не стартує."""
+    assert "-r requirements-lock.txt" in (ROOT / "docker" / "service.Dockerfile").read_text(encoding="utf-8")
+    lock = (ROOT / "requirements-lock.txt").read_text(encoding="utf-8")
+    for package in ("psycopg", "psycopg-binary"):
+        assert re.search(rf"^{package}==", lock, re.M), package
 
 
 def test_gen_certs_covers_every_role_with_ip_sans():

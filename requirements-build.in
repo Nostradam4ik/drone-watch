@@ -1,0 +1,2 @@
+# Потрібне, щоб зібрати пакет у Docker без завантаження незафіксованих збірників (build-system у pyproject.toml)
+setuptools>=84.2.1
