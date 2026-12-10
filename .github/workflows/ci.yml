@@ -33,13 +33,15 @@ jobs:
             requirements-lock.txt
       - name: Залежності з lock-файлу (ті самі версії, що в образах)
         run: pip install --require-hashes -r requirements-lock.txt
-      - name: Встановлення пакета з dev-залежностями
-        run: pip install -e ".[dev]"
+      - name: Встановлення пакета з dev-залежностями й бібліотеками карт
+        run: pip install -e ".[dev,map]"
       - name: Лінтер
         run: ruff check .
       - name: Типи
         run: mypy
       - name: Тести
+        env:
+          DW_REQUIRE_MAP: "1"   # без Pillow тест читання тайла висот падає, а не пропускається
         run: pytest
 
   browser:
