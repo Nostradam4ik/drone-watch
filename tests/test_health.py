@@ -214,11 +214,11 @@ def test_buffer_is_capped_per_sensor():
     eng = Engine(default_sensors(), [Zone("z", 100, "WARNING")], max_events_per_sensor=50)
     ok, bad = eng.ingest(_flood(eng, "rf1", 500))
     assert (ok, bad) == (50, 450)
-    assert len(eng.buffer) == 50 and eng.stats["events_in"] == 50 and eng.stats["events_dropped"] == 450
+    assert len(eng.intake.buffer) == 50 and eng.stats["events_in"] == 50 and eng.stats["events_dropped"] == 450
     assert eng.ingest(_flood(eng, "rf1", 10)) == (0, 10), "буфер вже повний: стеля діє між пакетами, а не лише всередині одного"
     assert eng.ingest(_flood(eng, "ac1", 30)) == (30, 0), "потоп від одного датчика не має відбирати місце в інших"
     eng.tick()
-    assert len(eng.buffer) == 0 and eng.ingest(_flood(eng, "rf1", 5)) == (5, 0), "після скану місце звільняється"
+    assert len(eng.intake.buffer) == 0 and eng.ingest(_flood(eng, "rf1", 5)) == (5, 0), "після скану місце звільняється"
 
 
 def test_track_and_triangulation_caps():

@@ -54,7 +54,7 @@ def test_engine_rejects_events_without_valid_key():
                       "ключ None": det("rf1", None), "ключ числом": det("rf1", 12345)}.items():
         r = eng.ingest_detailed([ev])
         assert (r.accepted, r.rejected, r.unauthorized) == (0, 1, 1), label
-    assert eng.buffer == [] and eng.stats["events_unauthorized"] == 5 and eng.stats["events_in"] == 0
+    assert eng.intake.buffer == [] and eng.stats["events_unauthorized"] == 5 and eng.stats["events_in"] == 0
 
     r = eng.ingest_detailed([det("rf1", KEYS["rf1"]), det("radar1", KEYS["radar1"]), det("ac1", "nope")])
     assert (r.accepted, r.rejected, r.unauthorized) == (2, 1, 1)
@@ -74,7 +74,7 @@ def test_forged_heartbeat_does_not_hide_a_dead_sensor():
 def test_key_is_not_stored_and_disabled_auth_ignores_keys():
     eng = make_engine()
     eng.ingest([det("rf1", KEYS["rf1"])])
-    assert KEYS["rf1"] not in repr(eng.buffer) and KEYS["rf1"] not in json.dumps(eng.state())
+    assert KEYS["rf1"] not in repr(eng.intake.buffer) and KEYS["rf1"] not in json.dumps(eng.state())
     open_eng = Engine(default_sensors(), [Zone("z", 600, "WARNING")])        # auth=None: поведінка до автентифікації
     assert open_eng.ingest([det("rf1"), det("rf1", "будь-який")]) == (2, 0)
 
@@ -82,7 +82,7 @@ def test_key_is_not_stored_and_disabled_auth_ignores_keys():
 def test_unauthorized_flood_is_cheap_and_does_not_fill_buffer():
     eng = make_engine()
     r = eng.ingest_detailed([det("rf1", "nope") for _ in range(5000)])
-    assert r.unauthorized == 5000 and eng.buf_count["rf1"] == 0, "невалідні події не мають витісняти справжні зі стелі"
+    assert r.unauthorized == 5000 and eng.intake.buf_count["rf1"] == 0, "невалідні події не мають витісняти справжні зі стелі"
     assert eng.ingest([det("rf1", KEYS["rf1"]) for _ in range(10)]) == (10, 0)
 
 

@@ -16,9 +16,7 @@ import math
 import sqlite3
 import threading
 import time
-from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, field
 from typing import Any, Literal, TypedDict
 
 import numpy as np
@@ -27,9 +25,9 @@ from dronewatch.fusion.models import Floats, Sensor
 from dronewatch.fusion.tracker import Tracker
 from dronewatch.service.audit import AuditEntry, AuditError, AuditLog
 from dronewatch.service.auth import SensorAuth
-from dronewatch.service.catalog import DRONES, UNKNOWN_MODEL
 from dronewatch.service.forecast import forecast
 from dronewatch.service.ha import FencedError, NotActiveError
+from dronewatch.service.intake import IngestResult, Intake, screen
 from dronewatch.service.replay import SIDE_CODE, ReplayOptions, ReplayRecorder
 from dronewatch.service.schema import ensure_schema
 from dronewatch.service.store import Db, GuardedDb, SqliteStore, Store, StoreError
@@ -39,13 +37,8 @@ from dronewatch.service.zones import LEVELS, Level, Zone, highest_zone
 
 log = logging.getLogger("dronewatch.engine")
 SensorState = Literal["OK", "WAITING", "LOST"]
-STALE_S = 2.0          # події старші за це відкидаються; події з майбутнього (розбіжність годинників) теж, понад цей допуск
-MAX_IDENTS_PER_SCAN = 500
-MAX_MODEL_LEN = 40
 DEFAULT_ORIGIN = (48.8584, 2.2945)   # Ейфелева вежа: куди на карті світу ставимо (0, 0) системи координат
-RANGE_SLACK = 1.5      # радар може трохи перебрати max_range (шум, повільне згасання), але не вдвічі
 OK, WAITING, LOST = "OK", "WAITING", "LOST"   # стан здоровʼя датчика
-Measurement = tuple[str, Floats, float]        # (датчик, вимірювання у внутрішньому форматі трекера, його ts)
 
 
 VALID_REVIEW_STATUSES: tuple[str, ...] = ("new", "confirmed", "dismissed")
@@ -78,32 +71,6 @@ class SensorStatus(TypedDict):
     label: str
     state: SensorState
     age_s: float | None
-
-
-@dataclass(frozen=True, slots=True)
-class IngestResult:
-    """accepted: прийняті детекції й heartbeat; rejected: усе відхилене (невалідне, понад стелю, без ключа);
-    unauthorized: частина rejected."""
-    accepted: int
-    rejected: int
-    unauthorized: int
-    relay: list[dict[str, Any]] = field(default_factory=list)   # події, що пройшли автентифікацію, БЕЗ ключа (для релея в резерв)
-
-
-@dataclass(slots=True)
-class _Screened:
-    """Підсумок перевірки пакета подій (без замка): що можна класти в буфер і що відхилено та чому."""
-    beats: list[str] = field(default_factory=list)
-    parsed: list[Measurement] = field(default_factory=list)
-    idents: dict[int, str] = field(default_factory=dict)   # індекс у parsed -> ключ моделі (гине разом зі своїм вимірюванням)
-    invalid: int = 0
-    dropped: int = 0
-    denied: int = 0
-    relay: list[dict[str, Any]] = field(default_factory=list)
-
-
-def compass_to_math(deg: float) -> float:
-    return math.radians(90.0 - deg)
 
 
 def math_to_compass(rad: float) -> float:
@@ -149,11 +116,7 @@ class Engine:
         self.t0 = self.started = self.clock()
         self.layout_rev = 0   # зростає при кожній зміні розстановки: дашборд за ним помічає, що конфіг застарів
         self.since: dict[str, float] = {}   # sensor_id -> коли датчик додано (для тих, що додані після старту)
-        self.last_seen: dict[str, float] = {}   # sensor_id -> час, коли від датчика востаннє щось прийшло (подія або heartbeat)
-        self.heard: set[str] = set()            # датчики, що озивалися з попереднього скану
-        self.buffer: list[Measurement] = []
-        self.buf_count: Counter[str] = Counter()   # подій у буфері від кожного датчика (для стелі)
-        self.ident_buffer: list[tuple[str, float, str]] = []
+        self.intake = Intake()   # буфер подій до наступного скану; свого замка не має, тож лише під self.lock
         self.watch = TrackWatch()   # пам'ять про цілі між сканами; свого замка не має, тож лише під self.lock
         # Один замок на весь змінюваний стан: його беруть і HTTP-потоки (ingest, state), і потік MQTT, і цикл сканів.
         self.lock = threading.Lock()
@@ -298,9 +261,7 @@ class Engine:
     def _reset_locked(self) -> None:
         # номери треків тягнемо далі: тривоги в списку й журналі не мають злитися з новою ціллю під тим самим номером
         self.tracker = self._build_tracker(list(self.sensors.values()), first_id=self.tracker.next_id)
-        self.buffer.clear()
-        self.buf_count.clear()
-        self.ident_buffer.clear()
+        self.intake.clear()
         self.watch.clear()
         self.max_level.clear()
         if self.replay is not None:
@@ -335,10 +296,9 @@ class Engine:
             if zones is not None:
                 self.zones = zones
             now = self.clock()
-            self.sensors = {s.name: s for s in sensors}   # підміна цілим словником: _screen читає його поза замком
+            self.sensors = {s.name: s for s in sensors}   # підміна цілим словником: intake.screen читає його поза замком
             self.since = {s.name: self.since.get(s.name, now) for s in sensors}
-            self.last_seen = {k: v for k, v in self.last_seen.items() if k in self.sensors}
-            self.heard &= set(self.sensors)
+            self.intake.retain(self.sensors)
             self.layout_rev += 1
             self._reset_locked()
 
@@ -357,58 +317,13 @@ class Engine:
         Автентифікація тут, в одному місці, для всіх джерел (HTTP, MQTT): подія без чинного ключа свого датчика
         відкидається ДО будь-чого іншого й не зараховується навіть як heartbeat. Ключ лежить у event["key"] і в буфер не потрапляє.
         Відхилені = невалідні + відкинуті стелею + без ключа (окремо вони в stats).
-        Перевірка йде поза замком (`_screen`), у буфер і лічильники пакет потрапляє одним захопленням замка (`_commit`).
+        Перевірка йде поза замком (`intake.screen`), у буфер і лічильники пакет потрапляє одним захопленням замка.
         trusted=True лише для подій, які вже автентифікував лідер (релей у резерв): ключ не перевіряється, решта перевірок та сама."""
         now = self.clock()
-        return self._commit(self._screen(events, now, trusted), now)
-
-    def _screen(self, events: Iterable[Mapping[str, Any]], now: float, trusted: bool = False) -> _Screened:
-        out = _Screened()
-        taken: Counter[str] = Counter()   # підказка без замка: не валідуємо більше за стелю від одного датчика в пакеті
-        for e in events:
-            sid = e.get("sensor_id")
-            if not isinstance(sid, str):   # з MQTT може прийти що завгодно, зокрема нехешований список: це не повинно валити ingest
-                out.invalid += 1
-                continue
-            if not trusted and self.auth is not None and not self.auth.verify(sid, e.get("key")):
-                out.denied += 1
-                continue
-            out.relay.append({k: v for k, v in e.items() if k != "key"})   # пройшла автентифікацію: можна дзеркалити в резерв
-            if e.get("heartbeat"):
-                if sid in self.sensors:
-                    out.beats.append(sid)
-                else:
-                    out.invalid += 1
-            elif taken[sid] >= self.max_events_per_sensor:
-                out.dropped += 1
-            elif (z := self._to_internal(sid, e, now)) is None:
-                out.invalid += 1
-            else:
-                taken[sid] += 1
-                out.parsed.append(z)
-                model = e.get("drone_model")
-                # лише RF-датчик розпізнає протокол дрона; модель від радара чи мікрофона ігноруємо, а не довіряємо
-                if isinstance(model, str) and 0 < len(model) <= MAX_MODEL_LEN and self.sensors[sid].label == "rf":
-                    out.idents[len(out.parsed) - 1] = model if model in DRONES else UNKNOWN_MODEL
-        return out
-
-    def _commit(self, screened: _Screened, now: float) -> IngestResult:
-        dropped, accepted = screened.dropped, 0
+        screened = screen(events, now, sensors=lambda: self.sensors, auth=self.auth, max_per_sensor=self.max_events_per_sensor,
+                          trusted=trusted)
         with self.lock:
-            for sid in screened.beats:
-                self._mark(sid, now)
-            for i, z in enumerate(screened.parsed):
-                if self.buf_count[z[0]] >= self.max_events_per_sensor:   # остаточна перевірка: буфер спільний між потоками
-                    dropped += 1
-                    continue
-                self.buf_count[z[0]] += 1
-                self.buffer.append(z)
-                model = screened.idents.get(i)
-                # лише для прийнятого вимірювання, тобто під тією ж стелею датчика
-                if model is not None and len(self.ident_buffer) < MAX_IDENTS_PER_SCAN:
-                    self.ident_buffer.append((z[0], float(z[1][0]), model))
-                self._mark(z[0], now)
-                accepted += 1
+            accepted, dropped = self.intake.commit(screened, now, max_per_sensor=self.max_events_per_sensor)
             self.stats["events_in"] += accepted
             self.stats["heartbeats"] += len(screened.beats)
             self.stats["events_rejected"] += screened.invalid
@@ -417,41 +332,10 @@ class Engine:
         return IngestResult(accepted + len(screened.beats), screened.invalid + dropped + screened.denied, screened.denied,
                             screened.relay)
 
-    def _mark(self, sensor_id: str, now: float) -> None:
-        """Датчик озвався. Викликати лише під self.lock."""
-        self.last_seen[sensor_id] = now
-        self.heard.add(sensor_id)
-
-    def _to_internal(self, sensor_id: str, e: Mapping[str, Any], now: float) -> Measurement | None:
-        """Подія -> (датчик, вимірювання) або None. Вхід недовірений (HTTP, MQTT): NaN/Infinity у JSON, нефізичні значення
-        й мітки часу з майбутнього відхиляються тут, а не доходять до фільтра (один NaN робив трек з NaN у стані)."""
-        s = self.sensors.get(sensor_id)
-        if s is None:
-            return None
-        try:
-            ts, az_deg = float(e["ts"]), float(e["azimuth_deg"])
-            if not (math.isfinite(ts) and math.isfinite(az_deg)) or not -STALE_S <= now - ts <= STALE_S:
-                return None
-            az = compass_to_math(az_deg)
-            if s.kind == "radar":
-                rng, el_deg = float(e["range_m"]), float(e["elevation_deg"])
-                if not (math.isfinite(rng) and math.isfinite(el_deg)) or not 0 < rng <= s.max_range * RANGE_SLACK or abs(el_deg) > 90:
-                    return None
-                z = np.array([rng, az, math.radians(el_deg)])
-            else:
-                z = np.array([az])
-        except (KeyError, TypeError, ValueError, OverflowError):
-            return None
-        angle = 1 if s.kind == "radar" else 0   # позиція азимута у векторі вимірювання
-        z[angle] = (z[angle] + math.pi) % (2 * math.pi) - math.pi
-        return (s.name, z, ts)
-
     # --- скан
     def tick(self) -> list[Alert]:
         with self.lock:
-            buffered, self.buffer = self.buffer, []
-            self.buf_count.clear()
-            heard, self.heard = self.heard, set()
+            buffered, heard = self.intake.drain()
             now = self.clock()
             t = now - self.t0
             down = {sid for sid, st in self._sensor_status().items() if st["state"] == LOST}
@@ -459,8 +343,7 @@ class Engine:
             # датчика, і довіряти йому далі означало б зсувати треки на всю його помилку.
             ages = [min(max(now - ts, 0.0), self.scan_dt) for _, _, ts in buffered]
             self.tracker.step(t, [(name, z) for name, z, _ in buffered], heard=heard, down=down, ages=ages)
-            found, self.ident_buffer = self.ident_buffer, []
-            self.watch.assign_idents(found, self.tracker.tracks, self.sensors)
+            self.watch.assign_idents(self.intake.take_idents(), self.tracker.tracks, self.sensors)
             self._backfill_models_locked()
             self.watch.update_dives(t, self.tracker.tracks, self.ground)
             self.watch.track_losses(t, self.tracker.confirmed(), down=down, sensors=self.sensors, ground=self.ground,
@@ -658,7 +541,7 @@ class Engine:
         now = self.clock()
         out: dict[str, SensorStatus] = {}
         for sid, s in self.sensors.items():
-            seen = self.last_seen.get(sid)
+            seen = self.intake.last_seen.get(sid)
             age = now - (seen if seen is not None else self.since.get(sid, self.started))
             out[sid] = {"id": sid, "label": s.label, "state": self._health(seen, age), "age_s": round(age, 1) if seen is not None else None}
         return out
