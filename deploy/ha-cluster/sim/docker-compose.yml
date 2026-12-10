@@ -94,19 +94,19 @@ services:
 
   # ---------- etcd ----------
   etcd-a:
-    image: quay.io/coreos/etcd:v3.5.17
+    image: quay.io/coreos/etcd:v3.7.4
     network_mode: "service:node-a"
     restart: "no"
     environment: {<<: *etcd-env, ETCD_NAME: node-a, ETCD_ADVERTISE_CLIENT_URLS: "https://${A_IP}:2379", ETCD_INITIAL_ADVERTISE_PEER_URLS: "https://${A_IP}:2380"}
     volumes: ["./certs/node-a:/certs:ro"]
   etcd-b:
-    image: quay.io/coreos/etcd:v3.5.17
+    image: quay.io/coreos/etcd:v3.7.4
     network_mode: "service:node-b"
     restart: "no"
     environment: {<<: *etcd-env, ETCD_NAME: node-b, ETCD_ADVERTISE_CLIENT_URLS: "https://${B_IP}:2379", ETCD_INITIAL_ADVERTISE_PEER_URLS: "https://${B_IP}:2380"}
     volumes: ["./certs/node-b:/certs:ro"]
   etcd-w:
-    image: quay.io/coreos/etcd:v3.5.17
+    image: quay.io/coreos/etcd:v3.7.4
     network_mode: "service:witness"
     restart: "no"
     environment: {<<: *etcd-env, ETCD_NAME: witness, ETCD_ADVERTISE_CLIENT_URLS: "https://${W_IP}:2379", ETCD_INITIAL_ADVERTISE_PEER_URLS: "https://${W_IP}:2380"}
