@@ -172,7 +172,7 @@ def test_new_leader_waits_for_inflight_write(store):
     eng_a.activate(store, e1)
     time.sleep(0.25)
     with eng_a.lock:
-        eng_a._fence_locked()   # транзакція лідера A тримає FOR SHARE на ha_epoch до commit
+        eng_a.journal.fence()   # транзакція лідера A тримає FOR SHARE на ha_epoch до commit
         out: dict[str, int | None] = {}
         t = threading.Thread(target=lambda: out.setdefault("e", PgLeaseStore(store).acquire("b", 5000)))
         t.start()

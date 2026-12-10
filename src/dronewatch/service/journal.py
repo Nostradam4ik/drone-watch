@@ -1,0 +1,295 @@
+"""Журнал інцидентів і роль лідер/резерв: сховище, запис тривог, дописування після паузи, рішення оператора.
+Замка тут немає: методи Journal кличе лише Engine під своїм self.lock. Той самий замок Journal тільки передає в AuditLog,
+який бере його сам (append, read)."""
+import contextlib
+import logging
+import sqlite3
+import threading
+from collections.abc import Callable, Container, Mapping
+from typing import Any, TypedDict
+
+from dronewatch.service.audit import AuditEntry, AuditError, AuditLog
+from dronewatch.service.ha import FencedError, NotActiveError
+from dronewatch.service.replay import ReplayOptions, ReplayRecorder
+from dronewatch.service.schema import ensure_schema
+from dronewatch.service.store import Db, GuardedDb, SqliteStore, Store, StoreError
+from dronewatch.service.zones import Level
+
+log = logging.getLogger("dronewatch.engine")   # та сама назва, що була: на неї можуть бути налаштовані фільтри логів
+
+VALID_REVIEW_STATUSES: tuple[str, ...] = ("new", "confirmed", "dismissed")
+MAX_REVIEW_NOTE = 500
+MAX_PENDING_AGE_S = 3600.0   # тривога без запису старша за це при підвищенні не дописується (на екрані вона давно була)
+DEDUP_WINDOW_S = 10.0   # той самий інцидент у лідера й резерву: та сама зона й рівень, час у межах стільки секунд
+MAX_PENDING = 200   # тривог, піднятих без чинної оренди, що чекають запису (найновіші)
+
+
+class Alert(TypedDict):
+    ts: float
+    track_id: int
+    level: Level
+    zone: str
+    pos: list[float]
+    speed: float
+    sensors: list[str]
+    model: str | None        # модель за RF-ідентифікацією (None, якщо невідома)
+    model_name: str | None
+    side: str                # friend | enemy | unknown
+    id: int                  # rowid у журналі incidents
+    status: str              # new | confirmed | dismissed (рішення оператора; нічого не пригнічує)
+    reviewed_by: str | None
+    reviewed_at: float | None
+    review_note: str | None
+
+
+def open_db(target: "str | Store") -> Db:
+    """Відкриває сховище (шлях до файлу SQLite чи Store) і створює/мігрує таблиці рушія."""
+    store = SqliteStore(target) if isinstance(target, str) else target
+    db = store.connect()
+    try:
+        ensure_schema(db)
+    except BaseException:
+        db.close()
+        raise
+    return GuardedDb(store, db) if store.kind == "postgres" else db
+
+
+def _claim_epoch(db: Db, epoch: int) -> None:
+    """Записує epoch у файл/БД, якщо там не новіший (інакше FencedError зі збереженим)."""
+    if db.dialect == "postgres":
+        row = db.execute("INSERT INTO ha_epoch (id, epoch) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET epoch = excluded.epoch "
+                         "WHERE ha_epoch.epoch <= excluded.epoch RETURNING epoch", (epoch,)).fetchone()
+        if row is None:
+            stored = int(db.execute("SELECT epoch FROM ha_epoch WHERE id = 1").fetchone()[0])
+            db.rollback()
+            raise FencedError(f"у БД epoch {stored} новіший за {epoch}", stored=stored)
+        db.commit()
+        return
+    db.execute("BEGIN IMMEDIATE")
+    row = db.execute("SELECT epoch FROM ha_epoch").fetchone()
+    if row is not None and row[0] > epoch:
+        db.rollback()
+        raise FencedError(f"у файлі БД epoch {row[0]} новіший за {epoch}", stored=int(row[0]))
+    db.execute("INSERT INTO ha_epoch (id, epoch) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET epoch = excluded.epoch", (epoch,))
+    db.commit()
+
+
+def open_leader_db(target: "str | Store", epoch: int) -> Db:
+    """Перший крок підвищення, без замка (тут можна чекати на сховище): відкриває його й захоплює запобіжник epoch."""
+    db = open_db(target)
+    try:
+        _claim_epoch(db, epoch)
+    except BaseException:
+        db.close()
+        raise
+    return db
+
+
+class Journal:
+    def __init__(self, db_path: str, *, standby: bool, replay: ReplayOptions | None, lock: threading.Lock,
+                 clock: Callable[[], float]) -> None:
+        self._lock, self._clock = lock, clock
+        # HA: резерв працює на :memory:, тож його побічні ефекти нешкідливі; справжній файл відкриває activate()
+        self.active = not standby
+        self.epoch: int | None = None
+        self.alerts: list[Alert] = []           # в памʼяті останні; повний журнал у SQLite
+        self.pending: list[Alert] = []   # тривоги, підняті без чинної оренди: записуються при підвищенні (failover=1)
+        self.db = open_db(":memory:" if standby else db_path)
+        self.replay = ReplayRecorder(self.db, replay) if replay is not None else None   # None: відтворення вимкнено
+        self.audit = AuditLog(self.db, lock)   # той самий файл БД; append бере замок, тож під замком лише append_locked
+
+    @property
+    def healthy(self) -> bool:
+        """False, коли сховище (PostgreSQL) зараз недоступне; SQLite і пам'ять завжди True."""
+        return bool(getattr(self.db, "healthy", True))
+
+    # --- роль резерв/лідер
+    def adopt(self, db: Db, epoch: int) -> None:
+        """Другий крок підвищення: переходить на сховище від open_leader_db і дописує тривоги, підняті без оренди."""
+        old = self.db
+        self.db, self.audit = db, AuditLog(db, self._lock)
+        if self.replay is not None:
+            self.replay.rebind(db)
+        self._flush_pending()
+        self.active, self.epoch = True, epoch
+        old.close()
+
+    def deactivate(self) -> None:
+        if not self.active and self.epoch is None:
+            return
+        old = self.db
+        self.db = open_db(":memory:")
+        self.audit = AuditLog(self.db, self._lock)
+        if self.replay is not None:
+            self.replay.rebind(self.db)
+        self.active, self.epoch = False, None
+        old.close()
+
+    def fence(self) -> None:
+        """Перевірка в транзакції запису, що йде далі. NotActiveError, якщо ми не лідер; FencedError (і перехід у резерв),
+        якщо у файлі новіший epoch. Без HA (epoch None) нічого не робить."""
+        if not self.active:
+            raise NotActiveError("немає чинної оренди: запис і дії оператора заборонені")
+        if self.epoch is None:
+            return
+        # PostgreSQL: FOR SHARE тримається до commit запису, що йде далі в тій самій транзакції. Перехоплення оренди підіймає
+        # ha_epoch (UPDATE) і чекає завершення такого запису, тож між перевіркою й записом старий лідер не встигне пробитись.
+        pg = self.db.dialect == "postgres"
+        row = self.db.execute("SELECT epoch FROM ha_epoch WHERE id = 1 FOR SHARE" if pg else "SELECT epoch FROM ha_epoch").fetchone()
+        if row is None or row[0] != self.epoch:
+            if pg:
+                self.db.rollback()
+            stored = int(row[0]) if row else 0
+            self.deactivate()
+            raise FencedError(f"у файлі БД epoch {stored}, мій {self.epoch}: лідером став інший", stored=stored)
+
+    def check(self) -> None:
+        """Самостійна перевірка, без запису після неї."""
+        self.fence()
+        if self.epoch is not None and self.db.dialect == "postgres":
+            self.db.rollback()   # не тримає FOR SHARE: блокування знімається одразу
+
+    # --- тривоги
+    def record(self, new_alerts: list[Alert]) -> None:
+        """Записує нові тривоги (кожній ставить id); якщо писати не можна, лишає їх у pending. У памʼяті вони є завжди."""
+        try:
+            self.fence()   # без HA це no-op; з HA: чинна ли ще наша оренда (інакше тривога йде в pending)
+        except (NotActiveError, FencedError, StoreError):   # StoreError: сховище недоступне, тривога лишається в памʼяті й pending
+            self.stash(new_alerts)
+        else:
+            try:
+                for a in new_alerts:
+                    a["id"] = self._insert_incident(a)
+                self.db.commit()
+            except StoreError:   # відкат уже зробило зʼєднання; commit міг дійти без відповіді: дедуплікація при дописуванні
+                for a in new_alerts:
+                    a["id"] = 0
+                self.stash(new_alerts)
+        self.alerts = (new_alerts[::-1] + self.alerts)[:200]
+
+    def stash(self, alerts: list[Alert]) -> None:
+        self.pending.extend(alerts)
+        if len(self.pending) > MAX_PENDING:
+            log.error("HA: тривог без запису понад %d, найстаріші відкинуто з журналу (на екрані вони є)", MAX_PENDING)
+            del self.pending[:-MAX_PENDING]
+
+    def retry_pending(self) -> None:
+        """Лідер із чинною орендою, чиї тривоги не записались (сховище лежало): дописуємо, щойно воно відповідає."""
+        if not self.pending or not self.active:
+            return
+        try:
+            self.fence()
+            self._flush_pending()
+        except (NotActiveError, FencedError):
+            pass   # нас відсікли: pending допишеться при наступному підвищенні
+        except StoreError:
+            pass   # досі лежить; відкат і лог зробило зʼєднання
+
+    def _flush_pending(self) -> None:
+        """self.db уже справжня. Дописує тривоги, підняті без оренди, але не ті, що попередній лідер уже записав
+        (резерв бачив ті самі події, тож його pending повний копій): тривога збігається з рядком журналу, якщо зона, рівень і час
+        (±DEDUP_WINDOW_S) ті самі; кожен рядок журналу «гасить» не більше однієї тривоги. Дуже старі відкидаються."""
+        now = self._clock()
+        fresh = [a for a in self.pending if now - a["ts"] <= MAX_PENDING_AGE_S]
+        if len(fresh) != len(self.pending):
+            log.warning("HA: %d тривог без запису старші за %.0f с, не дописую", len(self.pending) - len(fresh), MAX_PENDING_AGE_S)
+        known = self.db.execute("SELECT id, zone, level, ts FROM incidents WHERE ts >= ?",
+                                (min((a["ts"] for a in fresh), default=0.0) - DEDUP_WINDOW_S,)).fetchall()
+        written = 0
+        for a in sorted(fresh, key=lambda x: x["ts"]):
+            hit = next((r for r in known if r[1] == a["zone"] and r[2] == a["level"] and abs(r[3] - a["ts"]) <= DEDUP_WINDOW_S), None)
+            if hit is not None:
+                known.remove(hit)
+                a["id"] = hit[0]   # на екрані ця тривога звʼязується з уже наявним інцидентом
+            else:
+                a["id"] = self._insert_incident(a, failover=True)
+                written += 1
+        if written:
+            self.db.commit()
+            log.warning("HA: дописано %d тривог, піднятих без чинної оренди", written)
+        else:
+            self._end_txn()
+        self.pending.clear()
+
+    def _insert_incident(self, a: Alert, *, failover: bool = False) -> int:
+        return self.db.insert_id("INSERT INTO incidents (ts, track_id, level, zone, x, y, z, speed, sensors,"
+                                 " model, model_name, side, status, failover) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'new',?)",
+                                 (a["ts"], a["track_id"], a["level"], a["zone"], *a["pos"], a["speed"], ",".join(a["sensors"]),
+                                  a["model"], a["model_name"], a["side"], 1 if failover else None))
+
+    def backfill_models(self, named: Container[int], identity: Callable[[int], Mapping[str, Any]]) -> None:
+        """Тривога піднімається, щойно ціль зайшла в зону, а RF-датчик може назвати модель пізніше. Без цього тривога лишалась би
+        без моделі назавжди: на екрані мітку брали б з живого треку (зникає разом із ним), а журнал, аудит і AI-асистент
+        не мали б її взагалі. Дописуємо лише порожнє: назване раніше (і рішення оператора) не міняємо.
+        Тривога без запису (pending) отримує модель лише в памʼяті й піде в журнал уже з нею. Якщо запис у журнал зараз
+        неможливий (не лідер, інший epoch, сховище лежить), тривога лишається без моделі, спроба повториться в наступному скані.
+        named: номери треків, про модель яких щось відомо; identity: що саме відомо."""
+        todo = {id(a): a for a in (*self.alerts, *self.pending) if a["model"] is None and a["track_id"] in named}
+        found = [(a, ident) for a in todo.values() if (ident := identity(a["track_id"]))["model"] is not None]
+        if not found:
+            return
+        stored = [(a, i) for a, i in found if a["id"] > 0]
+        if stored:
+            try:
+                self.fence()
+                for a, i in stored:
+                    self.db.execute("UPDATE incidents SET model=?, model_name=?, side=? WHERE id=? AND model IS NULL",
+                                    (i["model"], i["model_name"], i["side"], a["id"]))
+                self.db.commit()
+            except (NotActiveError, FencedError, StoreError):
+                with contextlib.suppress(sqlite3.Error, StoreError):
+                    self.db.rollback()
+                found = [(a, i) for a, i in found if a["id"] == 0]
+            finally:
+                self._end_txn()
+        for a, i in found:
+            a["model"], a["model_name"], a["side"] = i["model"], i["model_name"], i["side"]
+
+    # --- рішення оператора
+    def review(self, incident_id: int, status: str, by: str, note: str | None,
+               audit: AuditEntry | None) -> dict[str, Any] | None:
+        """Див. Engine.review_incident."""
+        if status not in VALID_REVIEW_STATUSES:
+            raise ValueError(f"недопустимий статус: {status}")
+        clean = (note or "").strip()[:MAX_REVIEW_NOTE] or None
+        self.fence()
+        try:   # finally знімає FOR SHARE на ha_epoch на КОЖНОМУ виході: інакше перехоплення оренди зависло б
+            if self.db.execute("SELECT 1 FROM incidents WHERE id=?", (incident_id,)).fetchone() is None:
+                return None
+            ts = self._clock()
+            try:
+                self.db.execute("INSERT INTO incident_reviews (incident_id, status, by, ts, note) VALUES (?,?,?,?,?)",
+                                (incident_id, status, by, ts, clean))
+                self.db.execute("UPDATE incidents SET status=?, reviewed_by=?, reviewed_at=?, review_note=? WHERE id=?",
+                                (status, by, ts, clean, incident_id))
+                if audit is not None:
+                    self.audit.append_locked(audit)
+                self.db.commit()
+            except Exception as e:   # не лише sqlite: збій запису журналу не має лишити напівтранзакцію на спільному зʼєднанні
+                if audit is None:
+                    raise
+                with contextlib.suppress(sqlite3.Error, StoreError):
+                    self.db.rollback()
+                raise AuditError(f"рішення не записано, журнал дій недоступний: {e}") from e
+            for a in self.alerts:
+                if a["id"] == incident_id:
+                    a["status"], a["reviewed_by"], a["reviewed_at"], a["review_note"] = status, by, ts, clean
+            cur = self.db.execute("SELECT * FROM incidents WHERE id=?", (incident_id,))
+            cols = [c[0] for c in cur.description]
+            return dict(zip(cols, cur.fetchone(), strict=True))
+        finally:
+            self._end_txn()
+
+    def stats(self, since_ts: float | None) -> list[dict[str, Any]]:
+        rows = self.db.execute("SELECT zone, COALESCE(status,'new'), count(*) FROM incidents WHERE ts >= ? "
+                               "GROUP BY zone, COALESCE(status,'new') ORDER BY zone, 2",
+                               (since_ts if since_ts is not None else float("-inf"),)).fetchall()
+        self._end_txn()
+        return [{"zone": z, "status": st, "count": n} for z, st, n in rows]
+
+    def _end_txn(self) -> None:
+        """PostgreSQL: закриває транзакцію, що лишилась відкритою (читання після commit, вихід без запису): знімає FOR SHARE і знімок.
+        SQLite: нічого (його поведінка не змінюється)."""
+        if self.db.dialect == "postgres":
+            with contextlib.suppress(StoreError):
+                self.db.rollback()
