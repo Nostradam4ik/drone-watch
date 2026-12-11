@@ -1,6 +1,7 @@
 """Журнал інцидентів і роль лідер/резерв: сховище, запис тривог, дописування після паузи, рішення оператора.
-Замка тут немає: методи Journal кличе лише Engine під своїм self.lock. Той самий замок Journal тільки передає в AuditLog,
-який бере його сам (append, read)."""
+Усе, що торкається сховища, робиться під db_lock (його ж бере AuditLog). db_lock ніколи не береться під Engine.lock: запис
+може довго чекати на репліку, а скан і прийом подій не мають стояти разом із ним. Виняток зі списку: show() міняє лише
+список тривог у пам'яті, його кличе Engine під своїм замком."""
 import contextlib
 import logging
 import sqlite3
@@ -86,9 +87,9 @@ def open_leader_db(target: "str | Store", epoch: int) -> Db:
 
 
 class Journal:
-    def __init__(self, db_path: str, *, standby: bool, replay: ReplayOptions | None, lock: threading.Lock,
-                 clock: Callable[[], float]) -> None:
-        self._lock, self._clock = lock, clock
+    def __init__(self, db_path: str, *, standby: bool, replay: ReplayOptions | None, clock: Callable[[], float]) -> None:
+        self.db_lock = threading.Lock()
+        self._clock = clock
         # HA: резерв працює на :memory:, тож його побічні ефекти нешкідливі; справжній файл відкриває activate()
         self.active = not standby
         self.epoch: int | None = None
@@ -96,7 +97,7 @@ class Journal:
         self.pending: list[Alert] = []   # тривоги, підняті без чинної оренди: записуються при підвищенні (failover=1)
         self.db = open_db(":memory:" if standby else db_path)
         self.replay = ReplayRecorder(self.db, replay) if replay is not None else None   # None: відтворення вимкнено
-        self.audit = AuditLog(self.db, lock)   # той самий файл БД; append бере замок, тож під замком лише append_locked
+        self.audit = AuditLog(self.db, self.db_lock)   # той самий файл БД; append бере замок, тож під замком лише append_locked
 
     @property
     def healthy(self) -> bool:
@@ -107,7 +108,7 @@ class Journal:
     def adopt(self, db: Db, epoch: int) -> None:
         """Другий крок підвищення: переходить на сховище від open_leader_db і дописує тривоги, підняті без оренди."""
         old = self.db
-        self.db, self.audit = db, AuditLog(db, self._lock)
+        self.db, self.audit = db, AuditLog(db, self.db_lock)
         if self.replay is not None:
             self.replay.rebind(db)
         self._flush_pending()
@@ -119,7 +120,7 @@ class Journal:
             return
         old = self.db
         self.db = open_db(":memory:")
-        self.audit = AuditLog(self.db, self._lock)
+        self.audit = AuditLog(self.db, self.db_lock)
         if self.replay is not None:
             self.replay.rebind(self.db)
         self.active, self.epoch = False, None
@@ -150,22 +151,25 @@ class Journal:
             self.db.rollback()   # не тримає FOR SHARE: блокування знімається одразу
 
     # --- тривоги
+    def show(self, new_alerts: list[Alert]) -> None:
+        """Тривоги в памʼяті (їх бачить дашборд) ще до запису: екран не чекає на сховище."""
+        self.alerts = (new_alerts[::-1] + self.alerts)[:200]
+
     def record(self, new_alerts: list[Alert]) -> None:
-        """Записує нові тривоги (кожній ставить id); якщо писати не можна, лишає їх у pending. У памʼяті вони є завжди."""
+        """Записує нові тривоги (кожній ставить id); якщо писати не можна, лишає їх у pending."""
         try:
             self.fence()   # без HA це no-op; з HA: чинна ли ще наша оренда (інакше тривога йде в pending)
         except (NotActiveError, FencedError, StoreError):   # StoreError: сховище недоступне, тривога лишається в памʼяті й pending
             self.stash(new_alerts)
         else:
             try:
-                for a in new_alerts:
-                    a["id"] = self._insert_incident(a)
+                ids = [self._insert_incident(a) for a in new_alerts]
                 self.db.commit()
             except StoreError:   # відкат уже зробило зʼєднання; commit міг дійти без відповіді: дедуплікація при дописуванні
-                for a in new_alerts:
-                    a["id"] = 0
                 self.stash(new_alerts)
-        self.alerts = (new_alerts[::-1] + self.alerts)[:200]
+            else:   # номер на екрані лише після commit: поки запис чекає, рішення по тривозі ще неможливе
+                for a, rid in zip(new_alerts, ids, strict=True):
+                    a["id"] = rid
 
     def stash(self, alerts: list[Alert]) -> None:
         self.pending.extend(alerts)

@@ -30,12 +30,14 @@ from dronewatch.service.replay import SIDE_CODE, ReplayOptions, ReplayRecorder
 from dronewatch.service.store import Db, Store, StoreError
 from dronewatch.service.terrain import GroundFrame, Terrain, agl, time_to_ground
 from dronewatch.service.watch import ALT_RADAR_S, TrackWatch, impact
+from dronewatch.service.writer import JournalWriter, ScanWork
 from dronewatch.service.zones import LEVELS, Level, Zone, highest_zone
 
 log = logging.getLogger("dronewatch.engine")
 SensorState = Literal["OK", "WAITING", "LOST"]
 DEFAULT_ORIGIN = (48.8584, 2.2945)   # Ейфелева вежа: куди на карті світу ставимо (0, 0) системи координат
 OK, WAITING, LOST = "OK", "WAITING", "LOST"   # стан здоровʼя датчика
+PG_WRITE_WAIT_S = 0.2   # скільки скан чекає на запис у PostgreSQL, перш ніж іти далі (репліка може мовчати десятки секунд)
 
 
 class SensorStatus(TypedDict):
@@ -55,7 +57,9 @@ class Engine:
                  clock: Callable[[], float] = time.time, max_events_per_sensor: int = 150, max_tracks: int = 200,
                  auth: SensorAuth | None = None, origin: tuple[float, float] = DEFAULT_ORIGIN,
                  replay: ReplayOptions | None = None, standby: bool = False,
-                 terrain: Terrain | None = None, terrain_error: str | None = None) -> None:
+                 terrain: Terrain | None = None, terrain_error: str | None = None,
+                 write_wait_s: float | None = None) -> None:
+        # write_wait_s: скільки tick чекає на запис скану; None: до кінця (SQLite на одному вузлі, тести, оцінка)
         # min_age_s: тривога лише для треку, підтвердженого щонайменше стільки секунд (відсів короткоживучих хибних)
         # require_radar: у зоні радара тривога лише з радарним підтвердженням; max_coast: скільки сканів без детекцій трек ще «живий»
         self.min_age_s, self.require_radar, self.max_coast = min_age_s, require_radar, max_coast
@@ -85,8 +89,10 @@ class Engine:
             ("events_in", "events_rejected", "events_unauthorized", "events_dropped", "heartbeats", "scans",
              "scan_errors", "tracks_capped", "bearings_truncated"), 0)
         self.calibration: dict[str, Any] = {"done": False, "note": "не виконано"}
-        # Сховище, роль лідер/резерв і тривоги; свого замка не має. Годинник читаємо через self.clock: його підміняють.
-        self.journal = Journal(db_path, standby=standby, replay=replay, lock=self.lock, clock=lambda: self.clock())
+        # Сховище, роль лідер/резерв і тривоги; має свій db_lock. Годинник читаємо через self.clock: його підміняють.
+        self.journal = Journal(db_path, standby=standby, replay=replay, clock=lambda: self.clock())
+        self.write_wait_s = write_wait_s
+        self._writer = JournalWriter(self._persist)   # те, що скан пише в сховище, виконує окремий потік
 
     # --- те, що живе в журналі, але читається (а db і alerts у тестах і підміняються) через Engine
     @property
@@ -134,18 +140,18 @@ class Engine:
         """Стає лідером: відкриває справжній файл БД, захоплює запобіжник epoch у самому файлі (FencedError, якщо там уже новіший),
         дописує тривоги, підняті без оренди (failover=1). Той самий epoch удруге дозволений: лідер, що повернувся до Redis."""
         db = open_leader_db(target, epoch)   # без замка: чекати на сховище не мають ні сканування, ні прийом
-        with self.lock:
+        with self.journal.db_lock:
             self.journal.adopt(db, epoch)
 
     def deactivate(self) -> None:
         """Більше не лідер: назад на :memory:. Тривоги далі йдуть у pending і показуються, але нічого не пишеться у файл."""
-        with self.lock:
+        with self.journal.db_lock:
             self.journal.deactivate()
 
     def fence(self) -> None:
         """Перевірка перед записом: чинна ли ще наша епоха у файлі. NotActiveError, якщо ми не лідер; FencedError (і перехід у
         резерв), якщо у файлі новіший epoch. Без HA (epoch None) нічого не робить."""
-        with self.lock:
+        with self.journal.db_lock:
             self.journal.check()
 
     # --- вхід
@@ -161,10 +167,7 @@ class Engine:
         self.watch.clear()
         self.max_level.clear()
         if self.replay is not None:
-            try:
-                self.replay.flush()
-            except Exception:
-                log.exception("не вдалося дописати запис відтворення перед скиданням")
+            self._writer.submit(ScanWork(reset_replay=True))   # дописує потік запису, після всього, що вже в черзі
         self.t0 = self.clock()
 
     def _build_tracker(self, sensors: list[Sensor], first_id: int = 1) -> Tracker:
@@ -230,6 +233,8 @@ class Engine:
 
     # --- скан
     def tick(self) -> list[Alert]:
+        """Один скан. Під self.lock лише памʼять; запис віддається потоку запису, чекаємо на нього вже без замка."""
+        work = ScanWork()
         with self.lock:
             buffered, heard = self.intake.drain()
             now = self.clock()
@@ -240,24 +245,54 @@ class Engine:
             ages = [min(max(now - ts, 0.0), self.scan_dt) for _, _, ts in buffered]
             self.tracker.step(t, [(name, z) for name, z, _ in buffered], heard=heard, down=down, ages=ages)
             self.watch.assign_idents(self.intake.take_idents(), self.tracker.tracks, self.sensors)
-            self.journal.backfill_models(self.watch.idents, self.watch.identity)
+            work.idents = {tid: self.watch.identity(tid) for tid in self.watch.idents}   # знімок для backfill_models
             self.watch.update_dives(t, self.tracker.tracks, self.ground)
             self.watch.track_losses(t, self.tracker.confirmed(), down=down, sensors=self.sensors, ground=self.ground,
                                     zones=self.zones, min_age_s=self.min_age_s)
             for k, v in self.tracker.dropped.items():
                 self.stats[k] += v
             self.stats["scans"] += 1
-            self.journal.retry_pending()
-            alerts = self._evaluate(t)
-            self._record_replay(alerts)
-            return alerts
+            alerts = work.alerts = self._evaluate(t)
+            if self.replay is not None:
+                try:
+                    work.replay = (self.clock(), self._replay_frame(), self._replay_setup() if alerts else None)
+                except Exception:
+                    log.exception("запис для відтворення інцидентів не вдався")
+            idle = self._writer.submit(work)
+        # Поки потік зайнятий попередніми сканами, не чекаємо зовсім: інакше кожен скан платив би за зависле сховище
+        if idle and work.done.wait(self.write_wait_s) and work.error is not None:
+            raise work.error
+        return alerts
 
-    def _record_replay(self, alerts: list[Alert]) -> None:
-        """Кадр для відтворення інцидентів (під self.lock). Збій запису лише в лог: трекінг від нього не залежить."""
-        if self.replay is None:
+    def flush_writes(self, timeout: float) -> bool:
+        """True, якщо все, що скани віддали на запис, виконано в межах timeout."""
+        return self._writer.flush(timeout)
+
+    def close(self) -> None:
+        """Зупинка сервісу: дописати чергу (не довше кількох секунд, якщо сховище зависло)."""
+        self._writer.close()
+
+    def _persist(self, work: ScanWork) -> None:
+        """У потоці запису. Порядок той самий, що був у скані: моделі, дописування pending, нові тривоги, відтворення."""
+        with self.journal.db_lock:
+            if work.reset_replay and self.replay is not None:
+                try:
+                    self.replay.flush()
+                except Exception:
+                    log.exception("не вдалося дописати запис відтворення перед скиданням")
+            self.journal.backfill_models(work.idents, work.idents.__getitem__)
+            self.journal.retry_pending()
+            if work.alerts:
+                self.journal.record(work.alerts)
+            self._record_replay(work)
+
+    def _record_replay(self, work: ScanWork) -> None:
+        """Кадр для відтворення інцидентів (у потоці запису). Збій запису лише в лог: трекінг від нього не залежить."""
+        if self.replay is None or work.replay is None:
             return
+        ts, frame, setup = work.replay
         try:
-            self.replay.on_scan(self.clock(), self._replay_frame, alerts if self.active else [], self._replay_setup)
+            self.replay.on_scan(ts, lambda: frame, work.alerts if self.active else [], lambda: setup or {})
         except StoreError:
             pass   # сховище недоступне: це вже в логу один раз (GuardedDb), стек на кожен скан не потрібен
         except Exception:
@@ -307,7 +342,7 @@ class Engine:
                                    "model": ident["model"], "model_name": ident["model_name"], "side": ident["side"],
                                    "id": 0, "status": "new", "reviewed_by": None, "reviewed_at": None, "review_note": None})
         if new_alerts:
-            self.journal.record(new_alerts)
+            self.journal.show(new_alerts)
         alive = {tr.id for tr in self.tracker.tracks}
         for tid in list(self.max_level):
             if tid not in alive:
@@ -321,12 +356,12 @@ class Engine:
         """Записує рішення оператора (і в історію, і в сам рядок журналу). None, якщо такого інциденту нема.
         Нічого не пригнічує: max_level, трекер і зони не чіпаються. Якщо передано `audit`, рядок журналу дій іде в тій самій
         транзакції: збій відкочує все, памʼять не змінюється, піднімається AuditError (рішення без сліду не буває)."""
-        with self.lock:
+        with self.journal.db_lock:
             return self.journal.review(incident_id, status, by, note, audit)
 
     def incident_stats(self, since_ts: float | None = None) -> list[dict[str, Any]]:
         """Кількість інцидентів за зоною й статусом (NULL = new); since_ts відсікає старіші."""
-        with self.lock:
+        with self.journal.db_lock:
             return self.journal.stats(since_ts)
 
     # --- вихід

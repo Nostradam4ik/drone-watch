@@ -57,7 +57,7 @@ from dronewatch.service.dashboard_web import (
     same_origin_guard,
 )
 from dronewatch.service.demo import DemoSource, make_sensors
-from dronewatch.service.engine import Alert, Engine, SensorStatus, Zone
+from dronewatch.service.engine import PG_WRITE_WAIT_S, Alert, Engine, SensorStatus, Zone
 from dronewatch.service.ha import HaState
 from dronewatch.service.mqtt_in import MqttIngest
 from dronewatch.service.occlusion import Buildings, LineOfSight, load_trees
@@ -166,7 +166,8 @@ def build_engine(cfg: config.Config, sensors: list[Sensor], db_path: str, zones:
                   max_events_per_sensor=cfg.max_events_per_sensor_scan, max_tracks=cfg.max_tracks, auth=auth,
                   origin=(cfg.origin.lat, cfg.origin.lon),
                   replay=ReplayOptions(cfg.replay.before_s, cfg.replay.after_s, cfg.replay.step_s, cfg.replay.retention_days)
-                  if cfg.replay.enabled else None, standby=standby, terrain=terrain, terrain_error=terrain_error)
+                  if cfg.replay.enabled else None, standby=standby, terrain=terrain, terrain_error=terrain_error,
+                  write_wait_s=PG_WRITE_WAIT_S if cfg.storage.backend == "postgres" else None)
 
 
 def build_mqtt(cfg: config.Config, engine: Engine) -> MqttIngest | None:
@@ -330,6 +331,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         runtime.mqtt.stop()
     if runtime.ha:
         runtime.ha.shutdown()
+    runtime.engine.close()
 
 
 def redis_client(cfg: config.Config, url: str | None) -> Any:
