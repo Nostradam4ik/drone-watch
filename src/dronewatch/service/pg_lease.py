@@ -71,8 +71,11 @@ class PgLeaseStore:
 
     def renew(self, owner: str, epoch: int, ttl_ms: int) -> bool:
         def tx(db: Db) -> bool:
-            cur = db.execute(f"UPDATE ha_lease SET expires_at = {_NOW_PLUS} "
-                             "WHERE id = 1 AND owner = ? AND epoch = ? AND expires_at > clock_timestamp()",
+            # Поновлення не чекає на репліку: інакше зникла синхронна репліка (десятки секунд) спалювала б оренду лідера, який
+            # живий. Безпеку тримає epoch у ha_epoch (його піднімає acquire, а він синхронний), а не час оренди.
+            db.execute("SET LOCAL synchronous_commit = local")
+            # Умови expires_at немає: оренда, що сплила, але нікому не дісталась, лишається нашою. Хто її взяв, змінив owner і epoch.
+            cur = db.execute(f"UPDATE ha_lease SET expires_at = {_NOW_PLUS} WHERE id = 1 AND owner = ? AND epoch = ?",
                              (ttl_ms, owner, epoch))
             ok = cur.rowcount == 1
             db.commit()
@@ -81,7 +84,8 @@ class PgLeaseStore:
 
     def release(self, owner: str, epoch: int) -> None:
         def tx(db: Db) -> None:
-            db.execute("UPDATE ha_lease SET expires_at = to_timestamp(0) WHERE id = 1 AND owner = ? AND epoch = ?",
+            # owner порожній: запізніле поновлення цього ж лідера не оживить звільнену оренду (acquire бере її як вільну)
+            db.execute("UPDATE ha_lease SET owner = '', expires_at = to_timestamp(0) WHERE id = 1 AND owner = ? AND epoch = ?",
                        (owner, epoch))
             db.commit()
         self._run(tx)

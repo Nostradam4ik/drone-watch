@@ -87,6 +87,10 @@ without extra tracks or alerts).
 - **PostgreSQL failover takes about 20 s** (`ttl: 20`); losing the synchronous replica stops writes for about another 10-25 s,
   until Patroni removes it; Redis about 5-15 s. Redis unavailable: dashboard login returns 503 (fail-closed), alert recording is
   not affected. PostgreSQL unavailable: scanning continues, alerts stay on screen and are written once the database is back.
+- **While the synchronous replica is gone**, scanning, the dashboard and `/readyz` keep answering, and the leader does not change:
+  the lease renewal does not wait for the replica (`synchronous_commit = local` for that one statement; taking the lease stays
+  synchronous, and the epoch in `ha_epoch` is what fences an old leader). An alert raised in that time is on screen at once with
+  id 0 and is written when the database answers; if the process is killed meanwhile, the alerts still waiting are lost.
 - **Losing the witness**: the 2 of 3 quorum remains and everything works; losing one more node leaves the system without failover
   (as it should).
 - **`ca.key` offline**: it is only needed to issue a certificate for a new node. Reissuing certificates = new files in `./certs`

@@ -1,4 +1,6 @@
 """Оренда лідера й запобіжник epoch у PostgreSQL: один виграє, термін за годинником БД, старий лідер не пише."""
+import contextlib
+import os
 import threading
 import time
 
@@ -103,8 +105,71 @@ def test_renew_rules(store):
     assert lease.renew("a", epoch, 5000) is True
     assert lease.renew("b", epoch, 5000) is False
     assert lease.renew("a", epoch + 1, 5000) is False
+
+
+def test_renew_of_expired_but_untaken_lease_keeps_it_ours(store):
+    """Поновлення зависло довше за ttl, але інший оренду не брав: лишаємось лідером, epoch той самий (без зайвого стрибка)."""
+    lease = PgLeaseStore(store)
+    epoch = lease.acquire("a", 5000)
+    assert epoch is not None
     expire_lease(store)
-    assert lease.renew("a", epoch, 5000) is False   # прострочену не продовжуємо
+    assert lease.renew("a", epoch, 5000) is True
+    assert PgLeaseStore(store).acquire("b", 5000) is None   # оренда знову чинна
+    db = store.connect()
+    assert db.execute("SELECT epoch FROM ha_epoch").fetchone()[0] == epoch
+
+
+def test_renew_fails_once_another_took_the_expired_lease(store):
+    lease = PgLeaseStore(store)
+    epoch = lease.acquire("a", 5000)
+    assert epoch is not None
+    expire_lease(store)
+    assert PgLeaseStore(store).acquire("b", 5000) == epoch + 1
+    assert lease.renew("a", epoch, 5000) is False
+
+
+def test_late_renew_cannot_revive_a_released_lease(store):
+    lease = PgLeaseStore(store)
+    epoch = lease.acquire("a", 5000)
+    assert epoch is not None
+    lease.release("a", epoch)
+    assert lease.renew("a", epoch, 5000) is False
+    assert PgLeaseStore(store).acquire("b", 5000) == epoch + 1
+
+
+@contextlib.contextmanager
+def ghost_sync_replica():
+    """Сервер вимагає підтвердження від репліки, якої нема: звичайний commit висить, як при зниклій синхронній репліці."""
+    import psycopg
+    with psycopg.connect(os.environ["DRONEWATCH_TEST_PG_DSN"], autocommit=True) as admin:
+        admin.execute("ALTER SYSTEM SET synchronous_standby_names = 'ghost'")
+        admin.execute("SELECT pg_reload_conf()")
+        try:
+            time.sleep(0.5)
+            yield
+        finally:
+            admin.execute("ALTER SYSTEM RESET synchronous_standby_names")
+            admin.execute("SELECT pg_reload_conf()")
+
+
+def _within(seconds: float, fn) -> bool:
+    done = threading.Event()
+    threading.Thread(target=lambda: (fn(), done.set()), daemon=True).start()
+    return done.wait(seconds)
+
+
+def test_renew_does_not_wait_for_a_replica_but_acquire_and_data_do(store):
+    lease = PgLeaseStore(store)
+    epoch = lease.acquire("a", 60000)
+    assert epoch is not None
+    with ghost_sync_replica():
+        def plain_commit() -> None:
+            db = store.connect()
+            db.execute("CREATE TABLE IF NOT EXISTS probe (x int)")
+            db.commit()
+        assert not _within(1.5, plain_commit)   # контроль: звичайний commit справді висить
+        assert _within(2.0, lambda: lease.renew("a", epoch, 60000))   # а поновлення оренди ні
+        assert not _within(1.5, lambda: expire_lease(store))   # а зміни, зокрема захоплення оренди, лишаються синхронними
 
 
 def test_release_then_acquire_increments_epoch(store):
