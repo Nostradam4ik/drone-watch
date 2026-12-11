@@ -94,6 +94,11 @@ pistes ni alertes en trop).
   10-25 s de plus, le temps que Patroni la retire ; Redis environ 5-15 s. Redis indisponible : la connexion au tableau de bord
   renvoie 503 (fail-closed), l'enregistrement des alertes n'est pas touché. PostgreSQL indisponible : l'analyse continue, les
   alertes restent à l'écran et sont écrites au retour de la base.
+- **Tant que la réplique synchrone est absente**, l'analyse, le tableau de bord et `/readyz` continuent de répondre et le leader ne
+  change pas : le renouvellement du bail n'attend pas la réplique (`synchronous_commit = local` pour cette seule requête ; la prise
+  du bail reste synchrone, et c'est l'epoch de `ha_epoch` qui écarte un ancien leader). Une alerte levée à ce moment est tout de
+  suite à l'écran avec l'id 0 et s'écrit quand la base répond ; si le processus est tué entre-temps, les alertes encore en attente
+  sont perdues.
 - **Perte du témoin** : le quorum 2 sur 3 demeure, tout fonctionne ; la perte d'un nœud supplémentaire laisse le système sans
   basculement (comme il se doit).
 - **`ca.key` hors ligne** : elle ne sert qu'à émettre le certificat d'un nouveau nœud. Réémettre les certificats = nouveaux
