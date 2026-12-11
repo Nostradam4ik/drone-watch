@@ -4,7 +4,7 @@ import sqlite3
 
 import pytest
 
-from dronewatch.service import engine as engine_mod
+from dronewatch.service import journal as journal_mod
 from dronewatch.service.engine import Engine, Zone
 from dronewatch.service.ha import FencedError, NotActiveError
 from test_identification import Clock, events_for, make_engine
@@ -96,9 +96,9 @@ def test_activate_flushes_pending_with_failover_flag(tmp_path):
 
 def test_pending_capped_keeps_newest(tmp_path):
     eng = make(tmp_path, standby=True)
-    eng._stash_pending([{"track_id": i} for i in range(engine_mod.MAX_PENDING + 5)])
-    assert len(eng.pending) == engine_mod.MAX_PENDING
-    assert eng.pending[-1]["track_id"] == engine_mod.MAX_PENDING + 4
+    eng.journal.stash([{"track_id": i} for i in range(journal_mod.MAX_PENDING + 5)])
+    assert len(eng.pending) == journal_mod.MAX_PENDING
+    assert eng.pending[-1]["track_id"] == journal_mod.MAX_PENDING + 4
 
 
 def test_review_inactive_raises_not_active(tmp_path):
@@ -193,7 +193,7 @@ def test_activate_drops_stale_pending(tmp_path):
     eng = make(tmp_path, standby=True)
     run_until_alert(eng)
     for a in eng.pending:
-        a["ts"] -= engine_mod.MAX_PENDING_AGE_S + 100
+        a["ts"] -= journal_mod.MAX_PENDING_AGE_S + 100
     eng.activate(str(tmp_path / "ha.db"), 1)
     assert rows(tmp_path / "ha.db", "SELECT count(*) FROM incidents")[0][0] == 0 and eng.pending == []
 
