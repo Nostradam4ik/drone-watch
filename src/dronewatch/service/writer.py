@@ -95,9 +95,9 @@ class JournalWriter:
                 work.error = e
                 log.error("запис скану не вдався: %s", type(e).__name__, exc_info=e)
             finally:
-                work.done.set()
                 with self._cond:
                     self._running = False
                     if not self._queue:
                         self._overflowed = False
+                    work.done.set()   # після _running: хто дочекався, при наступному submit бачить вільний потік
                     self._cond.notify_all()

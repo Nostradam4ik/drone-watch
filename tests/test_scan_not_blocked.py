@@ -135,6 +135,17 @@ def test_reset_while_behind_finishes_old_replays(tmp_path):
     eng.close()
 
 
+def test_unbounded_wait_holds_even_when_writer_is_busy(tmp_path):
+    eng = build(tmp_path, write_wait_s=None, replay=ReplayOptions())
+    flush = eng.replay.flush
+    eng.replay.flush = lambda: (time.sleep(0.3), flush())[1]   # скидання ще пишеться, коли приходить наступний скан
+    eng.reset()
+    started = time.monotonic()
+    eng.tick()
+    assert time.monotonic() - started >= 0.25
+    eng.close()
+
+
 def test_review_of_unsaved_alert_finds_nothing(tmp_path):
     eng = build(tmp_path, write_wait_s=None)
     assert eng.review_incident(0, "confirmed", "op") is None

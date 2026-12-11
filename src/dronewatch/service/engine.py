@@ -259,8 +259,9 @@ class Engine:
                 except Exception:
                     log.exception("запис для відтворення інцидентів не вдався")
             idle = self._writer.submit(work)
-        # Поки потік зайнятий попередніми сканами, не чекаємо зовсім: інакше кожен скан платив би за зависле сховище
-        if idle and work.done.wait(self.write_wait_s) and work.error is not None:
+        # З обмеженим очікуванням: поки потік зайнятий попередніми сканами, не чекаємо зовсім, інакше кожен скан платив би за
+        # зависле сховище. Без обмеження чекаємо завжди.
+        if (idle or self.write_wait_s is None) and work.done.wait(self.write_wait_s) and work.error is not None:
             raise work.error
         return alerts
 

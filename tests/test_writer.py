@@ -99,3 +99,21 @@ def test_close_with_stuck_handler_returns():
 
 def test_close_without_submit_is_a_noop():
     JournalWriter(lambda item: None).close()
+
+
+class LingeringEvent(threading.Event):
+    """Після set() потік, що її виставив, ще трохи стоїть: у цей час прокидається той, хто чекав."""
+
+    def set(self) -> None:
+        super().set()
+        time.sleep(0.2)
+
+
+def test_done_means_the_writer_is_free_again():
+    w = JournalWriter(lambda item: None)
+    first = work("a")
+    first.done = LingeringEvent()
+    w.submit(first)
+    assert first.done.wait(2)
+    assert w.submit(work("b")) is True
+    w.close()
