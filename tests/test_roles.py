@@ -391,7 +391,7 @@ def test_audit_read_limit_is_clamped(demo_client):
 def test_audit_read_limit_has_a_ceiling_of_1000(demo_client):
     from dronewatch.service.audit import AuditEntry
     audit, eng = _audit(demo_client), demo_client.app.state.runtime.engine
-    with eng.lock:   # 1100 рядків одним комітом: швидше, ніж 1100 разів append
+    with eng.journal.db_lock:   # 1100 рядків одним комітом: швидше, ніж 1100 разів append
         for i in range(1100):
             audit.append_locked(AuditEntry("bulk", "admin", "layout_save", f"n={i}", "ok", "1.2.3.4"))
         eng.db.commit()
