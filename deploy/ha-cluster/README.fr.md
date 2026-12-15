@@ -4,7 +4,7 @@
 
 Basculement automatique sans split-brain sur **deux VPS (A, B) plus une troisième petite machine témoin (W)**, entièrement
 auto-hébergé : PostgreSQL sous Patroni, etcd, Redis avec Sentinel, un broker MQTT sur chaque nœud et une copie du service sur
-chaque nœud. Conception et décisions : `docs/superpowers/specs/2026-11-24-ha-v2-postgres-design.md`. Un cluster de deux machines
+chaque nœud. Un cluster de deux machines
 ne peut pas basculer automatiquement et sans risque : Patroni (etcd) et Sentinel décident à la majorité des voix, ils sont donc
 trois. Le témoin ne détient aucune donnée, seulement deux processus de service.
 
