@@ -158,3 +158,17 @@ def test_service_bounds_the_wait_only_for_postgres(backend, expected):
     cfg = cfg.model_copy(update={"storage": cfg.storage.model_copy(update={"backend": backend})})
     eng = build_engine(cfg, list(make_engine(Clock()).sensors.values()), ":memory:")
     assert eng.write_wait_s == expected
+
+
+def test_write_error_is_counted_even_when_the_scan_did_not_wait(tmp_path):
+    eng = build(tmp_path, write_wait_s=0.05)
+
+    def slow_failure(alerts):
+        time.sleep(0.3)   # скан за 0,05 с не дочекається
+        raise RuntimeError("диск")
+
+    eng.journal.record = slow_failure
+    run_until_alert(eng)
+    assert eng.flush_writes(5)
+    assert eng.stats["write_errors"] == 1 and eng.stats["scan_errors"] == 0
+    eng.close()
