@@ -38,8 +38,9 @@ def _merge(old: ScanWork, new: ScanWork) -> None:
 
 
 class JournalWriter:
-    def __init__(self, handle: Callable[[ScanWork], None], *, max_backlog: int = 240) -> None:
-        self._handle, self._max = handle, max_backlog
+    def __init__(self, handle: Callable[[ScanWork], None], *, max_backlog: int = 240,
+                 on_error: Callable[[BaseException], None] | None = None) -> None:
+        self._handle, self._max, self._on_error = handle, max_backlog, on_error
         self._queue: deque[ScanWork] = deque()
         self._cond = threading.Condition()
         self._thread: threading.Thread | None = None
@@ -94,6 +95,11 @@ class JournalWriter:
             except BaseException as e:   # потік мусить жити далі: інакше жодна наступна тривога не запишеться
                 work.error = e
                 log.error("запис скану не вдався: %s", type(e).__name__, exc_info=e)
+                if self._on_error is not None:   # без жодних замків запису: обробник може брати замок рушія
+                    try:
+                        self._on_error(e)
+                    except Exception:
+                        log.exception("лічильник збоїв запису не спрацював")
             finally:
                 with self._cond:
                     self._running = False

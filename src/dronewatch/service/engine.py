@@ -87,12 +87,13 @@ class Engine:
         self.max_level: dict[int, Level] = {}   # track_id -> найвищий рівень, що вже дав тривогу
         self.stats: dict[str, int] = dict.fromkeys(
             ("events_in", "events_rejected", "events_unauthorized", "events_dropped", "heartbeats", "scans",
-             "scan_errors", "tracks_capped", "bearings_truncated"), 0)
+             "scan_errors", "write_errors", "tracks_capped", "bearings_truncated"), 0)
         self.calibration: dict[str, Any] = {"done": False, "note": "не виконано"}
         # Сховище, роль лідер/резерв і тривоги; має свій db_lock. Годинник читаємо через self.clock: його підміняють.
         self.journal = Journal(db_path, standby=standby, replay=replay, clock=lambda: self.clock())
         self.write_wait_s = write_wait_s
-        self._writer = JournalWriter(self._persist)   # те, що скан пише в сховище, виконує окремий потік
+        # те, що скан пише в сховище, виконує окремий потік; збій запису йде в stats.write_errors, навіть коли скан його не чекав
+        self._writer = JournalWriter(self._persist, on_error=lambda _e: self.count("write_errors"))
 
     # --- те, що живе в журналі, але читається (а db і alerts у тестах і підміняються) через Engine
     @property
@@ -222,7 +223,7 @@ class Engine:
         screened = screen(events, now, sensors=lambda: self.sensors, auth=self.auth, max_per_sensor=self.max_events_per_sensor,
                           trusted=trusted)
         with self.lock:
-            accepted, dropped = self.intake.commit(screened, now, max_per_sensor=self.max_events_per_sensor)
+            accepted, dropped = self.intake.commit(screened, now, max_per_sensor=self.max_events_per_sensor, sensors=self.sensors)
             self.stats["events_in"] += accepted
             self.stats["heartbeats"] += len(screened.beats)
             self.stats["events_rejected"] += screened.invalid
