@@ -110,13 +110,17 @@ class Intake:
         self.heard: set[str] = set()            # датчики, що озивалися з попереднього скану
         self.last_seen: dict[str, float] = {}   # sensor_id -> час, коли від датчика востаннє щось прийшло (подія або heartbeat)
 
-    def commit(self, screened: Screened, now: float, *, max_per_sensor: int) -> tuple[int, int]:
-        """Кладе перевірений пакет у буфер. Повертає (прийнято вимірювань, відкинуто стелею разом із відкинутими при перевірці)."""
+    def commit(self, screened: Screened, now: float, *, max_per_sensor: int,
+               sensors: Mapping[str, Sensor]) -> tuple[int, int]:
+        """Кладе перевірений пакет у буфер. Повертає (прийнято вимірювань, відкинуто стелею разом із відкинутими при перевірці).
+        sensors: розстановка зараз (під замком рушія). Перевірка пакета йшла поза замком, тож датчик міг зникнути між нею й
+        кладенням: його події й heartbeat відкидаються, інакше скан упав би на невідомому датчику."""
         dropped, accepted = screened.dropped, 0
         for sid in screened.beats:
-            self._mark(sid, now)
+            if sid in sensors:
+                self._mark(sid, now)
         for i, z in enumerate(screened.parsed):
-            if self.buf_count[z[0]] >= max_per_sensor:   # остаточна перевірка: буфер спільний між потоками
+            if z[0] not in sensors or self.buf_count[z[0]] >= max_per_sensor:   # остаточна перевірка: буфер і розстановка спільні
                 dropped += 1
                 continue
             self.buf_count[z[0]] += 1

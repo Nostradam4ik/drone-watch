@@ -73,7 +73,7 @@ def register(kind: str, position: Sequence[float], ts: Floats, z: Floats, path: 
 
     def residuals(p: Floats, idx: NDArray[np.intp]) -> tuple[Floats, NDArray[np.bool_]]:
         """(нев'язки (n, dim) у фізичних одиницях, чи був еталон)."""
-        par = dict(zip(names, p))
+        par = dict(zip(names, p, strict=True))
         s = base + np.array([par["east_m"], par["north_m"], 0.0])
         arrive = ts[idx] - latency_s - par["clock_s"]
         emit = arrive
@@ -121,6 +121,7 @@ def register(kind: str, position: Sequence[float], ts: Floats, z: Floats, path: 
         r = residuals(q, idx)[0]
         return {f: float(np.sqrt(np.mean(r[:, k] ** 2))) for k, f in enumerate(fields)}
 
-    return Registration(value={n: float(v) for n, v in zip(names, p)}, std={n: float(v) for n, v in zip(names, std)},
-                        determined={n: bool(v <= NEEDED[n]) for n, v in zip(names, std)}, used=len(idx), total=len(ts),
+    return Registration(value={n: float(v) for n, v in zip(names, p, strict=True)},
+                        std={n: float(v) for n, v in zip(names, std, strict=True)},
+                        determined={n: bool(v <= NEEDED[n]) for n, v in zip(names, std, strict=True)}, used=len(idx), total=len(ts),
                         rms_before=rms(np.zeros(len(names))), rms_after=rms(p))

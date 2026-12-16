@@ -3,9 +3,8 @@
 *[Version française](README.fr.md)*
 
 Automatic failover without split-brain on **two VPS (A, B) plus a third tiny witness machine (W)**, all self-hosted: PostgreSQL
-under Patroni, etcd, Redis with Sentinel, an MQTT broker on each node and a copy of the service on each node. Design and
-decisions: `docs/superpowers/specs/2026-11-24-ha-v2-postgres-design.md`. A two-machine cluster cannot fail over automatically
-and safely: Patroni (etcd) and Sentinel decide by majority vote, so there are three of them. The witness holds no data, only two
+under Patroni, etcd, Redis with Sentinel, an MQTT broker on each node and a copy of the service on each node. A two-machine
+cluster cannot fail over automatically and safely: Patroni (etcd) and Sentinel decide by majority vote, so there are three of them. The witness holds no data, only two
 service processes.
 
 ```
