@@ -338,7 +338,7 @@ thread and the scan loop. Events are validated outside the lock, and a batch ent
 The buffer is bounded: `max_events_per_sensor_scan` events per sensor per scan (default 150), `max_tracks` tracks (200), at most
 30 bearings per sensor per scan go into triangulation, and one `POST /api/events` holds at most 1000 events (otherwise 422).
 Events above the caps are dropped and counted (`stats.events_dropped`, `tracks_capped`, `bearings_truncated`), and the dashboard
-shows an overload badge.
+shows an overload badge. A failed write of a scan to the database is counted in `stats.write_errors` and logged.
 
 Without the caps, 300 random events per sensor made a scan take up to 27 s with a `scan_dt` of 0.5 s; with them the worst
 measured scan was about 1.1–1.5 s. After optimising the gating (analytic Jacobian; `S`, `S⁻¹` and `ln det S` computed once per

@@ -23,7 +23,7 @@ import json
 import math
 import re
 import sys
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -122,7 +122,9 @@ def simulate_recording(*, targets: str = "swarm", realistic: bool = False, durat
     (sim.bird_targets) у колі дальності радарів; в еталоні вони з kind=bird."""
     sensors = default_sensors(realistic)
     by_name = {s.name: s for s in sensors}
-    tg: list[Target] = {"swarm": swarm_targets, "base": default_targets, "maneuver": maneuver_targets, "none": list}[targets]()
+    makers: dict[str, Callable[[], list[Target]]] = {"swarm": swarm_targets, "base": default_targets,
+                                                    "maneuver": maneuver_targets, "none": list}
+    tg: list[Target] = makers[targets]()
     if birds_per_hour > 0:
         tg += bird_targets(duration, birds_per_hour, radius=reach_m(sensors, "radar"), seed=seed)
     kinds = {x.name: x.kind for x in tg}

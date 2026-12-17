@@ -55,7 +55,7 @@ def evaluate(scenario, seed, verbose=False):
         if conf and names:
             cost = np.array([[np.linalg.norm(tr.x[:3] - truth[n]) for n in names] for tr in conf])
             rows, cols = linear_sum_assignment(cost)
-            for i, j in zip(rows, cols):
+            for i, j in zip(rows, cols, strict=True):
                 if cost[i, j] <= MATCH_GATE:
                     tr, n = conf[i], names[j]
                     matched_tracks.add(i)

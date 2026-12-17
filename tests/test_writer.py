@@ -117,3 +117,23 @@ def test_done_means_the_writer_is_free_again():
     assert first.done.wait(2)
     assert w.submit(work("b")) is True
     w.close()
+
+
+def test_error_callback_runs_and_its_own_failure_does_not_kill_the_thread():
+    seen: list[BaseException] = []
+
+    def handle(item: ScanWork) -> None:
+        if item.alerts == ["bad"]:
+            raise RuntimeError("диск")
+
+    def on_error(e: BaseException) -> None:
+        seen.append(e)
+        raise ValueError("лічильник зламався")
+
+    w = JournalWriter(handle, on_error=on_error)
+    w.submit(work("bad"))
+    good = work("good")
+    w.submit(good)
+    assert w.flush(2) is True
+    assert len(seen) == 1 and isinstance(seen[0], RuntimeError) and good.done.is_set()
+    w.close()

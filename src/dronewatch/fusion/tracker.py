@@ -67,8 +67,9 @@ class Track:
 
     def _combine(self) -> None:
         """Моментне злиття моделей у єдиний стан x, P (його бачать gating і решта коду)."""
-        self.x = sum(m * x for m, (x, _) in zip(self.mu, self.models))
-        self.P = sum(m * (P + np.outer(x - self.x, x - self.x)) for m, (x, P) in zip(self.mu, self.models))
+        self.x = sum((m * x for m, (x, _) in zip(self.mu, self.models, strict=True)), np.zeros_like(self.x))
+        self.P = sum((m * (P + np.outer(x - self.x, x - self.x)) for m, (x, P) in zip(self.mu, self.models, strict=True)),
+                     np.zeros_like(self.P))
 
     def predict(self, dt: float) -> None:
         """IMM: змішування моделей за матрицею переходів, потім предикція кожної зі своїм шумом."""
@@ -76,8 +77,8 @@ class Track:
         mixed = []
         for j in range(len(Q_MODELS)):
             w = TRANS[:, j] * self.mu / c[j]                   # P(модель i була | зараз j)
-            x0 = sum(wi * x for wi, (x, _) in zip(w, self.models))
-            P0 = sum(wi * (P + np.outer(x - x0, x - x0)) for wi, (x, P) in zip(w, self.models))
+            x0 = sum(wi * x for wi, (x, _) in zip(w, self.models, strict=True))
+            P0 = sum(wi * (P + np.outer(x - x0, x - x0)) for wi, (x, P) in zip(w, self.models, strict=True))
             F, Q = cv_matrices(dt, Q_MODELS[j])
             mixed.append((F @ x0, F @ P0 @ F.T + Q))
         self.models, self.mu = mixed, c
@@ -290,7 +291,7 @@ class Tracker:
                 inside = d2 <= thr
                 cost[i, inside] = c[inside]
             rows, cols = linear_sum_assignment(cost)
-            for i, j in zip(rows, cols):
+            for i, j in zip(rows, cols, strict=True):
                 if cost[i, j] < BIG:
                     self._learn_bias(s, tracks[i], zs[j], float(ages[j]))
                     tracks[i].update(s, zs[j], t, float(ages[j]))
@@ -312,7 +313,7 @@ class Tracker:
             for i, tr in enumerate(tracks):
                 d2, c = tr.gate_costs(s, Z, A)
                 cost[i, d2 <= thr] = c[d2 <= thr]
-            hits = [(i, j) for i, j in zip(*linear_sum_assignment(cost)) if cost[i, j] < BIG]
+            hits = [(i, j) for i, j in zip(*linear_sum_assignment(cost), strict=True) if cost[i, j] < BIG]
             if not hits:
                 break
             for i, j in hits:
@@ -340,7 +341,7 @@ class Tracker:
         R = np.array([zs[j] for j in free])
         ce, se = np.cos(R[:, 2]), np.sin(R[:, 2])
         where = s.pos + R[:, :1] * np.column_stack([ce * np.cos(R[:, 1]), ce * np.sin(R[:, 1]), se])
-        place = dict(zip(free, where))
+        place = dict(zip(free, where, strict=True))
         while free:
             j = free.pop(0)
             if len(self.tracks) >= self.max_tracks:
@@ -383,7 +384,7 @@ class Tracker:
             tr.assume_fast(t)
             d2, c = tr.gate_costs(s, Z, ages)
             cost[i, d2 <= thr] = c[d2 <= thr]
-        taken: dict[int, int] = {i: j for i, j in zip(*linear_sum_assignment(cost)) if cost[i, j] < BIG}
+        taken: dict[int, int] = {i: j for i, j in zip(*linear_sum_assignment(cost), strict=True) if cost[i, j] < BIG}
         for i, tr in enumerate(young):
             if i in taken:
                 tr.update(s, zs[taken[i]], t, float(ages[taken[i]]), passes=3)

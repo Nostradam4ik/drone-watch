@@ -361,7 +361,8 @@ seule acquisition.
 Le tampon est borné : `max_events_per_sensor_scan` événements par capteur et par balayage (150 par défaut), `max_tracks` pistes
 (200), 30 relèvements au plus par capteur et par balayage pour la triangulation, et un `POST /api/events` contient au plus 1000
 événements (sinon 422). Au-delà, les événements sont écartés et comptés (`stats.events_dropped`, `tracks_capped`,
-`bearings_truncated`), et le tableau de bord affiche un badge de surcharge.
+`bearings_truncated`), et le tableau de bord affiche un badge de surcharge. Un échec d'écriture d'un scan dans la base est compté dans
+`stats.write_errors` et journalisé.
 
 Sans ces plafonds, 300 événements aléatoires par capteur faisaient durer un balayage 27 s pour un `scan_dt` de 0,5 s ; avec eux, le pire
 balayage mesuré était d'environ 1,1 à 1,5 s. Après optimisation du fenêtrage (jacobienne analytique ; `S`, `S⁻¹` et `ln det S`
