@@ -67,8 +67,9 @@ class Track:
 
     def _combine(self) -> None:
         """Моментне злиття моделей у єдиний стан x, P (його бачать gating і решта коду)."""
-        self.x = sum(m * x for m, (x, _) in zip(self.mu, self.models, strict=True))
-        self.P = sum(m * (P + np.outer(x - self.x, x - self.x)) for m, (x, P) in zip(self.mu, self.models, strict=True))
+        self.x = sum((m * x for m, (x, _) in zip(self.mu, self.models, strict=True)), np.zeros_like(self.x))
+        self.P = sum((m * (P + np.outer(x - self.x, x - self.x)) for m, (x, P) in zip(self.mu, self.models, strict=True)),
+                     np.zeros_like(self.P))
 
     def predict(self, dt: float) -> None:
         """IMM: змішування моделей за матрицею переходів, потім предикція кожної зі своїм шумом."""
