@@ -131,13 +131,20 @@ class Target:
     kind='bird': птах, його бачить лише радар (див. bird_targets)."""
 
     def __init__(self, name: str, waypoints: Waypoints | Floats, model: str | None = None, *, kind: Literal["drone", "bird"] = "drone",
-                 rel: float | None = None) -> None:
+                 rel: float | None = None, loud: float = 1.0, radio: float = 1.0) -> None:
         self.name = name
         self.model = model   # ключ моделі з service/catalog.py, яку «розпізнає» RF-датчик; None = без ідентифікації
         self.kind = kind
         # відносна помітність для радара (клас розміру); без моделі: еталонний дрон
         self.rel = detection.rel_of(model) if rel is None else rel
+        # що дрон випромінює, відносно еталонного (на нього відкалібровані max_range і pd мікрофона й RF-детектора):
+        # loud: потужність звуку (0,1 = на 10 дБ тихіше); radio: потужність радіо (0 = без радіо, наприклад керування по оптоволокну)
+        self.loud, self.radio = loud, radio
         self.wp = np.array(waypoints, float)
+
+    def emit_for(self, s: Sensor) -> float:
+        """Що з випромінювання дрона чує датчик s: звук мікрофон, радіо RF-детектор; радару це байдуже (1)."""
+        return {"acoustic": self.loud, "rf": self.radio}.get(s.label, 1.0)
 
     def active(self, t: float) -> bool:
         return self.wp[0, 0] <= t <= self.wp[-1, 0]
@@ -294,14 +301,16 @@ def simulate(sensors: list[Sensor], targets: list[Target], duration: float = 90.
                 tm = t - s.latency  # вимірювання зроблене раніше, але мітка часу = t
                 if s.prop_speed:    # звук: чуємо те, що дрон випромінив, коли був там, звідки звук іще мав долетіти
                     tm = emission_time(tg, s, tm)
-                if not tg.active(tm) or (tg.kind == "bird" and s.kind != "radar"):   # птаха чує лише радар
+                emit = tg.emit_for(s)
+                if not tg.active(tm) or (tg.kind == "bird" and s.kind != "radar") or emit <= 0:   # птаха чує лише радар
                     continue
                 pos = tg.pos(tm)
                 dist = float(np.linalg.norm(pos - s.pos))
-                # ймовірність і шум за відстанню й розміром дрона (fusion.detection); виклики ГВЧ ті самі, що зі сталою pd
-                if dist > s.max_range or not s.in_beam(pos) or rng.random() > s.pd_at(dist, tg.rel):
+                # ймовірність і шум за відстанню, розміром і випромінюванням дрона (fusion.detection); виклики ГВЧ ті самі,
+                # що зі сталою pd. Тихіший дрон чутно рідше й ближче; далі за max_range датчик не чує нікого.
+                if dist > s.max_range or not s.in_beam(pos) or rng.random() > s.pd_at(dist, tg.rel, emit):
                     continue
-                z = s.h(np.concatenate([pos, np.zeros(3)])) + s.bias + rng.normal(0, s.sigma_at(dist, tg.rel))
+                z = s.h(np.concatenate([pos, np.zeros(3)])) + s.bias + rng.normal(0, s.sigma_at(dist, tg.rel, emit))
                 dets.append((s.name, z))
             for _ in range(rng.poisson(s.clutter_rate)):  # хибні детекції (птахи, відбиття, вітер)
                 az = rng.uniform(-np.pi, np.pi) if s.fov >= 2 * np.pi - 1e-9 else rng.uniform(s.heading - s.fov / 2, s.heading + s.fov / 2)
