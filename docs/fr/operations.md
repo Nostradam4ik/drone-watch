@@ -346,6 +346,55 @@ peut voler, causaient la plupart des changements d'identifiant. **Sans radar** (
 suivi : 77 à 95 % du temps un drone n'a aucune piste à moins de 60 m, le pire pour le plus rapide. Non modélisés : les piqués
 terminaux des munitions rôdeuses, un vent qui change la vitesse sol sur tout le vol, les montées et descentes en manœuvre.
 
+### Drone FPV à aile annulaire
+
+En 2026, un quadricoptère volant à l'intérieur d'une aile en anneau est apparu sur le front. Les sources ouvertes en disent peu :
+la construction, la production en série et une portée d'environ 50 km viennent du spécialiste radio Serhii Beskrestnov
+([Ukrainska Pravda](https://www.pravda.com.ua/eng/news/2026/03/27/8027474/)) ; les sources divergent même sur son nom ([TechRadar](https://www.techradar.com/pro/ukraine-shoots-down-bizarre-russian-ring-drone-after-working-out-it-wasnt-a-ufo), [EurAsian Times](https://www.eurasiantimes.com/russia-revives-u-s-concept-drone/)). Rien ne
+confirme qu'il soit plus silencieux qu'un quadricoptère ordinaire, ni qu'il soit piloté par radio ou par fibre optique. Le
+simulateur ne devine donc pas : en plus de sa classe de taille radar, une cible porte désormais son niveau sonore (`loud`,
+puissance acoustique relative au drone de référence sur lequel le microphone est étalonné) et la force de ses émissions radio
+(`radio`, 0 pour une liaison par fibre). Un drone 10 dB plus silencieux est entendu comme le drone de référence √10 fois plus loin
+(le son décroît en R²).
+
+`--scenario ring` (`fusion.motion.ring_wing_targets`) fait voler quatre attaques sur l'objet en (0, 0), l'une après l'autre et de
+côtés différents : départ à 3 km, altitude de 30 à 100 m, piqué jusqu'au sol sur les 150 derniers mètres, impact à moins de 150 m
+de l'objet. La vitesse de croisière de 25 m/s (90 km/h) et le reste de la géométrie sont des hypothèses, toutes listées dans
+`RING`. Le rapport JSON (`--json`) contient désormais `warning_s` : pour chaque drone, le temps entre sa première vraie alarme et
+son dernier point de vérité terrain, c'est-à-dire l'impact dans ces attaques.
+
+```sh
+dronewatch-eval simulate --out rec/ --scenario ring --duration 200
+python -m dronewatch.service.ring_bench --seeds 10
+```
+
+`ring_bench` parcourt une grille de ce qui est inconnu : 0, 10 ou 20 dB plus silencieux, radio ou fibre, classe de taille radar
+(`nano` 250 g, `micro` 0,9 kg, `mini` 3 kg). Il utilise les capteurs par défaut du simulateur (un radar sur l'objet, un détecteur
+RF, un microphone) et les mêmes capteurs sans radar. Résultat du simulateur, 10 passes de 4 drones par ligne :
+
+| capteurs | classe de taille radar | liaison | plus silencieux, dB | avec alarme | avertissement médian, s | pire, s | distance à l'impact à l'alarme, m |
+|---|---|---|---|---|---|---|---|
+| radar + RF + microphone | micro ou mini | toutes | 0 à 20 | 40 sur 40 | 54 | 48 | 1330 |
+| radar + RF + microphone | nano | radio | 0 à 20 | 40 sur 40 | 28 à 30 | 18 | 700 à 730 |
+| radar + RF + microphone | nano | fibre | 0 à 20 | 40 sur 40 | 24 à 25 | 16 à 17 | 570 à 620 |
+| RF + microphone | – | radio | 0 | 14 sur 40 | 11 | 1 | 260 |
+| RF + microphone | – | radio | 10 | 5 sur 40 | 6 | 1 | 140 |
+| RF + microphone | – | radio | 20 | 2 sur 40 | 4 | 4 | 105 |
+| RF + microphone | – | fibre | 0 | 1 sur 40 | 13 | 13 | 320 |
+| RF + microphone | – | fibre | 10 ou 20 | 0 sur 40 | – | – | – |
+
+Avec un radar, chaque passe a levé une alarme, et ni le niveau sonore ni la liaison n'ont beaucoup changé : c'est le radar qui
+décide du moment de l'alarme. Ce qui compte, c'est la façon dont le radar voit le drone : s'il réfléchit comme un drone de 250 g,
+l'avertissement est divisé par deux. `mini` donne le même résultat que `micro`, car le simulateur ne voit rien au-delà du
+`max_range` d'un capteur (1500 m ici), quelle que soit la taille du drone. **Sans radar**, seul environ un tiers des drones
+ordinaires a levé une alarme, souvent quelques secondes avant l'impact ; les drones plus silencieux rarement, et les drones
+sur fibre presque jamais, car un seul microphone donne un relèvement mais pas une position. Les temps dépendent de la
+vitesse supposée ; les distances non.
+
+Non modélisés : le vol stationnaire et les filtres Doppler du radar (un vrai radar peut perdre un drone stationnaire dans le
+fouillis), un piqué terminal plus rapide, davantage de microphones ou de détecteurs RF autour de l'objet, le relief et les
+bâtiments. Ce sont des chiffres du simulateur, pas une mesure sur du matériel réel.
+
 **Limite assumée :** le dépôt ne contient aucun enregistrement de capteurs réels. Tous les chiffres des tests et des exemples
 viennent du simulateur : ils vérifient l'outil lui-même et permettent de comparer des versions du pisteur, mais **ne constituent
 pas** une évaluation sur du matériel réel. Celle-ci exige un enregistrement de capteurs et une vérité terrain (par exemple le
