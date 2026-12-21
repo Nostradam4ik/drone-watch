@@ -313,11 +313,16 @@ Résultat du simulateur (3 passes, capteurs par défaut, une seule zone sur tout
 | oiseaux, 60 groupes/h, 3 h | 402 (379 à 425) | 93 % des oiseaux ont déclenché une alerte, 2,5 alertes par oiseau |
 | essaim parmi les oiseaux, 600 groupes/h | — | les 24 drones trouvés, 1,7 % manqués, comme sans oiseaux |
 
-Le taux suit la densité d'oiseaux ; la part d'oiseaux qui déclenchent une alerte, non. Le système **n'a encore aucune défense
-contre les oiseaux** : un oiseau n'est vu que par le radar et se déplace comme un petit drone, il passe donc tous les filtres
-d'alerte. La piste d'un oiseau se rompt aussi et redémarre en limite de détection, et chaque nouvelle piste déclenche une nouvelle
+Le taux suit la densité d'oiseaux. Un oiseau peut passer tous les filtres d'alerte.
+Sa piste se rompt aussi et redémarre en limite de détection, et chaque nouvelle piste déclenche une nouvelle
 alerte. À titre de comparaison, la fiche technique du Blighter A400 annonce un taux de fausses alarmes d'une par jour (réglable).
 Ce sont des chiffres du simulateur, pas une mesure sur du matériel réel.
+
+La fiche cible indique les types de capteurs ayant détecté la cible au cours des trois dernières secondes.
+La liste des alertes conserve cette information au moment du déclenchement. Deux types distincts (radar, RF ou
+acoustique) corroborent une piste. Deux radars comptent pour un seul type. Une piste non identifiée détectée
+uniquement au radar peut porter la mention **oiseau possible**. Un drone silencieux peut présenter le même profil,
+surtout hors de portée des autres capteurs. Cette mention ne retarde, ne supprime ni ne dégrade jamais une alerte.
 
 ### Mouvement réaliste des cibles
 

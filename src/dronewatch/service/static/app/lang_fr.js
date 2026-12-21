@@ -41,6 +41,8 @@ export const FR = {
   "level.warning": "attention",
   "level.critical": "menace",
   "kind.radar": "radar",
+  "evidence.possible_bird": "oiseau possible",
+  "evidence.multiple": "plusieurs types de capteurs",
   "kind.rf": "RF",
   "kind.acoustic": "acoust.",
   "lost.dive": "probablement tombée (en piqué)",

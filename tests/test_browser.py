@@ -1162,6 +1162,27 @@ def test_the_ai_panel_parts_do_not_overlap(dash, height):
 
 
 # ---------- спливні тривоги не закривають досьє; мова вкладки AI; час відповіді AI ----------
+def test_possible_bird_keeps_critical_alert_when_live_evidence_changes(dash):
+    unknown = {"model": None, "model_name": None}
+    target = track(1, kinds=["radar"], identified_by=None, **unknown)
+    dash.push(dash.state(tracks=[target]))
+    dash.page.locator("#tbody tr").first.click()
+    card = dash.page.locator(".dossier")
+    expect(card).to_contain_text("можливо, птах")
+    alarms = [alert(1, 1, sensors=["radar"], **unknown)]
+    dash.push(dash.state(tracks=[target], alerts=alarms))
+    critical = dash.page.locator("#alerts .alert.CRITICAL")
+    expect(critical).to_contain_text("можливо, птах")
+    expect(dash.page.locator("#toast .toast")).to_be_visible()
+    dash.push(dash.state(tracks=[track(1, kinds=["radar", "acoustic"], **unknown)], alerts=alarms))
+    expect(card).to_contain_text("кілька типів датчиків")
+    expect(card).not_to_contain_text("можливо, птах")
+    expect(critical).to_contain_text("можливо, птах")
+    dash.push(dash.state(tracks=[track(1, kinds=["radar"])], alerts=alarms))
+    expect(card).to_contain_text("DJI Mini 4 Pro")
+    expect(card).not_to_contain_text("можливо, птах")
+
+
 def overlap(a: dict[str, float], b: dict[str, float]) -> bool:
     return (a["x"] < b["x"] + b["width"] and b["x"] < a["x"] + a["width"]
             and a["y"] < b["y"] + b["height"] and b["y"] < a["y"] + a["height"])

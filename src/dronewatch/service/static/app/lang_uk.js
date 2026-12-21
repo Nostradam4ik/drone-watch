@@ -41,6 +41,8 @@ export const UK = {
   "level.warning": "увага",
   "level.critical": "загроза",
   "kind.radar": "радар",
+  "evidence.possible_bird": "можливо, птах",
+  "evidence.multiple": "кілька типів датчиків",
   "kind.rf": "RF",
   "kind.acoustic": "акуст.",
   "lost.dive": "імовірно впала (пікірувала)",

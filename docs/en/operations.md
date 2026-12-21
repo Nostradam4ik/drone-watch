@@ -292,10 +292,14 @@ Simulator result (3 runs, default sensors, one zone over everything):
 | birds, 60 groups/h, 3 h | 402 (379 to 425) | 93 % of birds raised an alarm, 2.5 alarms per bird |
 | swarm among birds, 600 groups/h | — | all 24 drones found, 1.7 % missed, as without birds |
 
-The rate scales with bird density; the share of birds that raise an alarm does not. The system has **no defence against birds
-yet**: a bird is radar-only and moves like a small drone, so it passes every alarm filter. A bird track also breaks and restarts
+The rate scales with bird density. Birds can pass every alarm filter. A bird track also breaks and restarts
 at the edge of detection, and each new track raises a new alarm. For comparison, the Blighter A400 datasheet states a false alarm
 rate of one per day (adjustable). These are simulator numbers, not a measurement on real hardware.
+
+The target card shows sensor types seen in the last three seconds. The alarm list preserves the same information
+at alarm time. Two distinct types (radar, RF or acoustic) corroborate a track. Two radars count as one type.
+An unidentified radar-only track may show **possible bird**. A silent drone can look identical, especially outside
+other sensors’ coverage. This hint never delays, suppresses or downgrades an alarm.
 
 ### Realistic target motion
 
