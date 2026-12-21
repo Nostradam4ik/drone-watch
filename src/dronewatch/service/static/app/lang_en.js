@@ -43,6 +43,8 @@ export const EN = {
   "kind.radar": "radar",
   "kind.rf": "RF",
   "kind.acoustic": "acoust.",
+  "evidence.radar_only": "radar only",
+  "evidence.multiple": "multiple sensor types",
   "lost.dive": "probably crashed (was diving)",
   "lost.radar_silent": "not confirmed by radar: possibly a false track",
   "lost.sensor_down": "vanished while a sensor was silent: possible equipment failure",

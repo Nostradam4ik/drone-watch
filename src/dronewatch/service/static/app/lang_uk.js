@@ -43,6 +43,8 @@ export const UK = {
   "kind.radar": "радар",
   "kind.rf": "RF",
   "kind.acoustic": "акуст.",
+  "evidence.radar_only": "лише радар",
+  "evidence.multiple": "кілька типів датчиків",
   "lost.dive": "імовірно впала (пікірувала)",
   "lost.radar_silent": "радар не підтвердив: можливо, хибний трек",
   "lost.sensor_down": "зникла, коли датчик мовчав: можлива відмова апаратури",
