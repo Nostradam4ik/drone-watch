@@ -17,7 +17,7 @@ export function evidenceText(kinds, model) {
   const types = [...new Set(kinds)];
   const names = types.map(k => KIND_TEXT[k] || k).join(", ");
   if (types.length >= 2) return names + " · " + t("evidence.multiple");
-  if (types[0] === "radar" && !model) return names + " · " + t("evidence.possible_bird");
+  if (types[0] === "radar" && !model) return t("evidence.radar_only");
   return names || "—";
 }
 // Чому ціль могла зникнути (код від сервера): повний текст для списку й тосту, короткий для підпису на карті.
