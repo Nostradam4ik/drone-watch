@@ -70,3 +70,10 @@ def test_etcd_minor_and_major_versions_are_not_proposed():
     for entry, name in etcd:
         # виправлення 3.5.x і далі пропонуються
         assert ignored_update_types(entry, name) == {MAJOR, MINOR}, entry
+
+
+def test_patroni_major_versions_are_not_proposed():
+    """Patroni 5.0.0 не підвищував репліку, яку Patroni ще не вніс у /sync (репетиція на sim): мажор лише вручну."""
+    entries = [e for e in UPDATES if e["package-ecosystem"] == "pip" and e["directory"].endswith("/patroni")]
+    assert len(entries) == 1
+    assert ignored_update_types(entries[0], "patroni") == {MAJOR}
