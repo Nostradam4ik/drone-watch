@@ -217,6 +217,16 @@ so breaking into the backup machine does not let anyone delete or change what th
   aside as `.damaged`, reported once, and the copy is checked again.
 - `dronewatch-backup check --pulled --out /backups` fails when nothing new has arrived for 26 hours.
 
+**Point-in-time restore from the second machine (optional).** With `PULL_PITR=1` (see the guide below) the second machine
+also pulls `wal/` and `base/`, so the database can be rebuilt at a chosen moment even if the backup machine is lost. The same
+rules apply: nothing is accepted unless it matches its manifest, an accepted file is never overwritten, and a different file
+under a known name is a failure. Retention is by age since received (14 days by default, `PULL_PITR_KEEP_DAYS`): base copies
+older than that are removed except the two newest good ones, together with the WAL only they needed. There is no yearly
+tail for these, because a monthly base copy would need a year of WAL. Keep it at least as long as the backup machine keeps its
+base copies (14 by default), or the older WAL is fetched again on every pull. `dronewatch-backup check --pulled` then also
+requires a fresh good base copy, fresh WAL and no gaps since that copy started. The directory has the same layout as on the
+backup machine, so the restore is the usual `dronewatch-backup pitr-restore --out /backups ...` with your private key.
+
 **Notifications.** On either machine, an optional webhook receives `{"text": "..."}` when a backup or pull fails, and an
 optional heartbeat URL is requested after each success. Point the heartbeat at a service that complains when it stops, to
 notice a machine that has gone silent. Messages carry no details: read the log.
@@ -228,7 +238,8 @@ Setup and variables: [HA cluster guide](../../deploy/ha-cluster/README.md#second
 - **Well-formed fake copies raise no alarm.** A broken-into source can send rubbish with matching manifests every day: pulls
   succeed, and after the retention period only the monthly copies from before remain. Only a trial restore with your private
   key can tell, so restore the newest copy **from the second machine** more often than `PULL_KEEP_DAYS`.
-- A broken-into source can also fill the disk.
+- A broken-into source can also fill the disk (WAL and base copies are far larger than dumps: size the disk for
+  `PULL_PITR_KEEP_DAYS` of both).
 - Deleting `clock-hold` while the clock is still wrong ages copies early. After a jump is corrected, pulls fail until the `.json` files with a future `received` are removed.
 - Noticing silence needs an outside service; the project does not provide one.
 - Not tried on real servers or a real second site.

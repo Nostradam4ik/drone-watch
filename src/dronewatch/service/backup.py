@@ -261,6 +261,10 @@ def main(argv: list[str] | None = None) -> int:
     pul.add_argument("--keep-days", type=float, default=30.0, help="скільки днів від отримання зберігати добрі копії")
     pul.add_argument("--max-age-hours", type=float, default=26.0)
     pul.add_argument("--max-size-mb", type=int, default=10240, help="більший файл не приймається")
+    pul.add_argument("--pitr", action="store_true", help="забирати ще wal/ і base/ (для відновлення на мить на другій машині)")
+    pul.add_argument("--pitr-keep-days", type=float, default=14.0,
+                     help="скільки днів від отримання зберігати базові копії й потрібний їм WAL (не менше, ніж на машині копій)")
+    pul.add_argument("--base-max-age-hours", type=float, default=26.0, help="з --pitr: найновіша базова копія не старша")
     for s in (run, chk, pul, bb, pr):
         s.add_argument("--out", type=Path, required=True, help="каталог копій")
     a = p.parse_args(argv)
@@ -291,6 +295,11 @@ def _check(a: argparse.Namespace) -> int:
         if not a.wal_only:
             m = (check_pulled if a.pulled else check_fresh)(a.out, a.max_age_hours)
             print(f"OK: {m['file']}, записів журналу дій {m.get('audit_rows')}")
+        if a.pulled and (a.out / "base").is_dir():   # друга машина забирає ще й PITR (pull --pitr)
+            from dronewatch.service.offsite_pitr import check_pitr
+
+            p = check_pitr(a.out, a.max_age_hours, a.base_max_age_hours)
+            print(f"OK: PITR, базова копія {p['base']}, WAL {p['segments']} сегментів, останній {p['newest_wal']}")
         if not a.pulled and not a.wal_only and (a.out / "base").is_dir():
             b = check_base_fresh(a.out, a.base_max_age_hours)
             print(f"OK: {describe(b)}")
@@ -384,12 +393,29 @@ def _pull(a: argparse.Namespace) -> int:
         return 2
     max_size = a.max_size_mb * 2**20
     fetch = rsync_fetch(a.source, a.out, ssh_key=a.ssh_key, known_hosts=a.known_hosts, ssh_port=a.ssh_port, max_size=max_size)
+    failures: list[str] = []
+    accepted: list[str] = []
     try:
         accepted = pull(fetch, a.out, keep_days=a.keep_days, max_age_hours=a.max_age_hours, max_size=max_size)
     except BackupError as e:
-        print(f"ЗБІЙ КОПІЇ: {e}", file=sys.stderr)
+        failures.append(str(e))
+    pitr_accepted: list[str] = []
+    if a.pitr:   # збій дампів не відміняє забір WAL і навпаки: кожен веде свій облік
+        from dronewatch.service.offsite_pitr import pull_pitr, rsync_fetch_pitr
+
+        pitr_fetch = rsync_fetch_pitr(a.source, a.out, ssh_key=a.ssh_key, known_hosts=a.known_hosts, ssh_port=a.ssh_port,
+                                      max_size=max_size)
+        try:
+            pitr_accepted = pull_pitr(pitr_fetch, a.out, keep_days=a.pitr_keep_days, max_age_hours=a.max_age_hours,
+                                      base_max_age_hours=a.base_max_age_hours, max_size=max_size)
+        except BackupError as e:
+            failures.append(f"PITR: {e}")
+    if failures:
+        print(f"ЗБІЙ КОПІЇ: {'; '.join(failures)}", file=sys.stderr)
         return 1
     print(f"OK: нових копій {len(accepted)}: {', '.join(accepted) or '-'}")
+    if a.pitr:
+        print(f"OK: PITR, нових файлів {len(pitr_accepted)}")
     return 0
 
 

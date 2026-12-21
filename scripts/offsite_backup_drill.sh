@@ -1,7 +1,8 @@
 #!/bin/sh
 # Репетиція ДРУГОЇ копії на одній машині, без кластера: бойові compose-файли віддачі й забору, окремі проєкти й тимчасова мережа.
 # 1) забір проходить; 2) з ключем забору НЕ можна виконати команду, записати, стерти, прочитати поза копіями чи прокинути порт;
-# 3) підмінена на джерелі копія не перезаписує тутешню й дає збій; 4) чужий ключ машини копій відхиляється.
+# 3) підмінена на джерелі копія не перезаписує тутешню й дає збій; 4) чужий ключ машини копій відхиляється;
+# 5) з PULL_PITR=1 забираються ще wal/ і base/ (справжні rsync і rrsync); підмінений сегмент WAL дає збій і нічого не змінює.
 set -eu
 export MSYS_NO_PATHCONV=1
 cd "$(dirname "$0")/../deploy/ha-cluster/backup"
@@ -104,6 +105,48 @@ if dst run --rm pull once >/dev/null 2>&1; then fail "нечитний файл 
 dst run --rm --entrypoint test pull -f "/backups/$fresh.json" || fail "нова копія не прийнята через сусідній нечитний файл"
 docker run --rm -v dwdrill-src_dw-backups:/backups --entrypoint rm dw-backup:16 -f "/backups/$locked" "/backups/$locked.json"
 
+step "PITR: wal/ і base/ (PULL_PITR=1)"
+seed_pitr() {   # seed_pitr ВМІСТ_СЕГМЕНТА_3: базова копія й сегменти WAL 2..4, як їх лишають basebackup і wal-ship
+    docker run --rm -v dwdrill-src_dw-backups:/backups -e SEG="$1" --entrypoint python3 dw-backup:16 -c '
+import hashlib, json, os, pathlib, time
+out = pathlib.Path("/backups")
+def digest(b): return hashlib.sha256(b).hexdigest()
+def write(path, body):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(body)
+    path.chmod(0o600)
+base = b"age-encryption.org/v1 base"
+write(out / "base/20260101T000000000Z/base.tar.age", base)
+(out / "base/20260101T000000000Z/manifest.json").write_text(json.dumps({
+    "label": "20260101T000000000Z", "file": "base.tar.age", "created": time.time(), "finished": time.time(), "suspect": False,
+    "problem": None, "wal_only": False, "sha256": digest(base), "size": len(base), "start_lsn": "0/2000000", "timeline": 1,
+    "last_wal": "000000010000000000000003"}))
+for n in (2, 3, 4):
+    body = (os.environ["SEG"] if n == 3 else "seg%d" % n).encode()
+    name = "00000001%08X%08X.age" % (0, n)
+    write(out / "wal/00000001" / name, body)
+    (out / "wal/00000001" / (name + ".json")).write_text(json.dumps(
+        {"file": name, "created": time.time(), "sha256": digest(body), "size": len(body)}))
+(out / "wal/00000001/notes.txt").write_text("not an archive file")'
+}
+seed_pitr "age-encryption.org/v1 seg3"
+export PULL_PITR=1
+dst run --rm pull once || { src logs export | tail -20; fail "забір з PITR не вдався"; }
+dst run --rm --entrypoint dronewatch-backup pull check --pulled --out /backups || fail "check --pulled з PITR"
+mine="$(dst run --rm --entrypoint sh pull -c 'ls /backups/wal/00000001 /backups/base/20260101T000000000Z | tr "\n" " "')"
+echo "$mine" | grep -q "notes.txt" && fail "стороннього файла не мало бути в архіві: $mine"
+echo "$mine" | grep -q "base.tar.age" || fail "базової копії немає: $mine"
+dst run --rm pull once 2>/dev/null | grep -q "PITR, нових файлів 0" || fail "повторний забір PITR без нових файлів"
+seg3="/backups/wal/00000001/000000010000000000000003.age"
+seg_sum() { dst run --rm --entrypoint sha256sum pull "$seg3" | cut -d' ' -f1; }
+seg_before="$(seg_sum)"
+seed_pitr "ransom: forged segment"
+if dst run --rm pull once; then fail "підмінений сегмент WAL прийнято без збою"; fi
+[ "$(seg_sum)" = "$seg_before" ] || fail "тутешній сегмент WAL перезаписано"
+seed_pitr "age-encryption.org/v1 seg3"
+dst run --rm pull once >/dev/null 2>&1 || fail "після відновлення джерела забір не відновився"
+unset PULL_PITR
+
 step "підміна копії на джерелі"
 seed "ransom: your backups are mine now"
 if dst run --rm pull once; then fail "підмінену копію прийнято без збою"; fi
@@ -115,4 +158,4 @@ docker run --rm --user 0 -v "$D:/d" --entrypoint sh dw-backup:16 -c \
 out="$(dst run --rm pull once 2>&1)" && fail "забір із чужим ключем машини копій пройшов"
 echo "$out" | grep -qi "host key" || fail "збій, але не через ключ машини копій: $out"
 
-echo "drill: УСПІХ: забір, заборони ключа, підміна й чужий ключ перевірені"
+echo "drill: УСПІХ: забір, PITR (wal/ і base/), заборони ключа, підміна й чужий ключ перевірені"

@@ -1,0 +1,310 @@
+"""Друга копія для PITR (wal/ і base/): джерело вважається зламаним. Передачу тут замінює копіювання з каталогу."""
+import hashlib
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+
+from dronewatch.service import offsite, offsite_pitr, walarchive
+from dronewatch.service.backup import BackupError
+
+DAY = 86400.0
+NOW = 1_800_000_000.0
+TL = "00000001"
+
+
+def digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def put_wal(source: Path, number: int, *, content: bytes | None = None, flaw: dict | None = None, tl: str = TL) -> str:
+    name = walarchive.segment_name(tl, number) + ".age"
+    data = content if content is not None else f"segment {number}".encode()
+    folder = source / "wal" / tl
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / name).write_bytes(data)
+    meta = {"file": name, "created": NOW - 100 + number, "sha256": digest(data), "size": len(data), "plain_sha256": digest(b"p")}
+    (folder / (name + ".json")).write_text(json.dumps({**meta, **(flaw or {})}), encoding="utf-8")
+    return name
+
+
+def put_base(source: Path, label: str, *, start_segment: int = 2, suspect: bool = False, content: bytes = b"base",
+             flaw: dict | None = None) -> None:
+    folder = source / "base" / label
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "base.tar.age").write_bytes(content)
+    manifest = {"label": label, "file": "base.tar.age", "created": NOW - 500, "finished": NOW - 490, "suspect": suspect,
+                "problem": "x" if suspect else None, "wal_only": False, "sha256": digest(content), "size": len(content),
+                "start_lsn": f"0/{start_segment:X}000000", "timeline": 1, "last_wal": walarchive.segment_name(TL, start_segment + 1)}
+    (folder / "manifest.json").write_text(json.dumps({**manifest, **(flaw or {})}), encoding="utf-8")
+
+
+def fetch_from(source: Path):
+    def fetch(staging: Path) -> None:
+        shutil.copytree(source, staging, symlinks=True, dirs_exist_ok=True)
+
+    return fetch
+
+
+@pytest.fixture
+def dirs(tmp_path):
+    source, out = tmp_path / "source", tmp_path / "out"
+    source.mkdir()
+    return source, out
+
+
+def pull(dirs, *, now: float = NOW, **kw):
+    source, out = dirs
+    return offsite_pitr.pull_pitr(fetch_from(source), out, now=now, **kw)
+
+
+def fill(source: Path, *, label: str = "20261231T000000000Z", first: int = 2, last: int = 5) -> None:
+    put_base(source, label, start_segment=first)
+    for n in range(first, last + 1):
+        put_wal(source, n)
+
+
+def test_base_and_wal_are_accepted_with_a_local_received_time(dirs):
+    source, out = dirs
+    fill(source)
+    got = pull(dirs)
+    assert "base/20261231T000000000Z" in got and len(got) == 5
+    local = json.loads((out / "base" / "20261231T000000000Z" / "manifest.json").read_text())
+    assert local["received"] == NOW
+    assert (out / "wal" / TL / (walarchive.segment_name(TL, 2) + ".age")).read_bytes() == b"segment 2"
+    assert offsite_pitr.check_pitr(out, 26, 26, NOW)["segments"] == 4
+
+
+def test_a_second_pull_accepts_nothing_new(dirs):
+    source, _ = dirs
+    fill(source)
+    pull(dirs)
+    assert pull(dirs, now=NOW + 60) == []
+
+
+def test_a_known_wal_name_with_other_content_is_a_failure_and_changes_nothing(dirs):
+    source, out = dirs
+    fill(source)
+    pull(dirs)
+    put_wal(source, 3, content=b"forged")
+    with pytest.raises(BackupError, match="інший вміст"):
+        pull(dirs, now=NOW + 60)
+    assert (out / "wal" / TL / (walarchive.segment_name(TL, 3) + ".age")).read_bytes() == b"segment 3"
+
+
+def test_a_known_base_label_with_other_content_is_a_failure(dirs):
+    source, out = dirs
+    fill(source)
+    pull(dirs)
+    put_base(source, "20261231T000000000Z", content=b"forged")
+    with pytest.raises(BackupError, match="інший вміст"):
+        pull(dirs, now=NOW + 60)
+    assert (out / "base" / "20261231T000000000Z" / "base.tar.age").read_bytes() == b"base"
+
+
+@pytest.mark.parametrize("flaw", [{"size": 3}, {"sha256": "0" * 64}, {"sha256": "zz"}, {"size": -1}, {"created": float("nan")},
+                                  {"file": "other.age"}])
+def test_a_wal_file_that_does_not_match_its_manifest_is_not_accepted(dirs, flaw):
+    source, out = dirs
+    fill(source)
+    put_wal(source, 4, flaw=flaw)
+    with pytest.raises(BackupError):
+        pull(dirs)
+    assert not (out / "wal" / TL / (walarchive.segment_name(TL, 4) + ".age.json")).exists()
+
+
+def test_a_wal_symlink_is_never_accepted(dirs):
+    source, out = dirs
+    fill(source)
+    folder = source / "wal" / TL
+    name = walarchive.segment_name(TL, 4) + ".age"
+    (folder / name).unlink()
+    (folder / name).symlink_to("/etc/passwd")
+    with pytest.raises(BackupError):
+        pull(dirs)
+    assert not (out / "wal" / TL / name).exists()
+
+
+def test_a_wal_file_without_its_manifest_waits_for_the_source(dirs):
+    source, _out = dirs
+    fill(source, last=3)
+    name = put_wal(source, 4)
+    (source / "wal" / TL / (name + ".json")).unlink()
+    got = pull(dirs)
+    assert not any(name in g for g in got)
+
+
+def test_a_base_with_wrong_fields_is_rejected(dirs):
+    source, _ = dirs
+    put_base(source, "20261231T000000000Z", flaw={"start_lsn": "../../x"})
+    with pytest.raises(BackupError, match="поля опису"):
+        pull(dirs)
+
+
+def test_old_bases_and_the_wal_only_they_needed_are_pruned_by_received_age(dirs):
+    source, out = dirs
+    put_base(source, "20261201T000000000Z", start_segment=2)
+    put_base(source, "20261210T000000000Z", start_segment=10)
+    put_base(source, "20261231T000000000Z", start_segment=20)
+    for n in (2, 3, 9, 10, 11, 19, 20, 21):
+        put_wal(source, n)
+    (source / "wal" / TL / f"{TL}.history.age").write_bytes(b"h")
+    (source / "wal" / TL / f"{TL}.history.age.json").write_text(json.dumps(
+        {"file": f"{TL}.history.age", "created": NOW, "sha256": digest(b"h"), "size": 1}), encoding="utf-8")
+    pull(dirs, now=NOW - 40 * DAY, keep_days=14)   # усе отримано давно
+    # 40 днів потому: свіжа лише остання; дві найновіші добрі лишаються завжди
+    with pytest.raises(BackupError):   # застарілість сповіщає, але стирання відбулось
+        pull(dirs, now=NOW + 40 * DAY, keep_days=14)
+    labels = sorted(p.name for p in (out / "base").iterdir())
+    assert labels == ["20261210T000000000Z", "20261231T000000000Z"]
+    assert "20261201T000000000Z" in (out / offsite_pitr.PRUNED_BASES).read_text()
+    held = {p.name for p in (out / "wal" / TL).glob("*.age")}
+    assert walarchive.segment_name(TL, 3) + ".age" not in held and walarchive.segment_name(TL, 9) + ".age" not in held
+    assert walarchive.segment_name(TL, 10) + ".age" in held and f"{TL}.history.age" in held
+
+
+def test_a_pruned_base_is_not_fetched_again(dirs):
+    source, out = dirs
+    put_wal(source, 2)
+    put_wal(source, 3)
+    put_base(source, "20261201T000000000Z")
+    put_base(source, "20261210T000000000Z")
+    put_base(source, "20261231T000000000Z")
+    pull(dirs, now=NOW - 40 * DAY)
+    with pytest.raises(BackupError):
+        pull(dirs, now=NOW + 40 * DAY, keep_days=14)
+    with pytest.raises(BackupError):
+        pull(dirs, now=NOW + 41 * DAY, keep_days=14)
+    assert not (out / "base" / "20261201T000000000Z").exists()
+
+
+def test_a_suspect_base_is_kept_as_evidence(dirs):
+    source, out = dirs
+    put_wal(source, 2)
+    put_wal(source, 3)
+    put_base(source, "20261101T000000000Z", suspect=True)
+    put_base(source, "20261210T000000000Z")
+    put_base(source, "20261231T000000000Z")
+    put_base(source, "20261230T000000000Z")
+    pull(dirs, now=NOW - 40 * DAY)
+    with pytest.raises(BackupError):
+        pull(dirs, now=NOW + 40 * DAY, keep_days=14)
+    assert (out / "base" / "20261101T000000000Z").is_dir()
+
+
+def test_a_partial_transfer_prunes_nothing(dirs):
+    source, out = dirs
+    put_wal(source, 2)
+    put_wal(source, 3)
+    put_base(source, "20261201T000000000Z")
+    put_base(source, "20261210T000000000Z")
+    put_base(source, "20261231T000000000Z")
+    pull(dirs, now=NOW - 40 * DAY)
+
+    def partial(staging: Path) -> None:
+        raise offsite.PartialFetch("частину файлів не передано")
+
+    with pytest.raises(BackupError, match="частину"):
+        offsite_pitr.pull_pitr(partial, out, now=NOW + 40 * DAY, keep_days=14)
+    assert len(list((out / "base").iterdir())) == 3
+
+
+def test_clock_hold_blocks_pruning(dirs):
+    source, out = dirs
+    put_wal(source, 2)
+    put_wal(source, 3)
+    put_base(source, "20261201T000000000Z")
+    put_base(source, "20261210T000000000Z")
+    put_base(source, "20261231T000000000Z")
+    pull(dirs, now=NOW - 40 * DAY)
+    (out / offsite.HOLD).write_text("x")
+    with pytest.raises(BackupError):
+        pull(dirs, now=NOW + 40 * DAY, keep_days=14)
+    assert len(list((out / "base").iterdir())) == 3
+
+
+def test_wal_older_than_the_oldest_kept_base_is_not_accepted(dirs):
+    source, _out = dirs
+    put_base(source, "20261231T000000000Z", start_segment=10)
+    for n in (3, 9, 10, 11):
+        put_wal(source, n)
+    got = pull(dirs)
+    assert not any(walarchive.segment_name(TL, 3) in g or walarchive.segment_name(TL, 9) in g for g in got)
+    assert any(walarchive.segment_name(TL, 10) in g for g in got)
+
+
+def test_check_reports_a_gap_in_the_pulled_wal(dirs):
+    source, _out = dirs
+    fill(source, first=2, last=6)
+    shutil.rmtree(source / "wal")
+    for n in (2, 3, 5, 6):
+        put_wal(source, n)
+    with pytest.raises(BackupError, match="пропуск"):
+        pull(dirs)
+
+
+def test_check_reports_stale_wal_and_a_missing_base(dirs):
+    source, out = dirs
+    fill(source)
+    pull(dirs)
+    with pytest.raises(BackupError, match="WAL отриманий"):
+        offsite_pitr.check_pitr(out, 26, 1e9, NOW + 3 * DAY)
+    shutil.rmtree(out / "base")
+    with pytest.raises(BackupError, match="добрих базових"):
+        offsite_pitr.check_pitr(out, 26, 26, NOW)
+
+
+# ---------- командний рядок ----------
+
+@pytest.fixture
+def cli(dirs, monkeypatch):
+    from dronewatch.service import notify
+
+    source, out = dirs
+    monkeypatch.setattr(notify, "failed", lambda command, code: None)
+    monkeypatch.setattr(notify, "succeeded", lambda: None)
+    monkeypatch.setattr(offsite, "rsync_fetch", lambda *a, **k: fetch_from(source))
+    monkeypatch.setattr(offsite_pitr, "rsync_fetch_pitr", lambda *a, **k: fetch_from(source))
+    monkeypatch.setattr(offsite_pitr.time, "time", lambda: NOW)
+    monkeypatch.setattr(offsite.time, "time", lambda: NOW)
+    return ["pull", "--out", str(out), "--from", "dwexport@10.10.0.4:"]
+
+
+def test_pull_without_pitr_does_not_touch_wal_or_base(dirs, cli):
+    from dronewatch.service import backup
+
+    source, out = dirs
+    fill(source)
+    backup.main(cli)
+    assert not (out / "wal").exists() and not (out / "base").exists()
+
+
+def test_pull_with_pitr_takes_wal_and_base_and_check_pulled_sees_them(dirs, cli, capsys):
+    from tests.test_offsite import put as put_dump
+
+    from dronewatch.service import backup
+
+    source, out = dirs
+    put_dump(source, 1)
+    fill(source)
+    assert backup.main([*cli, "--pitr"]) == 0
+    assert "PITR" in capsys.readouterr().out
+    assert (out / "base" / "20261231T000000000Z" / "manifest.json").exists()
+    assert offsite_pitr.check_pitr(out, 26, 26, NOW)["base"] == "20261231T000000000Z"
+
+
+def test_a_pitr_failure_is_reported_but_the_dump_pull_still_ran(dirs, cli, capsys):
+    from tests.test_offsite import put as put_dump
+
+    from dronewatch.service import backup
+
+    source, out = dirs
+    first = put_dump(source, 1)
+    fill(source)
+    assert backup.main([*cli, "--pitr"]) == 0
+    second = put_dump(source, 2)
+    put_wal(source, 3, content=b"forged")   # відоме імʼя з іншим вмістом
+    assert backup.main([*cli, "--pitr"]) == 1
+    assert "PITR: " in capsys.readouterr().err
+    assert (out / first).exists() and (out / second).exists()
