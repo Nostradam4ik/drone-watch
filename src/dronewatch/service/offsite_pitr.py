@@ -22,7 +22,7 @@ from typing import Any
 
 from dronewatch.service import walarchive
 from dronewatch.service.backup import BackupError, read_manifests, sha256_of
-from dronewatch.service.basebackup import LABEL, SEGMENT_BYTES, first_needed_segment, lsn_to_int, read_base_manifests
+from dronewatch.service.basebackup import LABEL, SEGMENT_BYTES, lsn_to_int, read_base_manifests
 from dronewatch.service.offsite import (
     DAY_S,
     FETCH_TIMEOUT_S,
@@ -84,7 +84,19 @@ def _base_manifest(path: Path, label: str, limit: int) -> dict[str, Any]:
     if not ok:
         raise BackupError(f"{name}: поля опису не сходяться")
     _common(m, name, limit)
-    return m
+    finished, problem, recipient = m.get("finished"), m.get("problem"), m.get("recipient")
+    last_wal, rows, head = m.get("last_wal"), m.get("audit_rows"), m.get("audit_head")
+    if not ((finished is None or (isinstance(finished, int | float) and not isinstance(finished, bool) and math.isfinite(finished)))
+            and (problem is None or (isinstance(problem, str) and len(problem) <= 500))
+            and type(m.get("wal_only", False)) is bool
+            and (recipient is None or (isinstance(recipient, str) and len(recipient) <= 200))
+            and (last_wal is None or (isinstance(last_wal, str) and walarchive.SEGMENT.fullmatch(last_wal)))
+            and (rows is None or type(rows) is int) and (head is None or (isinstance(head, str) and len(head) <= 200))):
+        raise BackupError(f"{name}: поля опису не сходяться")
+    # лише відомі поля: читачі (read_base_manifests, відновлення) не повинні спотикатись об чуже
+    keep = ("label", "file", "created", "finished", "suspect", "problem", "wal_only", "sha256", "size", "recipient", "start_lsn",
+            "timeline", "last_wal", "audit_rows", "audit_head")
+    return {k: m[k] for k in keep if k in m}
 
 
 def _unneeded(name: str, oldest: dict[str, Any]) -> bool:
@@ -181,7 +193,7 @@ def _prune(out: Path, keep_days: float, now: float) -> None:
         return
     for meta in (out / "wal").glob("*/*.age.json"):
         name = meta.name.removesuffix(".json")
-        if _unneeded(name.removesuffix(".age"), kept[0]):
+        if all(_unneeded(name.removesuffix(".age"), b) for b in kept):   # потрібен хоч одній збереженій копії: лишається
             meta.unlink(missing_ok=True)
             (meta.parent / name).unlink(missing_ok=True)
 
@@ -242,7 +254,8 @@ def check_pitr(out: Path, max_age_hours: float, base_max_age_hours: float, now: 
     path = out / "base" / base["label"] / BASE_FILE
     if not path.is_file() or sha256_of(path) != base["sha256"]:
         raise BackupError(f"файл базової копії {base['label']} відсутній або пошкоджений")
-    w = walarchive.wal_status(out / "wal", math.inf, now=now, since=first_needed_segment(out))   # пропуски, розміри, хеш найновішого
+    since = lsn_to_int(base["start_lsn"]) // SEGMENT_BYTES   # від тієї самої копії, яку щойно перевірили
+    w = walarchive.wal_status(out / "wal", math.inf, now=now, since=since)   # пропуски, розміри, хеш найновішого
     newest = max((p.stat().st_mtime for p in (out / "wal").glob("*/*.age.json")), default=0.0)   # час запису тутешнього опису
     if now - newest > max_age_hours * 3600:
         raise BackupError(f"найновіший сегмент WAL отриманий {(now - newest) / 3600:.1f} год тому, межа {max_age_hours:g}")
@@ -283,12 +296,11 @@ def pull_pitr(fetch: Callable[[Path], None], out: Path, *, keep_days: float = 14
             except OSError as e:
                 problems.append(f"base/{label}: {type(e).__name__}: {e.strerror}")
         good = _good_bases(out)
-        oldest = good[0] if good else None
         for tl_dir in sorted(p for p in (staging / "wal").glob("*") if p.is_dir() and not p.is_symlink()):
             names = sorted({p.name.removesuffix(".json") for p in tl_dir.iterdir()})
             for name in names:
                 stem = WAL_FILE.fullmatch(name)
-                if not stem or stem.group(1)[:8] != tl_dir.name or (oldest and _unneeded(stem.group(1), oldest)):
+                if not stem or stem.group(1)[:8] != tl_dir.name or (good and all(_unneeded(stem.group(1), b) for b in good)):
                     continue
                 try:
                     if _accept_wal(tl_dir, out / "wal" / tl_dir.name, name, now):

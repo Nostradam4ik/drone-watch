@@ -308,3 +308,51 @@ def test_a_pitr_failure_is_reported_but_the_dump_pull_still_ran(dirs, cli, capsy
     assert backup.main([*cli, "--pitr"]) == 1
     assert "PITR: " in capsys.readouterr().err
     assert (out / first).exists() and (out / second).exists()
+
+
+@pytest.mark.parametrize("flaw", [{"finished": "later"}, {"finished": [1]}, {"wal_only": "yes"}, {"problem": 5}, {"last_wal": "../x"},
+                                  {"audit_rows": "many"}, {"timeline": True}])
+def test_a_base_manifest_with_a_field_a_reader_would_choke_on_is_rejected(dirs, flaw):
+    source, out = dirs
+    put_base(source, "20261231T000000000Z", flaw=flaw)
+    with pytest.raises(BackupError, match="поля опису"):
+        pull(dirs)
+    assert not (out / "base" / "20261231T000000000Z").exists()
+
+
+def test_only_known_base_fields_are_stored_and_the_directory_stays_readable(dirs):
+    from dronewatch.service.basebackup import read_base_manifests
+
+    source, out = dirs
+    fill(source, first=2, last=3)
+    put_base(source, "20261231T000000000Z", flaw={"surprise": {"deep": [1] * 3}})
+    pull(dirs, now=NOW)
+    stored = json.loads((out / "base" / "20261231T000000000Z" / "manifest.json").read_text())
+    assert "surprise" not in stored
+    assert len(read_base_manifests(out)) >= 1
+
+
+def test_wal_needed_by_any_kept_base_is_never_pruned_even_if_the_oldest_by_received_starts_later(dirs):
+    source, out = dirs
+    put_base(source, "20261201T000000000Z", start_segment=10)   # прийнята першою, але починається ПІЗНІШЕ
+    put_wal(source, 10)
+    put_wal(source, 11)
+    pull(dirs, now=NOW - 20 * DAY)
+    put_base(source, "20261215T000000000Z", start_segment=2)
+    for n in (2, 3, 10, 11):
+        put_wal(source, n)
+    with pytest.raises(BackupError):   # свіжість: дозволено, нас цікавить стан файлів
+        pull(dirs, now=NOW - 10 * DAY, keep_days=14)
+    held = {p.name for p in (out / "wal" / TL).glob("*.age")}
+    assert walarchive.segment_name(TL, 2) + ".age" in held and walarchive.segment_name(TL, 3) + ".age" in held
+
+
+def test_check_measures_the_gap_from_the_base_it_verified(dirs):
+    source, out = dirs
+    put_base(source, "20261201T000000000Z", start_segment=2)
+    put_base(source, "20261231T000000000Z", start_segment=8)
+    for n in (2, 3, 8, 9):   # між 3 і 8 пропуск, але нова копія починається з 8: він їй не заважає
+        put_wal(source, n)
+    got = pull(dirs)
+    assert any("base/20261231" in g for g in got)
+    assert offsite_pitr.check_pitr(out, 26, 26, NOW)["base"] == "20261231T000000000Z"
