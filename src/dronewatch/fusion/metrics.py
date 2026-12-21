@@ -129,6 +129,8 @@ class Scorer:
     _life: dict[int, _Life] = field(default_factory=dict)
     _truth_first: dict[str, float] = field(default_factory=dict)
     _first_match: dict[str, float] = field(default_factory=dict)
+    _truth_last: dict[str, float] = field(default_factory=dict)
+    _first_alarm: dict[str, float] = field(default_factory=dict)   # дрон -> мить першої справжньої тривоги на нього
     _last_track: dict[str, int] = field(default_factory=dict)
     _switches: int = 0
     _missed: int = 0
@@ -162,9 +164,10 @@ class Scorer:
         truth = {n: p for n, p in truth.items() if n not in others}
         for name in others:
             self._others_seen.setdefault(name, self.kinds[name])
-        self._classify_alarms(alarms, tracks, truth, others)
+        self._classify_alarms(t, alarms, tracks, truth, others)
         for name in truth:
             self._truth_first.setdefault(name, t)
+            self._truth_last[name] = t
         t_ids, t_pos = list(tracks), np.array([v[:d] for v in tracks.values()], float).reshape(len(tracks), d)
         g_names, g_pos = list(truth), np.array([v[:d] for v in truth.values()], float).reshape(len(truth), d)
         self._ospa.append(ospa(t_pos, g_pos, self.cutoff, self.p))
@@ -193,7 +196,7 @@ class Scorer:
                 if dist[i, j] <= self.gate:
                     self._life[t_ids[free[i]]].other += 1
 
-    def _classify_alarms(self, alarms: Iterable[int], tracks: dict[int, np.ndarray], drones: dict[str, np.ndarray],
+    def _classify_alarms(self, t: float, alarms: Iterable[int], tracks: dict[int, np.ndarray], drones: dict[str, np.ndarray],
                          others: dict[str, np.ndarray]) -> None:
         """Кожна тривога: що було найближче до треку в цю мить у межах gate. Дрон: тривога справжня (і на двійнику треку дрона
         теж, бо дрон там є); птах: хибна через птаха; нікого: хибна через хибні відмітки."""
@@ -203,8 +206,10 @@ class Scorer:
             if pos is None:   # тривога на треку, якого серед живих немає (не мало б статися): не вгадуємо
                 self._alarms["unknown"] += 1
                 continue
-            if _nearest(drones, pos, d)[0] <= self.gate:
+            dist, name = _nearest(drones, pos, d)
+            if dist <= self.gate:
                 self._alarms[DRONE] += 1
+                self._first_alarm.setdefault(name, t)
                 continue
             dist, name = _nearest(others, pos, d)
             if dist <= self.gate:
@@ -257,5 +262,9 @@ class Scorer:
             "id_switches": self._switches,
             "time_to_confirm_s": float(np.mean(ttc)) if ttc else math.nan,
             "never_found": len(self._truth_first) - len(self._first_match),
+            # від першої справжньої тривоги на дрон до його останньої точки в еталоні, с; коли шлях кінчається ударом
+            # (сценарій ring), це час на попередження людей
+            "warning_s": {n: self._truth_last[n] - t for n, t in self._first_alarm.items()},
+            "never_alarmed": len(self._truth_first) - len(self._first_alarm),
         }
         return out

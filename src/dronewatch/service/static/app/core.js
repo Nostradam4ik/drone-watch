@@ -11,6 +11,15 @@ export const SIDE = {
 };
 export const LEVEL_TEXT = { NONE: "—", WARNING: t("level.warning"), CRITICAL: t("level.critical") };
 export const KIND_TEXT = { radar: t("kind.radar"), rf: t("kind.rf"), acoustic: t("kind.acoustic") };
+
+// Дві станції одного типу не є підтвердженням іншим типом датчика.
+export function evidenceText(kinds, model) {
+  const types = [...new Set(kinds)];
+  const names = types.map(k => KIND_TEXT[k] || k).join(", ");
+  if (types.length >= 2) return names + " · " + t("evidence.multiple");
+  if (types[0] === "radar" && !model) return t("evidence.radar_only");
+  return names || "—";
+}
 // Чому ціль могла зникнути (код від сервера): повний текст для списку й тосту, короткий для підпису на карті.
 // Це припущення за останнім станом, а не знання: у тексті «імовірно», «можливо».
 const byCode = (prefix, codes) => Object.fromEntries(codes.map(code => [code, t(`${prefix}.${code.toLowerCase()}`)]));

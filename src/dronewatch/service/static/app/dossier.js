@@ -2,7 +2,7 @@
 // Радар міряє лише положення й рух. Тип і приналежність дає RF-ідентифікація (протокол дрона), а без неї лишається
 // явно позначена оцінка за швидкістю й висотою, а не вигадана класифікація.
 import { serverText, t } from "./i18n.js";
-import { KIND_TEXT, LEVEL_TEXT, S, SIDE, esc, mdLite, paint } from "./core.js";
+import { LEVEL_TEXT, S, SIDE, esc, evidenceText, mdLite, paint } from "./core.js";
 import { pushData, toLL } from "./map.js";
 import { ensureViewer, setDroneModel, startViewer, stopViewer } from "./viewer3d.js";
 
@@ -45,7 +45,7 @@ function dossierParts(track) {
     (track.alt_known === false ? "" : row("dossier.vspeed", `${track.vz > 0 ? "+" : ""}${track.vz} ${t("unit.ms")}${track.diving && track.ttg ? esc(t("dossier.to_ground", { n: track.ttg })) : ""}`, track.diving ? "CRITICAL" : "")) +
     row("dossier.course", heading(track)) +
     row("dossier.level", LEVEL_TEXT[track.level], track.level) +
-    row("dossier.confirmed_by", esc(track.kinds.map(k => KIND_TEXT[k] || k).join(", ") || "—")) + "</dl>" +
+    row("dossier.confirmed_by", esc(evidenceText(track.kinds, track.model || track.identity_conflict))) + "</dl>" +
     `<details${detailsOpen ? " open" : ""}><summary>${esc(t("dossier.more"))}</summary><dl>` +
     row("dossier.coords", `${ll[1].toFixed(5)}, ${ll[0].toFixed(5)}`) +
     row("dossier.error", `±${track.err} ${t("unit.m")}`) +
