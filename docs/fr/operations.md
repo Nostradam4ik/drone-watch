@@ -236,7 +236,9 @@ seconde machine tire aussi `wal/` et `base/` : la base peut être reconstruite �
 sauvegarde est perdue. Mêmes règles : rien n'est accepté sans correspondre à son manifeste, un fichier accepté n'est jamais
 écrasé, et un autre contenu sous un nom connu est un échec. La rétention se compte depuis la réception (14 jours par défaut,
 `PULL_PITR_KEEP_DAYS`) : les copies de base plus anciennes sont supprimées, sauf les deux bonnes les plus récentes, avec le
-WAL dont elles seules avaient besoin. Pas de « queue » annuelle ici, car une copie de base mensuelle exigerait un an de WAL.
+WAL dont elles seules avaient besoin. Rien n'est supprimé lors d'un tirage qui a eu un problème, qui était partiel, ou dont la copie de base la plus récente ne passe
+pas le contrôle (récente, WAL sans trou depuis son début) : le dernier point de restauration utilisable ne doit pas partir avec
+les anciens. Deux tirages dans le même dossier ne tournent pas ensemble (verrou). Pas de « queue » annuelle ici, car une copie de base mensuelle exigerait un an de WAL.
 Gardez au moins la durée de la machine de sauvegarde (14 copies de base par défaut), sinon le WAL plus ancien est
 retéléchargé à chaque tirage. `dronewatch-backup check --pulled` exige alors aussi une bonne copie de base récente, du WAL
 récent et aucun trou depuis le début de cette copie. Le dossier a la même disposition que sur la machine de sauvegarde : la
