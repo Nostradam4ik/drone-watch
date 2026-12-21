@@ -66,21 +66,22 @@ class Sensor:
         """Як швидко падає сигнал із відстанню: радар R⁴ (туди й назад), RF і звук R² (випромінює сам дрон)."""
         return 4 if self.kind == "radar" else 2
 
-    def size_rel(self, rel: float) -> float:
-        """Розмір дрона впливає лише на радар (ЕПР); RF і звук чують те, що дрон випромінює."""
-        return rel if self.kind == "radar" else 1.0
+    def size_rel(self, rel: float, emit: float = 1.0) -> float:
+        """Розмір дрона впливає лише на радар (ЕПР); RF і звук чують те, що дрон випромінює: emit, потужність його звуку чи
+        радіо відносно еталонного дрона (1 = як еталон, 0,1 = на 10 дБ тихіше, 0 = не випромінює зовсім)."""
+        return rel if self.kind == "radar" else emit
 
-    def snr_at(self, r: float, rel: float = 1.0) -> float:
-        return float(detection.snr(self.pd, self.max_range, self.exponent, r, self.size_rel(rel)))
+    def snr_at(self, r: float, rel: float = 1.0, emit: float = 1.0) -> float:
+        return float(detection.snr(self.pd, self.max_range, self.exponent, r, self.size_rel(rel, emit)))
 
-    def pd_at(self, r: ArrayLike, rel: float = 1.0) -> Any:
-        """Ймовірність виявлення за скан на відстані r (м) дрона з відносною помітністю rel (fusion.detection)."""
-        out = detection.pd(self.pd, self.max_range, self.exponent, r, self.size_rel(rel))
+    def pd_at(self, r: ArrayLike, rel: float = 1.0, emit: float = 1.0) -> Any:
+        """Ймовірність виявлення за скан на відстані r (м) дрона з відносною помітністю rel і випромінюванням emit (fusion.detection)."""
+        out = detection.pd(self.pd, self.max_range, self.exponent, r, self.size_rel(rel, emit))
         return float(out) if np.ndim(out) == 0 else out
 
-    def sigma_at(self, r: float, rel: float = 1.0) -> Floats:
+    def sigma_at(self, r: float, rel: float = 1.0, emit: float = 1.0) -> Floats:
         """Похибка вимірювання на відстані r: як у даташиті, а при слабшому за еталон сигналі більша."""
-        return self.sigma * float(detection.noise_scale(self.pd, self.max_range, self.exponent, r, self.size_rel(rel)))
+        return self.sigma * float(detection.noise_scale(self.pd, self.max_range, self.exponent, r, self.size_rel(rel, emit)))
 
     def elevation_limits(self) -> tuple[float, float]:
         """Нижній і верхній край променя по куту місця, рад, у межах [-π/2, π/2]."""

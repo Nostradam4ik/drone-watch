@@ -31,7 +31,7 @@ import numpy as np
 
 from dronewatch.fusion.metrics import CLUTTER, DRONE, Scorer, TruthSet
 from dronewatch.fusion.models import Sensor
-from dronewatch.fusion.motion import maneuver_targets
+from dronewatch.fusion.motion import maneuver_targets, ring_wing_targets
 from dronewatch.fusion.sim import Target, bird_targets, default_sensors, default_targets, simulate, swarm_targets
 from dronewatch.service import config
 from dronewatch.service.engine import Engine, Zone, math_to_compass
@@ -114,17 +114,19 @@ def reach_m(sensors: Iterable[Sensor], kind: str | None = None) -> float:
     return max((float(np.linalg.norm(s.pos[:2])) + s.max_range for s in sensors if kind is None or s.kind == kind), default=0.0)
 
 
-def simulate_recording(*, targets: str = "swarm", realistic: bool = False, duration: float = 110.0, dt: float = 0.5,
-                       seed: int = 1, birds_per_hour: float = 0.0) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[Sensor]]:
+def simulate_recording(*, targets: str | list[Target] = "swarm", realistic: bool = False, duration: float = 110.0, dt: float = 0.5,
+                       seed: int = 1, birds_per_hour: float = 0.0,
+                       sensors: list[Sensor] | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[Sensor]]:
     """(події, еталон, датчики) симулятора. Події такі, як їх слав би справжній пристрій, разом із heartbeat на кожен скан.
-    targets: swarm, base, maneuver (швидкості моделей, дуги, зависання: fusion.motion) або none (дронів немає: лише хибні
-    відмітки й птахи). birds_per_hour: груп птахів на годину
-    (sim.bird_targets) у колі дальності радарів; в еталоні вони з kind=bird."""
-    sensors = default_sensors(realistic)
+    targets: swarm, base, maneuver (швидкості моделей, дуги, зависання: fusion.motion), ring (заходи дронів із кільцевим
+    крилом на об'єкт, до удару: fusion.motion.ring_wing_targets), none (дронів немає: лише хибні відмітки й птахи) або
+    готовий список цілей. birds_per_hour: груп птахів на годину (sim.bird_targets) у колі дальності радарів; в еталоні
+    вони з kind=bird. sensors: свій набір датчиків замість default_sensors(realistic)."""
+    sensors = default_sensors(realistic) if sensors is None else sensors
     by_name = {s.name: s for s in sensors}
     makers: dict[str, Callable[[], list[Target]]] = {"swarm": swarm_targets, "base": default_targets,
-                                                    "maneuver": maneuver_targets, "none": list}
-    tg: list[Target] = makers[targets]()
+                                                    "maneuver": maneuver_targets, "ring": ring_wing_targets, "none": list}
+    tg: list[Target] = makers[targets]() if isinstance(targets, str) else list(targets)
     if birds_per_hour > 0:
         tg += bird_targets(duration, birds_per_hour, radius=reach_m(sensors, "radar"), seed=seed)
     kinds = {x.name: x.kind for x in tg}
@@ -318,8 +320,9 @@ def build_parser() -> argparse.ArgumentParser:
     r.set_defaults(fn=_cmd_run)
     s = sub.add_parser("simulate", help="згенерувати запис із симулятора (еталон відомий)")
     s.add_argument("--out", required=True, help="тека для events.jsonl і truth.jsonl")
-    s.add_argument("--scenario", choices=["swarm", "base", "maneuver", "none"], default="swarm",
-                   help="maneuver: швидкості моделей, повороти, зависання; none: без дронів (хибні відмітки й птахи)")
+    s.add_argument("--scenario", choices=["swarm", "base", "maneuver", "ring", "none"], default="swarm",
+                   help="maneuver: швидкості моделей, повороти, зависання; ring: заходи дронів із кільцевим крилом на об'єкт "
+                        "(останній удар на ~180 с: задайте --duration 200); none: без дронів (хибні відмітки й птахи)")
     s.add_argument("--birds", type=float, default=0.0, help="груп птахів на годину (припущення: порахуйте на своєму місці)")
     s.add_argument("--realistic", action="store_true", help="датчики з bias і затримками")
     s.add_argument("--duration", type=float, default=110.0)
