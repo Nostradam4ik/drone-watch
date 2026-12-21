@@ -57,6 +57,12 @@ updates:
     directory: /deploy/ha-cluster/patroni
     schedule: {interval: weekly, day: monday}
     labels: [dependencies]
+    ignore:
+      # Patroni 5.0.0 на sim (2026-12-21): репліку, яку PostgreSQL уже вважає синхронною, але Patroni ще не вніс у /sync
+      # (перші ~10 с після її повернення), він не підвищує, якщо master зник: 1 із 3 прогонів без master 90 с; 4.1.5 робив це за ~21 с
+      # (2 із 2). Дані цілі, але доступність гірша. Оновлювати лише вручну, після розбору причини; 4.x (виправлення) пропонуються далі.
+      - dependency-name: patroni
+        update-types: ["version-update:semver-major"]
 
   # Образи в docker-compose.yml (брокер eclipse-mosquitto, генератор сертифікатів alpine/openssl)
   - package-ecosystem: docker-compose

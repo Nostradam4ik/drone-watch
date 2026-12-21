@@ -12,7 +12,7 @@ from packaging.utils import canonicalize_name
 ROOT = Path(__file__).resolve().parent.parent
 PATRONI = ROOT / "deploy" / "ha-cluster" / "patroni"
 LOCKS = [ROOT / "requirements-lock.txt", PATRONI / "requirements-build.txt", PATRONI / "requirements.txt"]
-PIN = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==([^\s;\\]+)")
+PIN = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?==([^\s;\\]+)")   # extra в дужках (так пише Dependabot) пропускаємо
 
 
 def entries(path: Path) -> list[tuple[str, str, str]]:
@@ -62,3 +62,13 @@ def test_every_locked_package_is_checked_by_hash(path):
     found = entries(path)
     assert found, path
     assert [name for name, _, block in found if "--hash=sha256:" not in block] == []
+
+
+def test_a_pin_with_extras_is_read_like_any_other(tmp_path):
+    """Dependabot пише закріплення з extra (`patroni[etcd3]==5.0.0`), uv без нього (`patroni==5.0.0`). Обидва мають читатись:
+    нерозпізнаний рядок мовчки випадав би з обох перевірок, і версії, і хешу."""
+    lock = tmp_path / "requirements.txt"
+    lock.write_text("patroni[etcd3]==5.0.0 \\\n    --hash=sha256:" + "a" * 64 + "\n    # via -r requirements.in\n"
+                    "ydiff==1.4.2\n", encoding="utf-8")
+    assert [(name, version, "--hash=sha256:" in block) for name, version, block in entries(lock)] == [
+        ("patroni", "5.0.0", True), ("ydiff", "1.4.2", False)]
