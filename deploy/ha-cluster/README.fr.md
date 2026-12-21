@@ -153,8 +153,9 @@ besoin sont déjà dans l'archive.
 
 **Seconde copie de `wal/` et `base/`.** Désactivée par défaut : la seconde machine ne prend que les dumps, et si la machine de
 sauvegarde est perdue, la restauration à un instant donné l'est aussi. Mettez `PULL_PITR=1` sur la seconde machine (voir
-« Seconde copie et notifications ») pour tirer aussi `wal/` et `base/`. Vérifié sur `sim` (`sh scripts/ha_pitr_drill.sh`) et dans
-l'exercice de tirage (`sh scripts/offsite_backup_drill.sh`), pas sur de vrais serveurs.
+« Seconde copie et notifications ») pour tirer aussi `wal/` et `base/`. Vérifié sur `sim` (`sh scripts/ha_pitr_drill.sh`, qui tire aussi
+l'archive dans un volume neuf et restaure depuis celui-ci, à travers le changement de timeline) et dans l'exercice de tirage
+(`sh scripts/offsite_backup_drill.sh`), pas sur de vrais serveurs.
 
 **Côté cluster.** Un nouveau cluster reçoit tout des modèles si le `.env` des nœuds A et B contient `DW_WALRECV_PASSWORD` et
 `BACKUP_IP` (l'adresse WireGuard de la machine de sauvegarde) **avant le premier démarrage**. Pour un cluster déjà déployé :
