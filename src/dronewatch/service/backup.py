@@ -19,6 +19,7 @@ import argparse
 import contextlib
 import hashlib
 import json
+import math
 import os
 import re
 import secrets
@@ -379,7 +380,7 @@ def _wal_ship(a: argparse.Namespace) -> int:
 
 
 def _pull(a: argparse.Namespace) -> int:
-    from dronewatch.service.offsite import pull, rsync_fetch
+    from dronewatch.service.offsite import pull, pull_lock, rsync_fetch
 
     problem = None
     if a.source.startswith("-"):
@@ -388,28 +389,34 @@ def _pull(a: argparse.Namespace) -> int:
         problem = "--ssh-key і --known-hosts задаються лише разом"
     elif not (a.keep_days > 0 and a.max_age_hours > 0 and a.max_size_mb > 0):
         problem = "--keep-days, --max-age-hours і --max-size-mb мають бути додатними"
+    elif a.pitr and not all(math.isfinite(v) and v > 0 for v in (a.pitr_keep_days, a.base_max_age_hours, a.max_age_hours)):
+        problem = "--pitr-keep-days, --base-max-age-hours і --max-age-hours мають бути скінченними й додатними"
     if problem:
         print(f"Помилка налаштування: {problem}")
         return 2
     max_size = a.max_size_mb * 2**20
-    fetch = rsync_fetch(a.source, a.out, ssh_key=a.ssh_key, known_hosts=a.known_hosts, ssh_port=a.ssh_port, max_size=max_size)
     failures: list[str] = []
     accepted: list[str] = []
-    try:
-        accepted = pull(fetch, a.out, keep_days=a.keep_days, max_age_hours=a.max_age_hours, max_size=max_size)
-    except BackupError as e:
-        failures.append(str(e))
     pitr_accepted: list[str] = []
-    if a.pitr:   # збій дампів не відміняє забір WAL і навпаки: кожен веде свій облік
-        from dronewatch.service.offsite_pitr import pull_pitr, rsync_fetch_pitr
+    try:
+        with pull_lock(a.out):   # один забір на каталог: розклад і ручний запуск не стирають передачу одне одного
+            fetch = rsync_fetch(a.source, a.out, ssh_key=a.ssh_key, known_hosts=a.known_hosts, ssh_port=a.ssh_port, max_size=max_size)
+            try:
+                accepted = pull(fetch, a.out, keep_days=a.keep_days, max_age_hours=a.max_age_hours, max_size=max_size)
+            except BackupError as e:
+                failures.append(str(e))
+            if a.pitr:   # збій дампів не відміняє забір WAL і навпаки: кожен веде свій облік
+                from dronewatch.service.offsite_pitr import pull_pitr, rsync_fetch_pitr
 
-        pitr_fetch = rsync_fetch_pitr(a.source, a.out, ssh_key=a.ssh_key, known_hosts=a.known_hosts, ssh_port=a.ssh_port,
-                                      max_size=max_size)
-        try:
-            pitr_accepted = pull_pitr(pitr_fetch, a.out, keep_days=a.pitr_keep_days, max_age_hours=a.max_age_hours,
-                                      base_max_age_hours=a.base_max_age_hours, max_size=max_size)
-        except BackupError as e:
-            failures.append(f"PITR: {e}")
+                pitr_fetch = rsync_fetch_pitr(a.source, a.out, ssh_key=a.ssh_key, known_hosts=a.known_hosts, ssh_port=a.ssh_port,
+                                              max_size=max_size)
+                try:
+                    pitr_accepted = pull_pitr(pitr_fetch, a.out, keep_days=a.pitr_keep_days, max_age_hours=a.max_age_hours,
+                                              base_max_age_hours=a.base_max_age_hours, max_size=max_size)
+                except BackupError as e:
+                    failures.append(f"PITR: {e}")
+    except BackupError as e:   # замок: інший забір ще триває
+        failures.append(str(e))
     if failures:
         print(f"ЗБІЙ КОПІЇ: {'; '.join(failures)}", file=sys.stderr)
         return 1

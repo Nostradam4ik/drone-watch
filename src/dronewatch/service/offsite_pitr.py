@@ -178,6 +178,14 @@ def _accept_base(staged: Path, folder: Path, label: str, max_size: int, now: flo
     return True
 
 
+def _newest_received(out: Path) -> float | None:
+    """Найпізніший час отримання серед дампів, базових копій і файлів WAL (останнє: за часом запису тутешнього опису)."""
+    times = [float(m["received"]) for m in read_manifests(out) if "received" in m]
+    times += [float(m["received"]) for m in read_base_manifests(out) if m.get("received")]
+    times += [p.stat().st_mtime for p in (out / "wal").glob("*/*.age.json")]
+    return max(times, default=None)
+
+
 def _pruned_labels(out: Path) -> set[str]:
     path = out / PRUNED_BASES
     return set(path.read_text(encoding="utf-8").split()) if path.exists() else set()
@@ -270,10 +278,17 @@ def pull_pitr(fetch: Callable[[Path], None], out: Path, *, keep_days: float = 14
     """Один забір wal/ і base/. fetch наповнює порожній каталог (wal/..., base/...). Повертає прийняте вперше;
     BackupError, якщо щось не так. Базові копії приймаються першими: від них залежить, який WAL ще потрібен."""
     now = time.time() if now is None else now
+    for what, value in (("keep_days", keep_days), ("max_age_hours", max_age_hours), ("base_max_age_hours", base_max_age_hours)):
+        if not (math.isfinite(value) and value > 0):   # 0, мінус чи NaN стерли б (або ніколи не стерли б) усе понад дві копії
+            raise BackupError(f"{what} має бути скінченним і додатним, а є {value}")
     out.mkdir(parents=True, exist_ok=True)
-    newest = max((float(m["received"]) for m in read_manifests(out) if "received" in m), default=None)   # годинник за дампами
+    newest = _newest_received(out)   # годинник судимо за дампами І за власним станом PITR
     if newest is not None and now < newest - SKEW_S:
         raise BackupError("годинник цієї машини відстає від часу отримання збережених копій: нічого не взято й не стерто")
+    if newest is not None and now - newest > max_age_hours * 3600 and not (out / HOLD).exists():
+        # довга перерва чи стрибок годинника вперед: за віком усе стало б «старим». Як у забору дампів, нічого не стираємо, доки
+        # оператор не перевірить час і не прибере clock-hold. Свій стан тут, бо забір дампів міг зняти позначку (у нього нічого нового)
+        (out / HOLD).write_text(HELD_BACK, encoding="utf-8")
     staging = out / STAGING
     shutil.rmtree(staging, ignore_errors=True)
     staging.mkdir()
@@ -314,12 +329,16 @@ def pull_pitr(fetch: Callable[[Path], None], out: Path, *, keep_days: float = 14
                     problems.append(f"{name}: {type(e).__name__}: {e.strerror}")
     finally:
         shutil.rmtree(staging, ignore_errors=True)
-    if not partial and not (out / HOLD).exists():
-        _prune(out, keep_days, now)
     try:
         check_pitr(out, max_age_hours, base_max_age_hours, now)
+        usable = True
     except BackupError as e:
         problems.append(str(e))
+        usable = False
+    # Стираємо лише коли ЦЕЙ забір був чистим і набір для відновлення (свіжа добра копія з безперервним WAL) перевірено: інакше
+    # остання придатна точка відновлення могла б зникнути разом зі «старим», а забір лише повідомив би про збій.
+    if usable and not problems and not partial and not (out / HOLD).exists():
+        _prune(out, keep_days, now)
     if problems:
         raise BackupError("; ".join(problems))
     return accepted

@@ -7,6 +7,7 @@
 
 Годинникові віримо лише поки він узгоджений зі збереженим: назад нічого не беремо; якщо після довгої перерви прийшло нове,
 нічого не стираємо, доки оператор не перевірить час і не прибере файл clock-hold."""
+import contextlib
 import json
 import math
 import os
@@ -16,7 +17,7 @@ import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from dronewatch.service.backup import BackupError, Manifest, read_manifests, sha256_of
@@ -34,6 +35,24 @@ FETCH_TIMEOUT_S = 6 * 3600   # уся передача; --timeout rsync лови
 
 class PartialFetch(BackupError):
     """Передано не все (напр. один файл на джерелі не читається): що прийшло цілим, приймається, але нічого не стирається."""
+
+
+@contextlib.contextmanager
+def pull_lock(out: Path) -> Iterator[None]:
+    """Один забір на каталог: розклад і ручний запуск не мають спільного .staging й не стирають передачу одне одного.
+    Замок знімається сам, коли процес завершується. Без fcntl (Windows) замка нема: там забір не запускають."""
+    out.mkdir(parents=True, exist_ok=True)
+    if sys.platform == "win32":
+        yield
+        return
+    import fcntl
+
+    with (out / ".pull.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as e:
+            raise BackupError("інший забір у цьому каталозі ще триває: цей не запущено") from e
+        yield
 
 
 def rsync_args(source: str, staging: Path, held: Path, *, ssh_key: Path | None, known_hosts: Path | None, ssh_port: int,
