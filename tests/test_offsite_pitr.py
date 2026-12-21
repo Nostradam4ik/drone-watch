@@ -13,6 +13,7 @@ from dronewatch.service.backup import BackupError
 DAY = 86400.0
 NOW = 1_800_000_000.0
 TL = "00000001"
+LONG = 24 * 90   # тести з великим стрибком часу: інакше перерва сама ставить clock-hold
 
 
 def digest(data: bytes) -> str:
@@ -175,7 +176,7 @@ def test_old_bases_and_the_wal_only_they_needed_are_pruned_by_received_age(dirs)
     three_old_bases(source)
     pull(dirs, now=NOW - 40 * DAY, keep_days=14)   # усе отримано давно
     refresh(source)
-    pull(dirs, now=NOW + 40 * DAY, keep_days=14)   # забір чистий і придатний: стирання дозволене
+    pull(dirs, now=NOW + 40 * DAY, max_age_hours=LONG, keep_days=14)   # забір чистий і придатний: стирання дозволене
     # дві найновіші добрі лишаються завжди (12-31 і нова); 12-01 і 12-10 старші за строк
     assert sorted(p.name for p in (out / "base").iterdir()) == ["20261231T000000000Z", "20270101T000000000Z"]
     assert "20261201T000000000Z" in (out / offsite_pitr.PRUNED_BASES).read_text()
@@ -189,8 +190,8 @@ def test_a_pruned_base_is_not_fetched_again(dirs):
     three_old_bases(source)
     pull(dirs, now=NOW - 40 * DAY)
     refresh(source)
-    pull(dirs, now=NOW + 40 * DAY, keep_days=14)
-    assert pull(dirs, now=NOW + 41 * DAY, keep_days=14) == []   # джерело досі має 12-01, але стерте не повертається
+    pull(dirs, now=NOW + 40 * DAY, max_age_hours=LONG, keep_days=14)
+    assert pull(dirs, now=NOW + 41 * DAY, max_age_hours=LONG, keep_days=14) == []   # джерело досі має 12-01, але стерте не повертається
     assert not (out / "base" / "20261201T000000000Z").exists()
 
 
@@ -200,7 +201,7 @@ def test_a_suspect_base_is_kept_as_evidence(dirs):
     put_base(source, "20261101T000000000Z", suspect=True)
     pull(dirs, now=NOW - 40 * DAY)
     refresh(source)
-    pull(dirs, now=NOW + 40 * DAY, keep_days=14)
+    pull(dirs, now=NOW + 40 * DAY, max_age_hours=LONG, keep_days=14)
     assert (out / "base" / "20261101T000000000Z").is_dir()
 
 
@@ -213,7 +214,7 @@ def test_a_partial_transfer_prunes_nothing(dirs):
         raise offsite.PartialFetch("частину файлів не передано")
 
     with pytest.raises(BackupError, match="частину"):
-        offsite_pitr.pull_pitr(partial, out, now=NOW + 40 * DAY, keep_days=14)
+        offsite_pitr.pull_pitr(partial, out, now=NOW + 40 * DAY, max_age_hours=LONG, keep_days=14)
     assert len(list((out / "base").iterdir())) == 3
 
 
@@ -224,7 +225,7 @@ def test_clock_hold_blocks_pruning(dirs):
     refresh(source)
     (out / offsite.HOLD).write_text("x")
     with pytest.raises(BackupError):
-        pull(dirs, now=NOW + 40 * DAY, keep_days=14)
+        pull(dirs, now=NOW + 40 * DAY, max_age_hours=LONG, keep_days=14)
     assert len(list((out / "base").iterdir())) == 4
 
 
@@ -235,7 +236,7 @@ def test_a_pull_with_an_acceptance_problem_prunes_nothing(dirs):
     refresh(source)
     put_wal(source, 3, content=b"forged")   # відоме імʼя з іншим вмістом
     with pytest.raises(BackupError, match="інший вміст"):
-        pull(dirs, now=NOW + 40 * DAY, keep_days=14)
+        pull(dirs, now=NOW + 40 * DAY, max_age_hours=LONG, keep_days=14)
     assert len(list((out / "base").iterdir())) == 4   # нова прийнята, стара точка відновлення не втрачена
 
 
@@ -247,7 +248,7 @@ def test_a_new_set_that_fails_the_recovery_check_prunes_nothing(dirs):
     put_wal(source, 30)
     put_wal(source, 33)   # дірка 31..32: нова копія не відновлювана
     with pytest.raises(BackupError, match="пропуск"):
-        pull(dirs, now=NOW + 40 * DAY, keep_days=14)
+        pull(dirs, now=NOW + 40 * DAY, max_age_hours=LONG, keep_days=14)
     assert len(list((out / "base").iterdir())) == 4
     assert walarchive.segment_name(TL, 2) + ".age" in {p.name for p in (out / "wal" / TL).glob("*.age")}
 
@@ -259,7 +260,7 @@ def test_retention_must_be_finite_and_positive(dirs, bad):
     pull(dirs, now=NOW - 40 * DAY)
     refresh(source)
     with pytest.raises(BackupError, match="keep_days"):
-        pull(dirs, now=NOW + 40 * DAY, keep_days=bad)
+        pull(dirs, now=NOW + 40 * DAY, max_age_hours=LONG, keep_days=bad)
     assert len(list((out / "base").iterdir())) == 3
 
 
@@ -411,3 +412,26 @@ def test_two_pulls_into_one_directory_do_not_run_together(dirs, cli, capsys):
         assert backup.main([*cli, "--pitr"]) == 1
         assert "ще триває" in capsys.readouterr().err
     assert backup.main(cli) == 0   # замок знято: забір дампів проходить (у джерелі тут нема wal/ і base/, тож без --pitr)
+
+
+def test_a_long_silence_holds_pruning_even_without_a_leftover_hold_file(dirs):
+    source, out = dirs
+    three_old_bases(source)
+    pull(dirs, now=NOW - 40 * DAY)
+    refresh(source)
+    # звичайні строки: між забором і наступним 80 днів, годинник міг стрибнути: нічого не стираємо, нову копію приймаємо
+    with pytest.raises(BackupError, match="clock-hold"):
+        pull(dirs, now=NOW + 40 * DAY, keep_days=14)
+    assert (out / offsite.HOLD).exists()
+    assert len(list((out / "base").iterdir())) == 4
+    (out / offsite.HOLD).unlink()   # оператор перевірив час
+    pull(dirs, now=NOW + 40 * DAY + 60, keep_days=14, max_age_hours=LONG)
+    assert sorted(p.name for p in (out / "base").iterdir()) == ["20261231T000000000Z", "20270101T000000000Z"]
+
+
+def test_a_clock_behind_the_stored_copies_stops_the_pull(dirs):
+    source = dirs[0]
+    three_old_bases(source)
+    pull(dirs)
+    with pytest.raises(BackupError, match="відстає"):
+        pull(dirs, now=NOW - 3 * DAY)

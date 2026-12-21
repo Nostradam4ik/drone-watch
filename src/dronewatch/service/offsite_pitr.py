@@ -178,6 +178,14 @@ def _accept_base(staged: Path, folder: Path, label: str, max_size: int, now: flo
     return True
 
 
+def _newest_received(out: Path) -> float | None:
+    """Найпізніший час отримання серед дампів, базових копій і файлів WAL (останнє: за часом запису тутешнього опису)."""
+    times = [float(m["received"]) for m in read_manifests(out) if "received" in m]
+    times += [float(m["received"]) for m in read_base_manifests(out) if m.get("received")]
+    times += [p.stat().st_mtime for p in (out / "wal").glob("*/*.age.json")]
+    return max(times, default=None)
+
+
 def _pruned_labels(out: Path) -> set[str]:
     path = out / PRUNED_BASES
     return set(path.read_text(encoding="utf-8").split()) if path.exists() else set()
@@ -274,9 +282,13 @@ def pull_pitr(fetch: Callable[[Path], None], out: Path, *, keep_days: float = 14
         if not (math.isfinite(value) and value > 0):   # 0, мінус чи NaN стерли б (або ніколи не стерли б) усе понад дві копії
             raise BackupError(f"{what} має бути скінченним і додатним, а є {value}")
     out.mkdir(parents=True, exist_ok=True)
-    newest = max((float(m["received"]) for m in read_manifests(out) if "received" in m), default=None)   # годинник за дампами
+    newest = _newest_received(out)   # годинник судимо за дампами І за власним станом PITR
     if newest is not None and now < newest - SKEW_S:
         raise BackupError("годинник цієї машини відстає від часу отримання збережених копій: нічого не взято й не стерто")
+    if newest is not None and now - newest > max_age_hours * 3600 and not (out / HOLD).exists():
+        # довга перерва чи стрибок годинника вперед: за віком усе стало б «старим». Як у забору дампів, нічого не стираємо, доки
+        # оператор не перевірить час і не прибере clock-hold. Свій стан тут, бо забір дампів міг зняти позначку (у нього нічого нового)
+        (out / HOLD).write_text(HELD_BACK, encoding="utf-8")
     staging = out / STAGING
     shutil.rmtree(staging, ignore_errors=True)
     staging.mkdir()
