@@ -410,4 +410,4 @@ def test_two_pulls_into_one_directory_do_not_run_together(dirs, cli, capsys):
     with offsite.pull_lock(out):
         assert backup.main([*cli, "--pitr"]) == 1
         assert "ще триває" in capsys.readouterr().err
-    assert backup.main([*cli, "--pitr"]) == 0
+    assert backup.main(cli) == 0   # замок знято: забір дампів проходить (у джерелі тут нема wal/ і base/, тож без --pitr)
