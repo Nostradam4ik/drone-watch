@@ -190,7 +190,7 @@ services:
   qdrant:                         # лише з профілем ai: векторне сховище минулих інцидентів для AI-асистента
     <<: *unprivileged             # образ -unprivileged (uid 1000); пише лише в storage, snapshots і /tmp
     profiles: ["ai"]
-    image: qdrant/qdrant:v1.20.3-unprivileged
+    image: qdrant/qdrant:v1.20.4-unprivileged
     environment:
       QDRANT_INIT_FILE_PATH: /tmp/.qdrant-initialized   # позначка «стартував»: інакше пише її в образ, а той лише для читання
     volumes:
