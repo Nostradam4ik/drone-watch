@@ -139,8 +139,10 @@ least once a minute (`archive_timeout`), so a disaster loses about the last minu
 the same `age` key. A base backup only counts if it starts in a throwaway server, passes the same table and audit log checks as
 a dump, and the WAL it needs is already in the archive.
 
-**Not covered.** The second copy on another machine takes the dumps only, **not** `wal/` and `base/`: if the backup machine is
-lost, point-in-time restore is lost with it. Verified on `sim` (`sh scripts/ha_pitr_drill.sh`), not on real servers.
+**Second copy of `wal/` and `base/`.** Off by default: the second machine takes the dumps only, and if the backup machine is
+lost, point-in-time restore is lost with it. Set `PULL_PITR=1` on the second machine (see "Second copy and notifications")
+to pull `wal/` and `base/` too. Verified on `sim` (`sh scripts/ha_pitr_drill.sh`) and in the pull rehearsal
+(`sh scripts/offsite_backup_drill.sh`), not on real servers.
 
 **Cluster side.** A new cluster gets everything from the templates if `.env` of nodes A and B has `DW_WALRECV_PASSWORD` and
 `BACKUP_IP` (the WireGuard address of the backup machine) **before the first start**. For an already deployed cluster:
@@ -220,7 +222,8 @@ not on real servers.
    (your values; for port 22 write the address alone). Do not take the key with an unverified `ssh-keyscan`.
 4. **On the second machine**, in `deploy/ha-cluster/backup/.env`: `PULL_SOURCE` (`dwexport@10.10.0.4:`), `PULL_SSH_KEY`,
    `PULL_KNOWN_HOSTS` (the two file paths); optionally `PULL_SSH_PORT` (2222, same as `EXPORT_PORT`), `PULL_INTERVAL_S`
-   (3600), `PULL_KEEP_DAYS` (30), `PULL_MAX_AGE_H` (26). Then:
+   (3600), `PULL_KEEP_DAYS` (30), `PULL_MAX_AGE_H` (26), `PULL_PITR` (0; set 1 to also pull `wal/` and `base/`) and
+   `PULL_PITR_KEEP_DAYS` (14; not less than the backup machine keeps). Then:
    `docker compose -f docker-compose.pull.yml --env-file .env up -d --build`. The log shows an `OK:` line.
 
 **Notifications**, all optional, `http(s)` URLs in `.env`: on the backup machine `BACKUP_NOTIFY_URL` and

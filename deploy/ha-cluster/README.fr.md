@@ -151,9 +151,10 @@ la dernière minute. Les segments sont compressés et chiffrés avec la même cl
 démarre dans un serveur jetable, passe les mêmes contrôles des tables et du journal d'audit qu'un dump, et que les WAL dont elle a
 besoin sont déjà dans l'archive.
 
-**Non couvert.** La seconde copie sur une autre machine ne prend que les dumps, **pas** `wal/` ni `base/` : si la machine de
-sauvegarde est perdue, la restauration à un instant donné l'est aussi. Vérifié sur `sim` (`sh scripts/ha_pitr_drill.sh`), pas sur
-de vrais serveurs.
+**Seconde copie de `wal/` et `base/`.** Désactivée par défaut : la seconde machine ne prend que les dumps, et si la machine de
+sauvegarde est perdue, la restauration à un instant donné l'est aussi. Mettez `PULL_PITR=1` sur la seconde machine (voir
+« Seconde copie et notifications ») pour tirer aussi `wal/` et `base/`. Vérifié sur `sim` (`sh scripts/ha_pitr_drill.sh`) et dans
+l'exercice de tirage (`sh scripts/offsite_backup_drill.sh`), pas sur de vrais serveurs.
 
 **Côté cluster.** Un nouveau cluster reçoit tout des modèles si le `.env` des nœuds A et B contient `DW_WALRECV_PASSWORD` et
 `BACKUP_IP` (l'adresse WireGuard de la machine de sauvegarde) **avant le premier démarrage**. Pour un cluster déjà déployé :
@@ -239,7 +240,8 @@ limites : [Exploitation](../../docs/fr/operations.md#seconde-copie-sur-une-autre
    `[10.10.0.4]:2222` (vos valeurs ; pour le port 22, l'adresse seule). Ne récupérez pas la clé avec un `ssh-keyscan` non vérifié.
 4. **Sur la seconde machine**, dans `deploy/ha-cluster/backup/.env` : `PULL_SOURCE` (`dwexport@10.10.0.4:`), `PULL_SSH_KEY`,
    `PULL_KNOWN_HOSTS` (les chemins des deux fichiers) ; au besoin `PULL_SSH_PORT` (2222, comme `EXPORT_PORT`),
-   `PULL_INTERVAL_S` (3600), `PULL_KEEP_DAYS` (30), `PULL_MAX_AGE_H` (26). Puis :
+   `PULL_INTERVAL_S` (3600), `PULL_KEEP_DAYS` (30), `PULL_MAX_AGE_H` (26), `PULL_PITR` (0 ; 1 pour tirer aussi `wal/` et `base/`)
+   et `PULL_PITR_KEEP_DAYS` (14 ; pas moins que ce que garde la machine de sauvegarde). Puis :
    `docker compose -f docker-compose.pull.yml --env-file .env up -d --build`. Le journal montre une ligne `OK:`.
 
 **Notifications**, toutes facultatives, URL `http(s)` dans `.env` : sur la machine de sauvegarde `BACKUP_NOTIFY_URL` et

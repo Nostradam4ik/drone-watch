@@ -231,6 +231,17 @@ peut rien y écrire : s'y introduire ne permet donc ni d'effacer ni de modifier 
   est mis de côté en `.damaged`, signalé une fois, et la copie est vérifiée à nouveau.
 - `dronewatch-backup check --pulled --out /backups` échoue si rien de nouveau n'est arrivé depuis 26 heures.
 
+**Restauration à un instant donné depuis la seconde machine (facultatif).** Avec `PULL_PITR=1` (voir le guide ci-dessous), la
+seconde machine tire aussi `wal/` et `base/` : la base peut être reconstruite à un instant choisi même si la machine de
+sauvegarde est perdue. Mêmes règles : rien n'est accepté sans correspondre à son manifeste, un fichier accepté n'est jamais
+écrasé, et un autre contenu sous un nom connu est un échec. La rétention se compte depuis la réception (14 jours par défaut,
+`PULL_PITR_KEEP_DAYS`) : les copies de base plus anciennes sont supprimées, sauf les deux bonnes les plus récentes, avec le
+WAL dont elles seules avaient besoin. Pas de « queue » annuelle ici, car une copie de base mensuelle exigerait un an de WAL.
+Gardez au moins la durée de la machine de sauvegarde (14 copies de base par défaut), sinon le WAL plus ancien est
+retéléchargé à chaque tirage. `dronewatch-backup check --pulled` exige alors aussi une bonne copie de base récente, du WAL
+récent et aucun trou depuis le début de cette copie. Le dossier a la même disposition que sur la machine de sauvegarde : la
+restauration est la commande habituelle `dronewatch-backup pitr-restore --out /backups ...` avec votre clé privée.
+
 **Notifications.** Sur chacune des deux machines, un webhook facultatif reçoit `{"text": "..."}` quand une sauvegarde ou une
 récupération échoue, et une URL de signal de vie facultative est appelée après chaque succès. Faites pointer ce signal vers un
 service qui s'alarme quand il cesse, pour repérer une machine devenue muette. Les messages ne contiennent aucun détail : lisez
@@ -244,7 +255,8 @@ Mise en place et variables : [guide du cluster HA](../../deploy/ha-cluster/READM
   quoi avec un manifeste cohérent : les récupérations réussissent et, passé la durée de conservation, il ne reste d'avant que
   les copies mensuelles. Seule une restauration d'essai avec votre clé privée le révèle : restaurez la copie la plus récente
   **depuis la seconde machine** plus souvent que `PULL_KEEP_DAYS`.
-- Une source compromise peut aussi remplir le disque.
+- Une source compromise peut aussi remplir le disque (le WAL et les copies de base sont bien plus gros que les dumps :
+  dimensionnez le disque pour `PULL_PITR_KEEP_DAYS` des deux).
 - Supprimer `clock-hold` alors que l'horloge est encore fausse fait vieillir les copies trop tôt. Une fois le saut corrigé, les récupérations échouent tant que les fichiers `.json` dont le `received` est dans
   le futur ne sont pas supprimés.
 - Repérer le silence demande un service extérieur ; le projet n'en fournit pas.
