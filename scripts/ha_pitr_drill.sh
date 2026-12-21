@@ -82,16 +82,20 @@ ready_port() {   # порт копії-лідера сервісу
 login() {   # успішний вхід адміна пише рядок у журнал дій
     # Одна спроба тут була б гонкою: після вбитого лідера PostgreSQL стара копія сервісу ще кілька секунд «готова», а тоді (оренда в
     # недоступному сховищі) переходить у DEGRADED і чесно відмовляє у змінах (503). Тому повторюємо, доки вхід не пройде.
-    try_login() {
-        port="$(ready_port)" || return 1
-        code="$(curl --ssl-no-revoke -s --max-time 20 -o /dev/null -w '%{http_code}' --cacert certs/ca/ca.crt -H "Origin: https://127.0.0.1:$port" \
-            -H 'Content-Type: application/json' -d "{\"username\":\"admin\",\"password\":\"$SIM_DASH_PASSWORD\"}" "https://127.0.0.1:$port/api/login" || true)"
-        [ "$code" = 200 ]
-    }
-    wait_until 180 "вхід адміна через копію-лідера" try_login
+    # Бюджет рахуємо за годинником, а не за паузами: кожна спроба сама може тривати до 30 с (curl --max-time).
+    deadline=$(( $(date +%s) + 180 ))
+    while :; do
+        port="$(ready_port)" || port=""
+        if [ -n "$port" ]; then
+            code="$(curl --ssl-no-revoke -s --max-time 20 -o /dev/null -w '%{http_code}' --cacert certs/ca/ca.crt -H "Origin: https://127.0.0.1:$port" \
+                -H 'Content-Type: application/json' -d "{\"username\":\"admin\",\"password\":\"$SIM_DASH_PASSWORD\"}" "https://127.0.0.1:$port/api/login" || true)"
+            [ "$code" = 200 ] && return 0
+        fi
+        [ "$(date +%s)" -lt "$deadline" ] || fail "вхід адміна через копію-лідера не вдався за 180 с (останній HTTP ${code:-нема})"
+        sleep 3
+    done
 }
-two_members() { [ "$(docker compose exec -T "$(leader)" psql -U postgres -h /var/run/postgresql -d postgres -tAc "SELECT count(*) FROM pg_stat_replication WHERE state = 'streaming' AND application_name LIKE 'node-%'" | tr -d '
-')" = 1 ]; }
+two_members() { [ "$(docker compose exec -T "$(leader)" psql -U postgres -h /var/run/postgresql -d postgres -tAc "SELECT count(*) FROM pg_stat_replication WHERE state = 'streaming' AND application_name LIKE 'node-%'" | tr -d '\r')" = 1 ]; }
 
 wait_until 120 "репліка в кластері (після попередньої репетиції теж)" two_members
 L="$(leader)" || fail "немає лідера PostgreSQL"
@@ -158,8 +162,7 @@ restore() {   # restore МИТЬ ОЧІКУВАНІ_МІТКИ
     chain="$(x python -c 'from dronewatch.service.backup import _verify_restored
 info, _, db = _verify_restored("host=/tmp/restore.sock dbname=dronewatch user=postgres", "")
 db.close()
-print(info["audit_rows"] if info["chain_ok"] else "broken")' | tr -d '
-')"
+print(info["audit_rows"] if info["chain_ok"] else "broken")' | tr -d '\r')"
     case "$chain" in ""|0|broken) fail "ланцюжок журналу у відновленій базі: '$chain'" ;; esac
     echo "drill: на $1 мітки $tags, ланцюжок журналу цілий ($chain записів)"
     docker rm -f "$RESTORE" >/dev/null
@@ -171,7 +174,9 @@ restore "$T2" "1,2,3,4"   # мітка 4 записана вже новим лі
 
 step "друга копія: pull --pitr з архіву машини копій, відновлення з забраного каталогу"
 # Передача справжнім rsync із каталогу (на бойовій машині це ssh). Том забору новий, як на другій машині; образ створює /backups під uid 999.
-docker volume rm "$PULLED" >/dev/null 2>&1 || true
+if docker volume inspect "$PULLED" >/dev/null 2>&1; then
+    docker volume rm "$PULLED" >/dev/null || fail "том $PULLED не вдалося прибрати (його тримає контейнер?): забір не був би чистим"
+fi
 docker run --rm -v "${PROJECT}_dw-backups:/src:ro" -v "$PULLED:/backups" --entrypoint dronewatch-backup dw-backup:16 \
     pull --from /src --out /backups --pitr --pitr-keep-days 30 --max-age-hours 1 --base-max-age-hours 1 || fail "pull --pitr"
 docker run --rm -v "$PULLED:/backups:ro" --entrypoint dronewatch-backup dw-backup:16 \
