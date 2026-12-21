@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from dronewatch.service.journal import Alert
+from dronewatch.service.rf_changes import RFChange
 
 log = logging.getLogger("dronewatch.engine")
 
@@ -17,6 +18,7 @@ log = logging.getLogger("dronewatch.engine")
 @dataclass
 class ScanWork:
     """Усе, що один скан віддає на запис. Це знімки: потік запису не читає стан рушія."""
+    rf_changes: list[RFChange] = field(default_factory=list)
     alerts: list[Alert] = field(default_factory=list)
     idents: dict[int, Mapping[str, Any]] = field(default_factory=dict)   # номер треку -> що відомо про модель
     replay: tuple[float, list[list[Any]], dict[str, Any] | None] | None = None   # час, кадр, розстановка (лише з тривогами)
@@ -27,6 +29,7 @@ class ScanWork:
 
 def _merge(old: ScanWork, new: ScanWork) -> None:
     """Черга переповнена: найстаріша робота зливається з наступною. Тривоги й скидання не губляться, кадр старої відкидається."""
+    new.rf_changes = old.rf_changes + new.rf_changes
     new.alerts = old.alerts + new.alerts
     new.idents = {**old.idents, **new.idents}
     new.reset_replay = new.reset_replay or old.reset_replay
@@ -101,6 +104,10 @@ class JournalWriter:
                     except Exception:
                         log.exception("лічильник збоїв запису не спрацював")
             finally:
+                # Навіть збій до кроку аудиту не має назавжди заблокувати наступну зміну.
+                for change in work.rf_changes:
+                    if not change.committed.is_set():
+                        change.failed.set()
                 with self._cond:
                     self._running = False
                     if not self._queue:

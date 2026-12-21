@@ -1162,6 +1162,26 @@ def test_the_ai_panel_parts_do_not_overlap(dash, height):
 
 
 # ---------- спливні тривоги не закривають досьє; мова вкладки AI; час відповіді AI ----------
+def test_rf_change_and_loss_keep_the_critical_alert(dash):
+    alarms = [alert(1, 1)]
+    dash.push(dash.state(tracks=[track(1, level="CRITICAL")], alerts=alarms))
+    dash.page.locator("#tbody tr").first.click()
+    card = dash.page.locator(".dossier")
+    expect(card).not_to_contain_text("Остання зміна RF-моделі")
+    change = {"previous": "dji-mini-4", "current": "geran-2", "previous_name": "DJI Mini 4 Pro",
+              "current_name": "Герань-2 (Shahed-136)"}
+    for stale in (False, True):
+        target = track(1, level="CRITICAL", rf_change=change, rf_stale=stale)
+        dash.push(dash.state(tracks=[target], alerts=alarms))
+        expect(card).to_contain_text("DJI Mini 4 Pro → Герань-2 (Shahed-136)")
+        expect(dash.page.locator("#alerts .alert.CRITICAL")).to_have_count(1)
+    expect(card).to_contain_text("Немає свіжої RF-ідентифікації")
+    change["current"] = "conflict"
+    dash.push(dash.state(tracks=[track(1, rf_change=change)], alerts=alarms))
+    expect(card).to_contain_text("конфлікт датчиків")
+    expect(card).not_to_contain_text("Немає свіжої RF-ідентифікації")
+
+
 def test_radar_only_keeps_critical_alert_when_live_evidence_changes(dash):
     unknown = {"model": None, "model_name": None}
     target = track(1, kinds=["radar"], identified_by=None, **unknown)

@@ -12,6 +12,7 @@ from typing import Any, TypedDict
 from dronewatch.service.audit import AuditEntry, AuditError, AuditLog
 from dronewatch.service.ha import FencedError, NotActiveError
 from dronewatch.service.replay import ReplayOptions, ReplayRecorder
+from dronewatch.service.rf_changes import RFChange
 from dronewatch.service.schema import ensure_schema
 from dronewatch.service.store import Db, GuardedDb, SqliteStore, Store, StoreError
 from dronewatch.service.zones import Level
@@ -151,6 +152,28 @@ class Journal:
             self.db.rollback()   # не тримає FOR SHARE: блокування знімається одразу
 
     # --- тривоги
+    def record_rf_changes(self, changes: list[RFChange]) -> None:
+        """Після запису тривог, під db_lock. Досьє бачить лише підтверджені транзакції."""
+        changes = [change for change in changes if change.claim()]
+        if not changes:
+            return
+        try:
+            self.fence()
+        except (NotActiveError, FencedError, StoreError):
+            log.warning("запис RF-подій недоступний", exc_info=True)
+            return
+        try:
+            for change in changes:
+                target = f"track={change.track_id} {change.previous} -> {change.current}"
+                self.audit.append_locked(AuditEntry("system", "system", "rf_model_change", target, "ok", ""))
+            self.db.commit()
+        except Exception:
+            self.db.rollback()
+            log.exception("не вдалося записати зміни RF-моделей")
+            return
+        for change in changes:
+            change.committed.set()
+
     def show(self, new_alerts: list[Alert]) -> None:
         """Тривоги в памʼяті (їх бачить дашборд) ще до запису: екран не чекає на сховище."""
         self.alerts = (new_alerts[::-1] + self.alerts)[:200]

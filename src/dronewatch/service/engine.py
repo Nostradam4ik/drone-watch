@@ -245,7 +245,7 @@ class Engine:
             # датчика, і довіряти йому далі означало б зсувати треки на всю його помилку.
             ages = [min(max(now - ts, 0.0), self.scan_dt) for _, _, ts in buffered]
             self.tracker.step(t, [(name, z) for name, z, _ in buffered], heard=heard, down=down, ages=ages)
-            self.watch.assign_idents(self.intake.take_idents(), self.tracker.tracks, self.sensors)
+            work.rf_changes = self.watch.assign_idents(self.intake.take_idents(), self.tracker.tracks, self.sensors, t)
             work.idents = {tid: self.watch.identity(tid) for tid in self.watch.idents}   # знімок для backfill_models
             self.watch.update_dives(t, self.tracker.tracks, self.ground)
             self.watch.track_losses(t, self.tracker.confirmed(), down=down, sensors=self.sensors, ground=self.ground,
@@ -287,6 +287,8 @@ class Engine:
             if work.alerts:
                 self.journal.record(work.alerts)
             self._record_replay(work)
+            if work.rf_changes and self.active:
+                self.journal.record_rf_changes(work.rf_changes)
 
     def _record_replay(self, work: ScanWork) -> None:
         """Кадр для відтворення інцидентів (у потоці запису). Збій запису лише в лог: трекінг від нього не залежить."""
@@ -422,6 +424,7 @@ class Engine:
                 "alt_known": alt_known,
                 "forecast": forecast(tr.x, tr.P),
                 **ident,
+                **(self.watch.rf[tr.id].snapshot(t) if tr.id in self.watch.rf else {}),
             })
         out: dict[str, Any] = {
             "t": round(t, 1), "tracks": tracks, "stats": dict(self.stats), "calibration": self.calibration,

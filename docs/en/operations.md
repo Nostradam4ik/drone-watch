@@ -303,6 +303,19 @@ at alarm time. Two distinct types (radar, RF or acoustic) corroborate a track. T
 On an unidentified track, **radar only** means no other sensor type reported the track in that window.
 Both birds and silent drones can produce this pattern. The hint never delays, suppresses or downgrades an alarm.
 
+### RF model changes on a track
+
+The live target card shows the last audited change in fresh RF reports. The main identification still uses
+accumulated votes and may differ. The first stable model sets a baseline. A different model or a disagreement
+between RF sensors requires three matching votes across distinct scans spanning at least one second.
+A disagreement requires different known models from separate sensors in each counted scan. Scans without a vote
+do not count. A different vote or three seconds without a vote resets the sequence.
+
+The system records at most one `rf_model_change` per track every 30 seconds. After that interval it checks the
+current stable observation again. Intermediate changes are not queued. Only committed changes appear on the card.
+After three seconds without a known model, a quiet note appears until fresh identification resumes. This absence
+creates no audit entry. None of these indications changes an alarm or establishes that a different object is present.
+
 ### Realistic target motion
 
 The `swarm` scenario flies straight lines at 14 to 20 m/s for every model. `--scenario maneuver` (`fusion.motion`) flies the
