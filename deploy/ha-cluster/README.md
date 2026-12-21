@@ -141,8 +141,9 @@ a dump, and the WAL it needs is already in the archive.
 
 **Second copy of `wal/` and `base/`.** Off by default: the second machine takes the dumps only, and if the backup machine is
 lost, point-in-time restore is lost with it. Set `PULL_PITR=1` on the second machine (see "Second copy and notifications")
-to pull `wal/` and `base/` too. Verified on `sim` (`sh scripts/ha_pitr_drill.sh`) and in the pull rehearsal
-(`sh scripts/offsite_backup_drill.sh`), not on real servers.
+to pull `wal/` and `base/` too. Verified on `sim` (`sh scripts/ha_pitr_drill.sh`, which also pulls the archive into a
+fresh volume and restores from it, across the timeline switch) and in the pull rehearsal (`sh scripts/offsite_backup_drill.sh`),
+not on real servers.
 
 **Cluster side.** A new cluster gets everything from the templates if `.env` of nodes A and B has `DW_WALRECV_PASSWORD` and
 `BACKUP_IP` (the WireGuard address of the backup machine) **before the first start**. For an already deployed cluster:
