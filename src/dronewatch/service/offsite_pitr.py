@@ -109,7 +109,10 @@ def _unneeded(name: str, oldest: dict[str, Any]) -> bool:
 
 
 def _good_bases(out: Path) -> list[dict[str, Any]]:
-    return [m for m in sorted(read_base_manifests(out), key=lambda m: float(m.get("received") or m["created"])) if not m["suspect"]]
+    """Добрі базові копії від найстарішої. Усе, прийняте за один забір, має той самий час отримання, тож за рівності: час від
+    джерела, тоді мітка (вона рядок із дати): порядок не залежить від того, як файлова система віддає каталог."""
+    ordered = sorted(read_base_manifests(out), key=lambda m: (float(m.get("received") or m["created"]), m["created"], m["label"]))
+    return [m for m in ordered if not m["suspect"]]
 
 
 def _write_json(path: Path, data: dict[str, Any]) -> None:

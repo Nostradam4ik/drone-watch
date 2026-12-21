@@ -40,6 +40,15 @@ def put_base(source: Path, label: str, *, start_segment: int = 2, suspect: bool 
     (folder / "manifest.json").write_text(json.dumps({**manifest, **(flaw or {})}), encoding="utf-8")
 
 
+def put_dump(source: Path, i: int) -> str:
+    """Дамп на боці джерела, як його лишає run."""
+    name = f"dronewatch-20260101T{i:06d}Z.dump.age"
+    (source / name).write_bytes(b"data")
+    (source / (name + ".json")).write_text(json.dumps(
+        {"file": name, "created": NOW - 1000 + i, "suspect": False, "size": 4, "sha256": digest(b"data")}), encoding="utf-8")
+    return name
+
+
 def fetch_from(source: Path):
     def fetch(staging: Path) -> None:
         shutil.copytree(source, staging, symlinks=True, dirs_exist_ok=True)
@@ -281,8 +290,6 @@ def test_pull_without_pitr_does_not_touch_wal_or_base(dirs, cli):
 
 
 def test_pull_with_pitr_takes_wal_and_base_and_check_pulled_sees_them(dirs, cli, capsys):
-    from tests.test_offsite import put as put_dump
-
     from dronewatch.service import backup
 
     source, out = dirs
@@ -295,8 +302,6 @@ def test_pull_with_pitr_takes_wal_and_base_and_check_pulled_sees_them(dirs, cli,
 
 
 def test_a_pitr_failure_is_reported_but_the_dump_pull_still_ran(dirs, cli, capsys):
-    from tests.test_offsite import put as put_dump
-
     from dronewatch.service import backup
 
     source, out = dirs
