@@ -43,6 +43,8 @@ export const FR = {
   "kind.radar": "radar",
   "kind.rf": "RF",
   "kind.acoustic": "acoust.",
+  "evidence.radar_only": "radar seul",
+  "evidence.multiple": "plusieurs types de capteurs",
   "lost.dive": "probablement tombée (en piqué)",
   "lost.radar_silent": "non confirmée par le radar : peut-être une fausse piste",
   "lost.sensor_down": "disparue pendant le silence d'un capteur : panne possible",

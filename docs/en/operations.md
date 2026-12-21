@@ -292,10 +292,16 @@ Simulator result (3 runs, default sensors, one zone over everything):
 | birds, 60 groups/h, 3 h | 402 (379 to 425) | 93 % of birds raised an alarm, 2.5 alarms per bird |
 | swarm among birds, 600 groups/h | — | all 24 drones found, 1.7 % missed, as without birds |
 
-The rate scales with bird density; the share of birds that raise an alarm does not. The system has **no defence against birds
-yet**: a bird is radar-only and moves like a small drone, so it passes every alarm filter. A bird track also breaks and restarts
+In these simulations the false alarm rate scales with bird density. The share of birds that raise an alarm does not.
+The system **has no automatic defence against birds**. The dashboard only shows sensor evidence.
+Birds can pass every alarm filter. A bird track also breaks and restarts
 at the edge of detection, and each new track raises a new alarm. For comparison, the Blighter A400 datasheet states a false alarm
 rate of one per day (adjustable). These are simulator numbers, not a measurement on real hardware.
+
+The target card shows sensor types seen in the last three seconds. The alarm list preserves the same information
+at alarm time. Two distinct types (radar, RF or acoustic) corroborate a track. Two radars count as one type.
+On an unidentified track, **radar only** means no other sensor type reported the track in that window.
+Both birds and silent drones can produce this pattern. The hint never delays, suppresses or downgrades an alarm.
 
 ### Realistic target motion
 
@@ -323,6 +329,53 @@ With a radar the tracker holds this motion, and no drone was left unfound. Insta
 most of the ID switches. **Without a radar** (RF and acoustic only) the same scenario is poorly tracked: 77 to 95 % of the time a
 drone has no track within 60 m, worst for the fastest one. Not modelled: terminal dives of loitering munitions, wind that
 changes ground speed for a whole flight, climbs and descents in manoeuvres.
+
+### Ring-wing FPV drone
+
+In 2026 a quadcopter flying inside a ring-shaped wing appeared at the front. Open sources say little: the construction, serial
+production and a range of up to about 50 km come from the radio specialist Serhii Beskrestnov ([Ukrainska Pravda](https://www.pravda.com.ua/eng/news/2026/03/27/8027474/));
+sources disagree even on its name ([TechRadar](https://www.techradar.com/pro/ukraine-shoots-down-bizarre-russian-ring-drone-after-working-out-it-wasnt-a-ufo), [EurAsian Times](https://www.eurasiantimes.com/russia-revives-u-s-concept-drone/)). Whether it is quieter than an ordinary
+quadcopter, and whether it is flown by radio or over optical fibre, is not confirmed. The simulator therefore does not guess: besides
+its radar size class, a target now carries how loud it is (`loud`, sound power relative to the reference drone the microphone is
+calibrated for) and how strongly it transmits (`radio`, 0 for a fibre link). A drone 10 dB quieter is heard like the reference
+drone √10 times farther away (sound falls off as R²).
+
+`--scenario ring` (`fusion.motion.ring_wing_targets`) flies four attack runs on the object at (0, 0), one after another from
+different sides: from 3 km away at 30 to 100 m altitude, a dive to the ground over the last 150 m, impact within 150 m of the
+object. The cruise speed of 25 m/s (90 km/h) and the rest of the geometry are assumptions, all listed in `RING`. The JSON report
+(`--json`) now has `warning_s`: for each drone, the time from its first true alarm to its last ground-truth point, which in these
+runs is the impact.
+
+```sh
+dronewatch-eval simulate --out rec/ --scenario ring --duration 200
+python -m dronewatch.service.ring_bench --seeds 10
+```
+
+`ring_bench` runs a grid over what is unknown: 0, 10 or 20 dB quieter, radio or fibre, radar size class (`nano` 250 g, `micro`
+0.9 kg, `mini` 3 kg). It uses the simulator's default sensors (one radar at the object, one RF detector, one microphone) and the
+same sensors without the radar. Simulator result, 10 runs of 4 drones per row:
+
+| sensors | radar size class | link | quieter, dB | with an alarm | median warning, s | worst, s | distance to impact at alarm, m |
+|---|---|---|---|---|---|---|---|
+| radar + RF + microphone | micro or mini | any | 0 to 20 | 40 of 40 | 54 | 48 | 1330 |
+| radar + RF + microphone | nano | radio | 0 to 20 | 40 of 40 | 28 to 30 | 18 | 700 to 730 |
+| radar + RF + microphone | nano | fibre | 0 to 20 | 40 of 40 | 24 to 25 | 16 to 17 | 570 to 620 |
+| RF + microphone | – | radio | 0 | 14 of 40 | 11 | 1 | 260 |
+| RF + microphone | – | radio | 10 | 5 of 40 | 6 | 1 | 140 |
+| RF + microphone | – | radio | 20 | 2 of 40 | 4 | 4 | 105 |
+| RF + microphone | – | fibre | 0 | 1 of 40 | 13 | 13 | 320 |
+| RF + microphone | – | fibre | 10 or 20 | 0 of 40 | – | – | – |
+
+With a radar every run raised an alarm, and neither loudness nor the link changed much: the radar decides when the alarm comes.
+What matters is how well the radar sees the drone: if it reflects like a 250 g drone, the warning is halved. `mini` gives the same
+result as `micro` because the simulator sees nothing beyond a sensor's `max_range` (1500 m here), however large the drone.
+**Without a radar** only about a third of ordinary drones raised an alarm, often seconds before impact; quieter ones rarely,
+and ones on fibre almost never, because a single microphone gives a bearing but no position. Times scale with the
+assumed speed; distances do not.
+
+Not modelled: hovering and the radar's Doppler filters (a real radar can lose a hovering drone in clutter), a faster terminal
+dive, more microphones or RF detectors around the object, terrain and buildings. These are simulator numbers, not a measurement
+on real hardware.
 
 **Honest limitation:** the repository contains no real sensor recordings. All numbers in tests and examples come from the
 simulator: they check the tool itself and allow tracker versions to be compared, but are **not** an assessment on real hardware.

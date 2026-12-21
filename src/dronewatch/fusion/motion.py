@@ -8,6 +8,7 @@ from typing import Any
 
 import numpy as np
 
+from dronewatch.fusion.detection import SIZES
 from dronewatch.fusion.models import Floats
 from dronewatch.fusion.sim import Target, swarm_targets
 
@@ -133,4 +134,49 @@ def maneuver_targets(n: int = 8, seed: int = 7, *, real_speed: bool = True, smoo
         if gust_ms > 0:
             wp = _gusts(wp, gust_ms, np.random.default_rng((seed, k)))
         out.append(Target(base.name, wp, base.model))
+    return out
+
+
+# FPV-квадрокоптер усередині кільцевого крила (з'явився на фронті 2026 року). Відкрито відомо мало: конструкція, серійне
+# виробництво й дальність до ~50 км зі слів радіоексперта Сергія «Флеша» Бескрестнова; джерела розходяться навіть у назві
+# (KVS чи «Князь Вещий Олег»). Чи він тихіший, ніж звичайний квадрокоптер, і чим керується (радіо чи оптоволокно), не
+# підтверджено, тому сценарій не вгадує: гучність (quiet_db), радіо (fiber) і клас розміру для радара (size) задаються явно,
+# а стенд (service.ring_bench) проганяє їх сіткою. Решта чисел нижче припущення, вони перелічені в "assumed".
+RING: dict[str, Any] = {
+    "cruise_ms": 25.0,          # 90 км/год: звичайний для FPV крейсер; швидкості цього дрона джерела не дають
+    "alt_m": (30.0, 100.0),     # висота заходу
+    "dive_m": 150.0,            # за скільки метрів до точки удару (по горизонталі) переходить у пікірування до землі
+    "start_m": 3000.0,          # звідки починається захід: далі, ніж бачить будь-який датчик стенда
+    "aim_m": 150.0,             # точка удару не далі від об'єкта (0, 0)
+    "stagger_s": 20.0,          # дрони заходять один за одним
+    "known": {"range": "до ~50 км, серійне виробництво (Бескрестнов, через Українську правду)",
+              "shape": "квадрокоптер усередині кільця (фото й відео перехоплень)"},
+    "assumed": ["cruise_ms", "alt_m", "dive_m", "start_m", "aim_m", "stagger_s",
+                "пікірування з тією ж швидкістю (справжнє швидше)", "гучність, радіо й розмір: див. ring_wing_targets"],
+    "sources": ["https://www.pravda.com.ua/eng/news/2026/03/27/8027474/",
+                "https://www.techradar.com/pro/ukraine-shoots-down-bizarre-russian-ring-drone-after-working-out-it-wasnt-a-ufo",
+                "https://www.eurasiantimes.com/russia-revives-u-s-concept-drone/"],
+}
+
+
+def ring_wing_targets(n: int = 4, seed: int = 1, *, size: str = "micro", quiet_db: float = 0.0, fiber: bool = False,
+                      speed: float | None = None) -> list[Target]:
+    """n заходів на об'єкт у (0, 0) з різних боків, один за одним: прямо на висоті, наприкінці пікірування до землі в точці
+    удару. Шлях закінчується ударом, тож «до кінця шляху» тут означає «до удару».
+    size: клас помітності для радара (fusion.detection.SIZES); quiet_db: на скільки дБ тихіший за еталонний дрон, на якого
+    відкалібровано мікрофон; fiber: керування по оптоволокну, RF-детектор не чує нічого. Шляхи від них не залежать."""
+    rng = np.random.default_rng(seed)
+    v = RING["cruise_ms"] if speed is None else speed
+    out = []
+    for k in range(n):
+        ang = 2 * np.pi * k / n + rng.uniform(-0.3, 0.3)
+        start = RING["start_m"] * np.array([np.cos(ang), np.sin(ang)])
+        aim = RING["aim_m"] * np.sqrt(rng.uniform()) * np.array([np.cos(b := rng.uniform(-np.pi, np.pi)), np.sin(b)])
+        alt = rng.uniform(*RING["alt_m"])
+        dive = aim + (start - aim) / np.linalg.norm(start - aim) * RING["dive_m"]
+        t0 = RING["stagger_s"] * k
+        t1 = t0 + float(np.linalg.norm(dive - start)) / v
+        t2 = t1 + float(np.hypot(RING["dive_m"], alt)) / v
+        out.append(Target(f"R{k}", [(t0, *start, alt), (t1, *dive, alt), (t2, *aim, 0.0)], rel=SIZES[size],
+                          loud=10 ** (-quiet_db / 10), radio=0.0 if fiber else 1.0))
     return out
