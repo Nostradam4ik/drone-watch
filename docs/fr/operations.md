@@ -331,9 +331,10 @@ jamais son niveau de gravité.
 
 La fiche en direct affiche le dernier changement consigné des observations RF récentes. L’identification principale
 utilise toujours les votes cumulés et peut différer. Le premier modèle stable sert de référence. Un nouveau modèle
-ou un désaccord entre capteurs RF doit persister pendant au moins trois balayages consécutifs couvrant au moins
-une seconde. Un désaccord exige des modèles connus différents provenant de capteurs distincts à chaque balayage.
-Une interruption remet le compteur à zéro.
+ou un désaccord entre capteurs RF exige trois votes concordants sur des balayages distincts couvrant au moins
+une seconde. Un désaccord exige des modèles connus différents provenant de capteurs distincts à chaque balayage
+comptabilisé. Les balayages sans vote ne comptent pas. Un vote différent ou trois secondes sans vote remettent
+le compteur à zéro.
 
 Le système consigne au plus un événement `rf_model_change` par piste toutes les 30 secondes. Ensuite, il réévalue
 l’observation stable actuelle sans rejouer les changements intermédiaires. La fiche affiche uniquement les changements

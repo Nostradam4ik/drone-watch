@@ -154,7 +154,14 @@ class Journal:
     # --- тривоги
     def record_rf_changes(self, changes: list[RFChange]) -> None:
         """Після запису тривог, під db_lock. Досьє бачить лише підтверджені транзакції."""
-        self.fence()
+        changes = [change for change in changes if change.claim()]
+        if not changes:
+            return
+        try:
+            self.fence()
+        except (NotActiveError, FencedError, StoreError):
+            log.warning("запис RF-подій недоступний", exc_info=True)
+            return
         try:
             for change in changes:
                 target = f"track={change.track_id} {change.previous} -> {change.current}"

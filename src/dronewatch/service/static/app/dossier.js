@@ -41,8 +41,8 @@ function dossierParts(track) {
     (track.drone_kind ? `<div class="sub">${esc(serverText(track.drone_kind))} · ${esc(serverText(track.country))}</div>` : "");
   const row = (key, value, cls = "") => `<dt>${esc(t(key))}</dt><dd${cls ? ` class="${cls}"` : ""}>${value}</dd>`;
   const change = track.rf_change;
-  const rfName = key => key === "conflict" ? t("dossier.rf_disagreement") : key === "unknown" ? "—" : key;
-  const rf = (change ? row("dossier.rf_change", esc(rfName(change.previous) + " → " + rfName(change.current))) : "") +
+  const rfName = (key, name) => key === "conflict" ? t("dossier.rf_disagreement") : serverText(name) || "—";
+  const rf = (change ? row("dossier.rf_change", esc(rfName(change.previous, change.previous_name) + " → " + rfName(change.current, change.current_name))) : "") +
     (track.rf_stale ? `<dt>RF</dt><dd>${esc(t("dossier.rf_stale"))}</dd>` : "");
   const body = "<dl>" + row("dossier.speed", `<b>${track.speed} ${t("unit.ms")}</b> · ${Math.round(track.speed * 3.6)} ${t("unit.kmh")}`) +
     row("dossier.altitude", track.alt_known === false ? esc(t("dossier.alt_unknown")) : Math.round(track.z) + " " + t("unit.m")) +

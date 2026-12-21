@@ -307,8 +307,9 @@ Both birds and silent drones can produce this pattern. The hint never delays, su
 
 The live target card shows the last audited change in fresh RF reports. The main identification still uses
 accumulated votes and may differ. The first stable model sets a baseline. A different model or a disagreement
-between RF sensors must persist for at least three consecutive scans spanning at least one second.
-A disagreement requires different known models from separate sensors in each scan. A gap breaks the sequence.
+between RF sensors requires three matching votes across distinct scans spanning at least one second.
+A disagreement requires different known models from separate sensors in each counted scan. Scans without a vote
+do not count. A different vote or three seconds without a vote resets the sequence.
 
 The system records at most one `rf_model_change` per track every 30 seconds. After that interval it checks the
 current stable observation again. Intermediate changes are not queued. Only committed changes appear on the card.

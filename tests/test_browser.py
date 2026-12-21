@@ -1168,11 +1168,12 @@ def test_rf_change_and_loss_keep_the_critical_alert(dash):
     dash.page.locator("#tbody tr").first.click()
     card = dash.page.locator(".dossier")
     expect(card).not_to_contain_text("Остання зміна RF-моделі")
-    change = {"previous": "dji-mini-4", "current": "geran-2"}
+    change = {"previous": "dji-mini-4", "current": "geran-2", "previous_name": "DJI Mini 4 Pro",
+              "current_name": "Герань-2 (Shahed-136)"}
     for stale in (False, True):
         target = track(1, level="CRITICAL", rf_change=change, rf_stale=stale)
         dash.push(dash.state(tracks=[target], alerts=alarms))
-        expect(card).to_contain_text("dji-mini-4 → geran-2")
+        expect(card).to_contain_text("DJI Mini 4 Pro → Герань-2 (Shahed-136)")
         expect(dash.page.locator("#alerts .alert.CRITICAL")).to_have_count(1)
     expect(card).to_contain_text("Немає свіжої RF-ідентифікації")
     change["current"] = "conflict"

@@ -2,10 +2,14 @@
 import math
 import random
 
+import pytest
+
 from dronewatch.fusion.models import Sensor
 from dronewatch.service.catalog import DRONES, describe
 from dronewatch.service.engine import Engine, Zone
-from dronewatch.service.rf_changes import RFHistory
+from dronewatch.service.ha import FencedError, NotActiveError
+from dronewatch.service.rf_changes import INTERVAL_S, STALE_S, RFChange, RFHistory
+from dronewatch.service.store import StoreError
 
 
 class Clock:
@@ -273,22 +277,86 @@ def test_a_review_by_the_operator_survives_the_model_being_added():
     assert row == [("geran-2", "confirmed", "operator", "бачу")]
 
 
-def test_rf_change_requires_fresh_consecutive_scans_and_elapsed_time():
+def test_rf_change_requires_fresh_votes_and_elapsed_time():
     history = RFHistory()
     for t, model in enumerate("AAABABBA"):
         assert history.observe(7, t, {model}) is None
     for t in (8, 8.1, 8.2):
         assert history.observe(7, t, {"B"}) is None
     assert history.observe(7, 9, set()) is None
-    assert history.observe(7, 10, {"B"}) is None
-    assert history.observe(7, 11, {"B"}) is None
-    event = history.observe(7, 12, {"B"})
+    event = history.observe(7, 10, {"B"})
     assert event and (event.previous, event.current) == ("A", "B")
     assert history.snapshot(12)["rf_change"] is None
     event.committed.set()
     assert history.snapshot(12)["rf_change"] == {"previous": "A", "current": "B"}
     for t in range(13, 60):
         assert history.observe(7, t, {"B"}) is None
+
+
+def test_rf_vote_every_other_scan_counts_only_fresh_votes():
+    history = RFHistory()
+    for i in range(10):
+        votes = set() if i % 2 else {"A" if i < 6 else "B"}
+        assert history.observe(7, i * 0.5, votes) is None
+        assert history.count == i // 2 % 3 + 1
+    change = history.observe(7, 5.0, {"B"})
+    assert change and (change.previous, change.current) == ("A", "B")
+
+
+@pytest.mark.parametrize("empty_scan", [False, True])
+def test_rf_stale_gap_restarts_candidate_even_without_intervening_scans(empty_scan):
+    history = RFHistory(stable="A")
+    assert history.observe(7, 0, {"B"}) is None
+    assert history.observe(7, 1, {"B"}) is None
+    if empty_scan:
+        assert history.observe(7, 1 + STALE_S, set()) is None
+        assert history.candidate is None and history.count == 0
+    resumed = 1.5 + STALE_S
+    assert history.observe(7, resumed, {"B"}) is None
+    assert history.observe(7, resumed + 1, {"B"}) is None
+    assert history.observe(7, resumed + 2, {"B"}) is not None
+
+
+def test_rf_orphan_expires_and_late_writer_cannot_duplicate_change():
+    history = RFHistory(stable="A")
+    changes = []
+    for t in range(int(INTERVAL_S) + 3):
+        change = history.observe(7, t, {"B"})
+        if change:
+            changes.append(change)
+    old, retry = changes
+    assert old.failed.is_set()
+    eng = make_engine(Clock())
+    with eng.journal.db_lock:
+        eng.journal.record_rf_changes(changes)
+    assert retry.committed.is_set() and not old.committed.is_set()
+    assert len(eng.audit.read()) == 1
+
+
+def test_rf_timeout_does_not_cancel_in_progress_audit():
+    history = RFHistory(stable="A")
+    for t in range(3):
+        change = history.observe(7, t, {"B"})
+    assert change and change.claim()
+    for t in range(3, int(INTERVAL_S) + 5):
+        assert history.observe(7, t, {"B"}) is None
+    assert not change.failed.is_set()
+    change.committed.set()
+    assert history.latest() is change
+
+
+@pytest.mark.parametrize("error", [NotActiveError(), FencedError("lease", stored=2), StoreError("offline")])
+def test_rf_fence_failure_does_not_escape_to_writer(monkeypatch, error):
+    eng = make_engine(Clock())
+
+    def unavailable():
+        raise error
+
+    monkeypatch.setattr(eng.journal, "fence", unavailable)
+    change = RFChange(7, "A", "B")
+    with eng.journal.db_lock:
+        eng.journal.record_rf_changes([change])
+    assert not change.committed.is_set() and eng.audit.read() == []
 
 
 def test_rf_jumping_target_limits_changes_per_track():
@@ -324,7 +392,8 @@ def test_rf_loss_is_quiet_and_does_not_change_alarm():
 def test_rf_change_committed_once_without_replacing_alarm():
     eng = run_late(lambda i: "geran-2" if i < 8 else "anafi-usa", steps=18)
     track = eng.state()["tracks"][0]
-    assert track["rf_change"] == {"previous": "geran-2", "current": "anafi-usa"}
+    assert track["rf_change"] == {"previous": "geran-2", "current": "anafi-usa",
+                                  "previous_name": DRONES["geran-2"]["name"], "current_name": DRONES["anafi-usa"]["name"]}
     rows = eng.audit.read()
     assert len(rows) == 1 and rows[0]["action"] == "rf_model_change"
     assert rows[0]["target"] == f"track={track['id']} geran-2 -> anafi-usa"
