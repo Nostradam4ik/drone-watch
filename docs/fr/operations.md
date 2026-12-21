@@ -327,6 +327,20 @@ acoustique) corroborent une piste. Deux radars comptent pour un seul type. Sur u
 Il peut s'agir d'un oiseau ou d'un drone silencieux. Cette mention ne retarde ni ne supprime une alerte et ne réduit
 jamais son niveau de gravité.
 
+### Changements de modèle RF sur une piste
+
+La fiche en direct affiche le dernier changement consigné des observations RF récentes. L’identification principale
+utilise toujours les votes cumulés et peut différer. Le premier modèle stable sert de référence. Un nouveau modèle
+ou un désaccord entre capteurs RF doit persister pendant au moins trois balayages consécutifs couvrant au moins
+une seconde. Un désaccord exige des modèles connus différents provenant de capteurs distincts à chaque balayage.
+Une interruption remet le compteur à zéro.
+
+Le système consigne au plus un événement `rf_model_change` par piste toutes les 30 secondes. Ensuite, il réévalue
+l’observation stable actuelle sans rejouer les changements intermédiaires. La fiche affiche uniquement les changements
+dont l’écriture a été validée. Après trois secondes sans modèle connu, une mention discrète apparaît jusqu’à la reprise
+de l’identification, sans entrée dans le journal. Ces indications ne modifient aucune alerte et ne prouvent pas
+qu’un autre objet est présent.
+
 ### Mouvement réaliste des cibles
 
 Le scénario `swarm` vole en lignes droites à 14 à 20 m/s pour tous les modèles. `--scenario maneuver` (`fusion.motion`) fait voler

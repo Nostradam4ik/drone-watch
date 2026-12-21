@@ -5,6 +5,7 @@ import random
 from dronewatch.fusion.models import Sensor
 from dronewatch.service.catalog import DRONES, describe
 from dronewatch.service.engine import Engine, Zone
+from dronewatch.service.rf_changes import RFHistory
 
 
 class Clock:
@@ -141,6 +142,8 @@ def test_disagreeing_rf_sensors_are_a_conflict_not_a_guess():
     feed(eng, clock, {"rf1": "geran-2", "rf2": "anafi-usa"})   # один каже «ворог», інший «свій»
     t = eng.state()["tracks"][0]
     assert t["identity_conflict"] is True and t["side"] == "unknown" and t["model"] is None
+    assert t["rf_change"] == {"previous": "unknown", "current": "conflict"}
+    assert len(eng.audit.read()) == 1
 
 
 def test_agreeing_rf_sensors_identify_the_track():
@@ -268,3 +271,78 @@ def test_a_review_by_the_operator_survives_the_model_being_added():
         eng.clock.now += 0.5
     row = eng.db.execute("SELECT model, status, reviewed_by, review_note FROM incidents").fetchall()
     assert row == [("geran-2", "confirmed", "operator", "бачу")]
+
+
+def test_rf_change_requires_fresh_consecutive_scans_and_elapsed_time():
+    history = RFHistory()
+    for t, model in enumerate("AAABABBA"):
+        assert history.observe(7, t, {model}) is None
+    for t in (8, 8.1, 8.2):
+        assert history.observe(7, t, {"B"}) is None
+    assert history.observe(7, 9, set()) is None
+    assert history.observe(7, 10, {"B"}) is None
+    assert history.observe(7, 11, {"B"}) is None
+    event = history.observe(7, 12, {"B"})
+    assert event and (event.previous, event.current) == ("A", "B")
+    assert history.snapshot(12)["rf_change"] is None
+    event.committed.set()
+    assert history.snapshot(12)["rf_change"] == {"previous": "A", "current": "B"}
+    for t in range(13, 60):
+        assert history.observe(7, t, {"B"}) is None
+
+
+def test_rf_jumping_target_limits_changes_per_track():
+    history = RFHistory()
+    times = []
+    for t in range(100):
+        change = history.observe(1, t, {"AB"[(t // 3) % 2]})
+        if change:
+            times.append(t)
+            change.committed.set()
+    assert times == [5, 38, 71]
+
+
+def test_rf_conflict_needs_simultaneous_votes_and_is_logged_once():
+    history = RFHistory()
+    events = []
+    for t in range(50):
+        change = history.observe(1, t, {"A"} if t < 3 else {"A", "B"})
+        if change:
+            events.append((change.previous, change.current))
+            change.committed.set()
+    assert events == [("A", "conflict")]
+
+
+def test_rf_loss_is_quiet_and_does_not_change_alarm():
+    eng = run_late(lambda i: "geran-2" if i < 10 else None, steps=18)
+    track = eng.state()["tracks"][0]
+    assert track["rf_stale"] and track["rf_change"] is None
+    assert eng.audit.read() == []
+    assert len(eng.alerts) == 1 and eng.alerts[0]["level"] == "WARNING"
+
+
+def test_rf_change_committed_once_without_replacing_alarm():
+    eng = run_late(lambda i: "geran-2" if i < 8 else "anafi-usa", steps=18)
+    track = eng.state()["tracks"][0]
+    assert track["rf_change"] == {"previous": "geran-2", "current": "anafi-usa"}
+    rows = eng.audit.read()
+    assert len(rows) == 1 and rows[0]["action"] == "rf_model_change"
+    assert rows[0]["target"] == f"track={track['id']} geran-2 -> anafi-usa"
+    assert eng.audit.verify().ok
+    assert len(eng.alerts) == 1 and eng.alerts[0]["level"] == "WARNING"
+    assert eng.alerts[0]["model"] == "geran-2"
+    eng.reset()
+    assert not eng.watch.rf
+
+
+def test_failed_rf_audit_keeps_alarm_and_hides_event(monkeypatch):
+    from dronewatch.service.audit import AuditLog
+
+    def fail(self, entry):
+        raise RuntimeError("audit unavailable")
+
+    monkeypatch.setattr(AuditLog, "append_locked", fail)
+    eng = run_late(lambda i: "geran-2" if i < 8 else "anafi-usa", steps=18)
+    assert eng.state()["tracks"][0]["rf_change"] is None
+    assert eng.audit.read() == []
+    assert len(eng.alerts) == 1 and eng.alerts[0]["level"] == "WARNING"

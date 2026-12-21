@@ -20,6 +20,7 @@ from dronewatch.service.forecast import (
     turn_offset,
     turn_rate,
 )
+from dronewatch.service.rf_changes import RFChange, RFHistory
 from dronewatch.service.terrain import GroundFrame, agl, time_to_ground
 from dronewatch.service.zones import Zone, highest_zone
 
@@ -70,6 +71,7 @@ class TrackWatch:
     def __init__(self) -> None:
         # track_id -> датчик -> голоси за модель. Один датчик дає один голос на трек за скан, а ключі моделей обмежені каталогом,
         # тож памʼять тут обмежена числом треків x датчиків x розміром каталогу
+        self.rf: dict[int, RFHistory] = {}
         self.idents: dict[int, dict[str, Counter[str]]] = {}
         self.dive_scans: dict[int, int] = {}   # track_id -> скільки сканів поспіль ціль пікірує
         self.z_hist: dict[int, deque[tuple[float, float]]] = {}   # track_id -> (час, висота) за останні секунди
@@ -79,6 +81,7 @@ class TrackWatch:
 
     def clear(self) -> None:
         """Новий сеанс трекінгу."""
+        self.rf.clear()
         self.idents.clear()
         self.dive_scans.clear()
         self.z_hist.clear()
@@ -87,7 +90,8 @@ class TrackWatch:
         self.lost.clear()
 
     # --- хто це
-    def assign_idents(self, found: list[tuple[str, float, str]], tracks: list[Track], sensors: Mapping[str, Sensor]) -> None:
+    def assign_idents(self, found: list[tuple[str, float, str]], tracks: list[Track], sensors: Mapping[str, Sensor],
+                      t: float) -> list[RFChange]:
         """Привʼязує RF-ідентифікації (модель дрона) до треків за пеленгом: береться трек із найближчим пеленгом від того
         RF-датчика, але лише якщо він у межах IDENT_GATE і однозначно ближчий за решту.
         Один датчик дає не більше одного голосу на трек за скан; якщо за скан він назвав для треку різні моделі, голосу немає."""
@@ -102,9 +106,20 @@ class TrackWatch:
             if len(diffs) > 1 and diffs[1][0] - diffs[0][0] < IDENT_AMBIGUITY:
                 continue
             scan.setdefault((diffs[0][1], sid), set()).add(model)
+        fresh: dict[int, set[str]] = {}
         for (tid, sid), models in scan.items():
             if len(models) == 1:
-                self.idents.setdefault(tid, {}).setdefault(sid, Counter())[next(iter(models))] += 1
+                model = next(iter(models))
+                self.idents.setdefault(tid, {}).setdefault(sid, Counter())[model] += 1
+                fresh.setdefault(tid, set()).add(model)
+                self.rf.setdefault(tid, RFHistory())
+        changes = []
+        for tr in tracks:
+            if tr.id in self.rf:
+                change = self.rf[tr.id].observe(tr.id, t, fresh.get(tr.id, set()))
+                if change:
+                    changes.append(change)
+        return changes
 
     def identity(self, track_id: int) -> dict[str, Any]:
         """Що відомо про тип цілі: модель, чия вона й звідки це відомо. Без RF-ідентифікації model = None.
@@ -127,6 +142,7 @@ class TrackWatch:
         for tid in list(self.idents):
             if tid not in alive:
                 del self.idents[tid]
+                self.rf.pop(tid, None)
 
     # --- пікірування
     def update_dives(self, t: float, tracks: list[Track], ground: GroundFrame | None) -> None:

@@ -40,12 +40,16 @@ function dossierParts(track) {
     `<div class="model">${esc(serverText(track.model_name) || (track.identity_conflict ? t("dossier.rf_conflict") : t("dossier.no_type")))}</div>` +
     (track.drone_kind ? `<div class="sub">${esc(serverText(track.drone_kind))} · ${esc(serverText(track.country))}</div>` : "");
   const row = (key, value, cls = "") => `<dt>${esc(t(key))}</dt><dd${cls ? ` class="${cls}"` : ""}>${value}</dd>`;
+  const change = track.rf_change;
+  const rfName = key => key === "conflict" ? t("dossier.rf_disagreement") : key === "unknown" ? "—" : key;
+  const rf = (change ? row("dossier.rf_change", esc(rfName(change.previous) + " → " + rfName(change.current))) : "") +
+    (track.rf_stale ? `<dt>RF</dt><dd>${esc(t("dossier.rf_stale"))}</dd>` : "");
   const body = "<dl>" + row("dossier.speed", `<b>${track.speed} ${t("unit.ms")}</b> · ${Math.round(track.speed * 3.6)} ${t("unit.kmh")}`) +
     row("dossier.altitude", track.alt_known === false ? esc(t("dossier.alt_unknown")) : Math.round(track.z) + " " + t("unit.m")) +
     (track.alt_known === false ? "" : row("dossier.vspeed", `${track.vz > 0 ? "+" : ""}${track.vz} ${t("unit.ms")}${track.diving && track.ttg ? esc(t("dossier.to_ground", { n: track.ttg })) : ""}`, track.diving ? "CRITICAL" : "")) +
     row("dossier.course", heading(track)) +
     row("dossier.level", LEVEL_TEXT[track.level], track.level) +
-    row("dossier.confirmed_by", esc(evidenceText(track.kinds, track.model || track.identity_conflict))) + "</dl>" +
+    row("dossier.confirmed_by", esc(evidenceText(track.kinds, track.model || track.identity_conflict))) + rf + "</dl>" +
     `<details${detailsOpen ? " open" : ""}><summary>${esc(t("dossier.more"))}</summary><dl>` +
     row("dossier.coords", `${ll[1].toFixed(5)}, ${ll[0].toFixed(5)}`) +
     row("dossier.error", `±${track.err} ${t("unit.m")}`) +
