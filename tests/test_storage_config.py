@@ -6,7 +6,7 @@ import pytest
 from pydantic import ValidationError
 
 from conftest import pg_dsn
-from dronewatch.service import app, config, dashboard_redis
+from dronewatch.service import app, app_bootstrap, config, dashboard_redis
 from dronewatch.service.audit import AuditEntry, AuditLog
 from dronewatch.service.pg_lease import PgLeaseStore
 from dronewatch.service.replay import read_replay
@@ -110,7 +110,7 @@ def test_build_runtime_with_postgres_becomes_leader(monkeypatch, tmp_path, pg_st
     monkeypatch.setenv("DB_PATH", str(tmp_path / "i.db"))
     monkeypatch.delenv("MQTT_HOST", raising=False)
     monkeypatch.setattr(dashboard_redis, "connect", lambda url: FakeRedis())
-    monkeypatch.setattr(app, "open_store", lambda storage_cfg, sqlite_path: pg_store)   # тестова БД без TLS
+    monkeypatch.setattr(app_bootstrap, "open_store", lambda storage_cfg, sqlite_path: pg_store)   # тестова БД без TLS
     rt = app.build_runtime(cfg(storage={"backend": "postgres", "dsn": GOOD}, ha={**HA, "instance_id": "n1"}))
     assert rt.ha is not None and isinstance(rt.ha.elector.store, PgLeaseStore)
     rt.ha.elector.step()
