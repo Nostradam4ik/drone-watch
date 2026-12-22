@@ -6,37 +6,47 @@
 import asyncio
 import contextlib
 import logging
-import math
 import os
 import socket
-import sqlite3
 import time
 import uuid
-import zlib
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager, closing
+from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Any, Literal
 
-from fastapi import Body, Depends, FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
 from fastapi.requests import HTTPConnection
 from fastapi.responses import FileResponse, JSONResponse, Response
-from pydantic import BaseModel, ConfigDict, Field
 
 from dronewatch.fusion.models import Sensor
-from dronewatch.service import config, coverage, dashboard_assets, dashboard_redis, dashboard_web, ha, layout
-from dronewatch.service.ai import agent
-from dronewatch.service.ai.errors import AiUnavailable
+from dronewatch.service import (
+    assistant_routes,
+    audit_routes,
+    config,
+    coverage,
+    dashboard_assets,
+    dashboard_redis,
+    dashboard_web,
+    event_routes,
+    ha,
+    incident_routes,
+    layout,
+    status_routes,
+)
 from dronewatch.service.ai.llm import MistralClient
 from dronewatch.service.ai.rag import IncidentIndex
-from dronewatch.service.app_runtime import AdminDep, OperatorDep, RuntimeDep
+from dronewatch.service.app_runtime import AdminDep, RuntimeDep
 from dronewatch.service.app_runtime import AiRuntime as AiRuntime
+from dronewatch.service.app_runtime import OperatorDep as OperatorDep
 from dronewatch.service.app_runtime import Runtime as Runtime
 from dronewatch.service.app_runtime import ScanHealth as ScanHealth
 from dronewatch.service.app_runtime import default_db_path as default_db_path
 from dronewatch.service.app_runtime import get_runtime as get_runtime
-from dronewatch.service.audit import AuditEntry, AuditError, VerifyResult
+from dronewatch.service.assistant_routes import AskRequest as AskRequest
+from dronewatch.service.assistant_routes import AskResponse as AskResponse
+from dronewatch.service.audit import AuditEntry, VerifyResult
 from dronewatch.service.auth import SensorAuth
 from dronewatch.service.dashboard_assets import APP_FILES as APP_FILES
 from dronewatch.service.dashboard_assets import VENDOR_FILES as VENDOR_FILES
@@ -50,45 +60,33 @@ from dronewatch.service.dashboard_auth import (
     has_role,
 )
 from dronewatch.service.dashboard_web import (
-    AUDIT_UNAVAILABLE,
     DashboardAccess,
     Identity,
     audit_best_effort,
     audit_or_503,
     client_ip,
-    current_user,
     json_post_guard,
     require_role,
     same_origin_guard,
 )
 from dronewatch.service.demo import DemoSource, make_sensors
-from dronewatch.service.engine import PG_WRITE_WAIT_S, Alert, Engine, SensorStatus, Zone
+from dronewatch.service.engine import PG_WRITE_WAIT_S, Alert, Engine, Zone
+from dronewatch.service.event_routes import MAX_HTTP_BATCH as MAX_HTTP_BATCH
+from dronewatch.service.event_routes import Detection as Detection
+from dronewatch.service.incident_routes import ReviewRequest as ReviewRequest
+from dronewatch.service.incident_routes import read_incidents as read_incidents
 from dronewatch.service.mqtt_in import MqttIngest
 from dronewatch.service.occlusion import Buildings, LineOfSight, load_trees
 from dronewatch.service.pg_lease import PgLeaseStore
-from dronewatch.service.replay import ReplayOptions, read_replay
-from dronewatch.service.store import SqliteStore, Store, StoreError, open_store, probe
+from dronewatch.service.replay import ReplayOptions
+from dronewatch.service.status_routes import health as health
+from dronewatch.service.store import StoreError, open_store, probe
 from dronewatch.service.terrain import Terrain
 
 log = logging.getLogger("dronewatch")
 BASE = Path(__file__).resolve().parent
-MAX_HTTP_BATCH = 1000          # подій в одному POST /api/events; більше відхиляється (422) ще до обробки
 SCAN_ERRORS_BEFORE_RESET = 5   # стільки збоїв скану поспіль, і трекер скидається (стан міг зіпсуватися)
-
-
-class Detection(BaseModel):
-    model_config = ConfigDict(allow_inf_nan=False)   # JSON-літерали NaN/Infinity Python приймає, а фільтру вони шкодять: 422
-    sensor_id: str
-    ts: float | None = None             # обовʼязковий для детекції (рушій відхилить без нього), не потрібен для heartbeat
-    azimuth_deg: float | None = None   # обовʼязковий для детекції, не потрібен для heartbeat
-    heartbeat: bool = False            # «я живий, але нічого не бачу»
-    range_m: float | None = None
-    elevation_deg: float | None = None
-    drone_model: str | None = Field(default=None, max_length=40)   # ключ моделі з RF-детектора (див. catalog.py)
-
-
 DroneSize = Literal["nano", "micro", "mini", "small"]   # класи fusion.detection.SIZES: для якого дрона рахувати покриття
-# Ролі маршрутів (viewer < operator < admin). Кожен маршрут, крім allowlist у tests/test_roles.py, мусить мати require_role
 
 def build_engine(cfg: config.Config, sensors: list[Sensor], db_path: str, zones: list[Zone] | None = None,
                  standby: bool = False, terrain: Terrain | None = None, terrain_error: str | None = None) -> Engine:
@@ -525,162 +523,11 @@ async def reset_layout(ident: AdminDep, request: Request, rt: RuntimeDep) -> dic
     return await audited_change(request, ident, "layout_reset", "reset", lambda: apply_layout(rt, make_sensors()))
 
 
-@app.get("/api/health", response_model=None)   # повертає то dict, то JSONResponse(503): моделі відповіді тут нема
-def health(user: Annotated[str | None, Depends(current_user)], rt: RuntimeDep) -> dict[str, Any] | JSONResponse:
-    """Для healthcheck і моніторингу. 503, якщо цикл сканів помер або давно не було жодного успішного скану.
-    Без входу віддає лише {"ok": ...}: імена втрачених датчиків, адреса брокера й тексти помилок це вже подробиці для оператора."""
-    now, sh = time.time(), rt.scan
-    stale_after = max(5.0, 10 * rt.engine.scan_dt)
-    last = sh.last_ok if sh.last_ok is not None else sh.started
-    scanning = rt.scan_task is not None and not rt.scan_task.done() and now - last <= stale_after
-    if user is None:
-        return {"ok": True} if scanning else JSONResponse({"ok": False}, status_code=503)
-    lost = rt.engine.degraded()
-    body = {"ok": scanning, "degraded": bool(lost), "lost_sensors": lost, "auth": rt.engine.auth is not None,
-            "mode": "demo" if rt.demo else "live", "scans": rt.engine.stats["scans"],
-            "scan": {"errors": sh.errors, "consecutive_errors": sh.consecutive, "last_error": sh.last_error,
-                     "last_ok_age_s": round(now - sh.last_ok, 1) if sh.last_ok is not None else None},
-            "mqtt": rt.mqtt.status() if rt.mqtt else None,
-            "storage": {"ok": rt.engine.db_healthy, "backend": rt.get_store().kind},
-            "audit": ({"ok": rt.audit_status.ok, "rows": rt.audit_status.rows, "broken_at": rt.audit_status.broken_at}
-                      if rt.audit_status else None)}   # результат старту, не перевірка зараз: verify() тримає замок рушія
-    if rt.ha is not None:
-        body["ha"] = {"role": rt.ha.elector.role.value, "epoch": rt.ha.elector.epoch, "instance": rt.ha.instance_id}
-    return body if scanning else JSONResponse(body, status_code=503)
-
-
-@app.get("/readyz", include_in_schema=False)
-def readyz(rt: RuntimeDep) -> JSONResponse:
-    """Для балансувальника: 200 лише там, де люди бачать систему. Без HA завжди готові; резерв 503; DEGRADED 200 (інакше при
-    падінні Redis не лишилось би жодної копії, що показує тривоги)."""
-    if rt.ha is None:
-        return JSONResponse({"ready": True, "role": "single"})
-    role = rt.ha.elector.role
-    ready = role is not ha.Role.STANDBY
-    return JSONResponse({"ready": ready, "role": role.value}, status_code=200 if ready else 503)
-
-
-@app.get("/api/sensors", dependencies=[Depends(require_role("viewer"))])
-def sensors(rt: RuntimeDep) -> list[SensorStatus]:
-    """Стан здоровʼя кожного датчика: OK / WAITING / LOST."""
-    return list(rt.engine.sensor_status().values())
-
-
-@app.get("/api/state", dependencies=[Depends(require_role("viewer"))])
-def state(rt: RuntimeDep) -> dict[str, Any]:
-    return rt.engine.state()
-
-
-@app.post("/api/events", response_model=None)   # то dict, то JSONResponse(401)
-def post_events(events: Annotated[list[Detection], Body(max_length=MAX_HTTP_BATCH)], rt: RuntimeDep,
-                x_api_key: Annotated[str | None, Header()] = None) -> dict[str, int] | JSONResponse:
-    """Ключ датчика в заголовку X-API-Key (не в тілі: тіла частіше потрапляють у логи). Ключ належить одному датчику:
-    події інших датчиків у цьому ж запиті відхиляються. 401, якщо жодної події не прийнято через ключ."""
-    r = rt.engine.ingest_detailed([{**e.model_dump(), "key": x_api_key} for e in events])
-    if rt.ha is not None and rt.ha.relay is not None and r.relay:
-        rt.ha.relay.publish(r.relay)   # резерв бачить ті самі події (без ключів); збій Redis подій не губить і відповідь не міняє
-    if r.unauthorized and not r.accepted:
-        return JSONResponse({"detail": "відсутній або хибний ключ датчика (заголовок X-API-Key)"}, status_code=401,
-                            headers={"WWW-Authenticate": "ApiKey"})
-    return {"accepted": r.accepted, "rejected": r.rejected, "unauthorized": r.unauthorized}
-
-
-def read_incidents(src: str | Store, limit: int = 100, status: str | None = None) -> list[dict[str, Any]]:
-    """`src`: шлях до файлу SQLite або Store. З'єднання окреме на запит і закривається; LIMIT -1 у SQLite = «без ліміту», тож clamp
-    знизу. status=new відповідає й NULL (рядки, записані до появи рішень оператора). PostgreSQL: лише читання."""
-    where, args = ("WHERE COALESCE(status,'new') = ?", (status,)) if status else ("", ())
-    store = SqliteStore(src) if isinstance(src, str) else src
-    with closing(store.connect(readonly=store.kind == "postgres")) as db:
-        cur = db.execute(f"SELECT * FROM incidents {where} ORDER BY id DESC LIMIT ?", (*args, max(1, min(limit, 1000))))
-        cols = [c[0] for c in cur.description]
-        return [dict(zip(cols, r, strict=True)) for r in cur.fetchall()]
-
-
-@app.get("/api/incidents", dependencies=[Depends(require_role("viewer"))])
-def incidents(rt: RuntimeDep, limit: int = 100,
-              status: Literal["new", "confirmed", "dismissed"] | None = None) -> list[dict[str, Any]]:
-    try:
-        return read_incidents(rt.get_store(), limit, status)
-    except StoreError as e:
-        log.error("журнал інцидентів недоступний: %s", e)   # без тексту драйвера: у ньому може бути адреса сервера
-        raise HTTPException(503, "Сховище інцидентів недоступне") from None
-
-
-@app.get("/api/incidents/{incident_id}/replay", dependencies=[Depends(require_role("viewer"))])
-def incident_replay(incident_id: int, rt: RuntimeDep) -> dict[str, Any]:
-    """Кадри цілей навколо тривоги (див. replay.py) для відтворення на карті. Лише читання. 404: інциденту чи запису немає
-    (старі інциденти, вимкнений запис, прибрані за терміном)."""
-    try:
-        found = read_replay(rt.get_store(), incident_id)
-    except StoreError as e:
-        log.error("відтворення інциденту %s: сховище недоступне: %s", incident_id, e)
-        raise HTTPException(503, "Сховище інцидентів недоступне") from None
-    except (ValueError, sqlite3.Error, zlib.error) as e:   # зіпсований запис: не віддаємо напіввідновлене
-        log.error("відтворення інциденту %s не прочитано: %s", incident_id, e)
-        raise HTTPException(500, "Запис відтворення пошкоджено") from e
-    if found is None:
-        raise HTTPException(404, "Запису відтворення для цього інциденту немає")
-    return found
-
-
-class ReviewRequest(BaseModel):
-    status: Literal["new", "confirmed", "dismissed"]
-    note: str | None = Field(default=None, max_length=500)
-
-
-@app.post("/api/incidents/{incident_id}/review", dependencies=[Depends(json_post_guard)])
-def review_incident(incident_id: int, body: ReviewRequest, ident: OperatorDep, request: Request, rt: RuntimeDep) -> dict[str, Any]:
-    """Рішення оператора (підтвердити/відхилити/повернути в new). Автор береться з сесії; нічого не пригнічує.
-    Рішення й рядок журналу пишуться в одній транзакції: журнал не записався, рішення теж немає (503)."""
-    entry = AuditEntry(ident.user, ident.role, "review", f"incident={incident_id} status={body.status}", "ok", client_ip(request))
-    try:
-        row = rt.engine.review_incident(incident_id, body.status, ident.user, body.note, audit=entry)
-    except AuditError as e:
-        log.error("%s", e)
-        raise HTTPException(503, AUDIT_UNAVAILABLE) from e
-    if row is None:
-        raise HTTPException(404, "Інциденту з таким id немає")
-    return row
-
-
-class AskRequest(BaseModel):
-    question: str = Field(min_length=1, max_length=500)
-    lang: agent.Lang = "uk"   # мова відповіді (мова дашборда); лише з переліку, тож у системний запит нічого стороннього не потрапляє
-
-
-class AskResponse(BaseModel):
-    answer: str
-    tool_calls: list[dict[str, Any]]
-
-
-@app.post("/api/ai/ask", response_model=None, dependencies=[Depends(json_post_guard)])
-def ask_ai(ident: OperatorDep, body: AskRequest, rt: RuntimeDep) -> AskResponse | JSONResponse:
-    """Чат-агент оператора: читає живий стан і минулі інциденти через тули, нічого не пише в систему (і в журнал дій теж:
-    лише читання, і запитів багато). 503, якщо AI вимкнено чи недоступний — трекінг дронів від цього не залежить.
-
-    Ключ ліміту запитів — ім'я з require_role (уже перевірена сесія), а не сире значення cookie: інакше клієнт
-    обходив би ліміт, просто надсилаючи щоразу нове значення dw_session."""
-    if rt.ai is None:
-        return JSONResponse({"detail": "AI-асистент вимкнено або недоступний"}, status_code=503)
-    if wait := rt.ai.limiter.attempt(ident.user):
-        raise HTTPException(429, "Забагато запитів до AI-асистента, спробуйте пізніше",
-                            headers={"Retry-After": str(math.ceil(wait))})
-    try:
-        result = agent.ask(body.question, llm=rt.ai.llm, rt=rt, index=rt.ai.index, max_iterations=rt.ai.max_iterations,
-                           lang=body.lang)
-    except AiUnavailable as e:   # лог без ключа/секретів — текст помилки формує сам AI-шар (llm.py/rag.py)
-        log.warning("AI: /api/ai/ask не вдався: %s", e)
-        return JSONResponse({"detail": "AI-асистент вимкнено або недоступний"}, status_code=503)
-    return AskResponse(answer=result.answer, tool_calls=result.tool_calls)
-
-
-@app.get("/api/audit")
-def get_audit(ident: AdminDep, request: Request, rt: RuntimeDep, limit: int = 100) -> list[dict[str, Any]]:
-    """Журнал дій, найновіші першими (limit 1..1000). Читання журналу саме є дією: пишеться `audit_read`, а не записалось,
-    рядків не віддаємо (503)."""
-    rows = rt.engine.audit.read(limit)
-    audit_or_503(request, AuditEntry(ident.user, ident.role, "audit_read", f"limit={max(1, min(1000, limit))}", "ok", client_ip(request)))
-    return rows
+app.include_router(status_routes.router)
+app.include_router(event_routes.router)
+app.include_router(incident_routes.router)
+app.include_router(assistant_routes.router)
+app.include_router(audit_routes.router)
 
 
 @app.websocket("/ws")
