@@ -667,8 +667,8 @@ def test_slow_websocket_client_is_dropped_and_does_not_stall_others(monkeypatch)
     import asyncio
     import time
 
-    from dronewatch.service import app as appmod
-    monkeypatch.setattr(appmod, "SEND_TIMEOUT_S", 0.2)
+    from dronewatch.service import scanning
+    monkeypatch.setattr(scanning, "SEND_TIMEOUT_S", 0.2)
 
     class Fast:
         def __init__(self): self.sent = []
@@ -687,7 +687,7 @@ def test_slow_websocket_client_is_dropped_and_does_not_stall_others(monkeypatch)
     rt, fast, slow = Rt(), Fast(), Slow()
     rt.clients = {slow: "t", fast: "t"}
     t0 = time.monotonic()
-    asyncio.run(appmod.broadcast(rt, Acc(), {"x": 1}))
+    asyncio.run(scanning.broadcast(rt, Acc(), {"x": 1}))
     assert time.monotonic() - t0 < 2 and fast.sent == [{"x": 1}]
     assert slow not in rt.clients and fast in rt.clients
 

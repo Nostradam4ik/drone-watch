@@ -4,15 +4,11 @@
 а не в глобальних змінних модуля. Його створює lifespan, обробники отримують через залежність `get_runtime`, а тест підставляє
 власний. Тож два застосунки в одному процесі не ділять стан, а «рушій ще не створено» це явна помилка 503, а не `None`."""
 import asyncio
-import contextlib
 import logging
 import os
-import time
-import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
@@ -30,7 +26,6 @@ from dronewatch.service import (
     layout_routes,
     status_routes,
 )
-from dronewatch.service.ai.rag import IncidentIndex
 from dronewatch.service.app_bootstrap import build_ai as build_ai
 from dronewatch.service.app_bootstrap import build_dashboard_access as build_dashboard_access
 from dronewatch.service.app_bootstrap import build_engine as build_engine
@@ -55,18 +50,21 @@ from dronewatch.service.dashboard_auth import (
     has_role,
 )
 from dronewatch.service.dashboard_web import DashboardAccess
-from dronewatch.service.engine import Alert
 from dronewatch.service.engine import Engine as Engine
 from dronewatch.service.event_routes import MAX_HTTP_BATCH as MAX_HTTP_BATCH
 from dronewatch.service.event_routes import Detection as Detection
 from dronewatch.service.incident_routes import ReviewRequest as ReviewRequest
 from dronewatch.service.incident_routes import read_incidents as read_incidents
+from dronewatch.service.scanning import SCAN_ERRORS_BEFORE_RESET as SCAN_ERRORS_BEFORE_RESET
+from dronewatch.service.scanning import _scan_task_done
+from dronewatch.service.scanning import broadcast as broadcast
+from dronewatch.service.scanning import scan_loop as scan_loop
+from dronewatch.service.scanning import scan_step as scan_step
 from dronewatch.service.status_routes import health as health
 from dronewatch.service.store import StoreError
 
 log = logging.getLogger("dronewatch")
 BASE = Path(__file__).resolve().parent
-SCAN_ERRORS_BEFORE_RESET = 5   # стільки збоїв скану поспіль, і трекер скидається (стан міг зіпсуватися)
 
 
 @asynccontextmanager
@@ -141,104 +139,6 @@ async def validation_error(request: Request, exc: RequestValidationError) -> JSO
     """422 без значень, що не пройшли перевірку. Стандартна відповідь їх відлунює (`input`), а NaN/Infinity Starlette
     не вміє серіалізувати в JSON: клієнт отримував 500 замість 422. Заодно не повертаємо відправнику його ж дані."""
     return JSONResponse({"detail": [{"loc": e["loc"], "msg": e["msg"], "type": e["type"]} for e in exc.errors()]}, status_code=422)
-
-
-def _scan_task_done(task: asyncio.Task[None]) -> None:
-    if not task.cancelled():
-        log.critical("цикл сканів завершився: %r. Трекінг не працює, /api/health повертає 503", task.exception())
-
-
-async def _index_alert_in_background(index: IncidentIndex, alert: Alert) -> None:
-    """Qdrant/ембединги — мережевий виклик; asyncio.to_thread не дає йому заблокувати event loop (WebSocket, HTTP)
-    на час запиту. Ловимо геть усе (не лише AiUnavailable): непередбачена помилка самого клієнта Qdrant не має
-    права дійти до scan_step і порахуватись помилкою скану чи спричинити скидання трекера."""
-    row = {**alert, "sensors": ",".join(alert["sensors"])}
-    try:
-        await asyncio.to_thread(index.index, str(uuid.uuid4()), row)
-    except Exception as e:
-        log.warning("AI: не вдалося проіндексувати інцидент у Qdrant: %s", e)
-
-
-def _schedule_ai_indexing(rt: Runtime, alert: Alert) -> None:
-    assert rt.ai is not None
-    task = asyncio.create_task(_index_alert_in_background(rt.ai.index, alert))
-    rt.ai_tasks.add(task)
-    task.add_done_callback(rt.ai_tasks.discard)
-
-
-SEND_TIMEOUT_S = 1.0   # клієнт, що не прийняв кадр за цей час, відстає надто: відключаємо, а не гальмуємо скани решти
-
-
-async def _send(rt: Runtime, ws: WebSocket, payload: dict[str, Any]) -> None:
-    try:
-        await asyncio.wait_for(ws.send_json(payload), SEND_TIMEOUT_S)
-    except Exception:   # обрив, помилка або таймаут (TimeoutError): прибираємо клієнта з розсилки
-        rt.clients.pop(ws, None)
-        with contextlib.suppress(Exception):
-            await asyncio.wait_for(ws.close(code=1013), SEND_TIMEOUT_S)
-
-
-async def broadcast(rt: Runtime, access: DashboardAccess, payload: dict[str, Any]) -> None:
-    """Шле стан усім WebSocket-клієнтам паралельно й з таймаутом: повільний клієнт не гальмує інших і скани.
-    Сесії, що скінчилися (або вийшли), закриває замість розсилки."""
-    sends = []
-    clients = list(rt.clients.items())
-    try:   # у потоці: спільне сховище сесій (Redis) блокує, а цикл подій не має чекати
-        valid = await asyncio.to_thread(lambda: [access.session_valid(token) for _, token in clients])
-    except SessionStoreError:
-        log.error("сховище сесій недоступне: розсилку пропущено (fail-closed)")
-        return
-    for (ws, _token), ok in zip(clients, valid, strict=True):
-        if not ok:   # сесія скінчилась або користувач вийшов: клієнту більше нічого не шлемо
-            rt.clients.pop(ws, None)
-            with contextlib.suppress(Exception):
-                await ws.close(code=1008)
-            continue
-        sends.append(_send(rt, ws, payload))
-    if sends:
-        await asyncio.gather(*sends)
-
-
-async def scan_step(app: FastAPI, rt: Runtime) -> None:
-    """Один скан. Будь-який збій тут не має зупиняти трекінг: ловимо, рахуємо, логуємо й живемо далі."""
-    sh = rt.scan
-    try:
-        truth = None
-        if rt.demo_src is not None:
-            events, truth, done = rt.demo_src.poll()
-            rt.engine.ingest(events)
-            if done:
-                rt.engine.reset()
-                rt.demo_src.restart()
-        new_alerts = rt.engine.tick()
-        payload = {"type": "state", **rt.engine.state(truth), "alerts": rt.engine.alerts[:30],
-                   "mqtt": rt.mqtt.status() if rt.mqtt else None}
-        await broadcast(rt, getattr(app.state, "access", None) or DashboardAccess(), payload)
-        if rt.ai is not None:
-            for alert in new_alerts:
-                _schedule_ai_indexing(rt, alert)
-    except Exception as e:  # CancelledError сюди не потрапляє (це BaseException), тож зупинка сервісу працює
-        sh.errors += 1
-        sh.consecutive += 1
-        sh.last_error = f"{type(e).__name__}: {e}"
-        rt.engine.count("scan_errors")
-        if sh.consecutive == 1 or sh.consecutive % 20 == 0:   # не засмічуємо лог 2 рядками на секунду
-            log.exception("збій скану (поспіль: %d, усього: %d)", sh.consecutive, sh.errors)
-        if sh.consecutive == SCAN_ERRORS_BEFORE_RESET:
-            log.error("%d збоїв поспіль: скидаю трекер (журнал інцидентів лишається)", sh.consecutive)
-            try:
-                rt.engine.reset()
-            except Exception:
-                log.exception("скидання трекера теж не вдалося")
-    else:
-        sh.consecutive = 0
-        sh.last_ok = time.time()
-
-
-async def scan_loop(app: FastAPI, rt: Runtime) -> None:
-    while True:
-        await scan_step(app, rt)
-        await asyncio.sleep(rt.engine.scan_dt)
 
 
 app.include_router(dashboard_assets.router)
