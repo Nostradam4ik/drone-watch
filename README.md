@@ -105,7 +105,7 @@ only `main.js`). Interface texts live in `lang_en.js`, `lang_fr.js` and `lang_uk
 
 ## Limits, stated plainly
 
-- **Every measurement comes from a simulator.** The repository contains no real sensor recordings.
+- **All sensor measurements are simulated.** A [paired experiment](docs/en/operations.md#recorded-trajectories-with-simulated-sensors) used recorded paths from 26 drone flights and 43 birds. The repository contains no real sensor recordings.
   [`dronewatch-eval`](docs/en/operations.md#evaluating-tracking-quality) (OSPA, RMSE, missed and false tracks, ID switches,
   false alarms per hour) runs the real engine on a recording and is ready for real data, but **no accuracy on real hardware is
   claimed**.

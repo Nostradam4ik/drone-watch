@@ -109,7 +109,7 @@ figurer dans `APP_FILES` (`app.py`), sinon le serveur ne le sert pas ; un test l
 
 ## Limites, en toute franchise
 
-- **Toutes les mesures proviennent d'un simulateur.** Le dépôt ne contient aucun enregistrement de capteurs réels.
+- **Toutes les mesures des capteurs sont simulées.** Une [comparaison appariée](docs/fr/operations.md#trajectoires-enregistrées-et-capteurs-simulés) utilise les trajectoires enregistrées de 26 vols de drone et de 43 oiseaux. Le dépôt ne contient aucun enregistrement de capteurs réels.
   [`dronewatch-eval`](docs/fr/operations.md#évaluer-la-qualité-du-pistage) (OSPA, RMSE, pistes manquées et fausses,
   changements d'identifiant, fausses alertes par heure) fait tourner le vrai moteur sur un enregistrement et est prêt pour des
   données réelles, mais **aucune précision sur du matériel réel n'est revendiquée**.
