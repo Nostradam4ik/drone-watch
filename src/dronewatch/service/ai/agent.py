@@ -9,7 +9,7 @@ from dronewatch.service.ai.tools import TOOL_SCHEMAS, call_tool
 if TYPE_CHECKING:
     from dronewatch.service.ai.llm import MistralClient
     from dronewatch.service.ai.rag import IncidentIndex
-    from dronewatch.service.app import Runtime
+    from dronewatch.service.app_runtime import Runtime
 
 SYSTEM_PROMPT = (
     "Ти — асистент оператора системи виявлення дронів Drone Watch. Відповідай {language}, коротко й по суті, "

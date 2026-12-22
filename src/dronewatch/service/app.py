@@ -15,7 +15,6 @@ import uuid
 import zlib
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, closing
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -31,6 +30,12 @@ from dronewatch.service.ai import agent
 from dronewatch.service.ai.errors import AiUnavailable
 from dronewatch.service.ai.llm import MistralClient
 from dronewatch.service.ai.rag import IncidentIndex
+from dronewatch.service.app_runtime import AdminDep, OperatorDep, RuntimeDep
+from dronewatch.service.app_runtime import AiRuntime as AiRuntime
+from dronewatch.service.app_runtime import Runtime as Runtime
+from dronewatch.service.app_runtime import ScanHealth as ScanHealth
+from dronewatch.service.app_runtime import default_db_path as default_db_path
+from dronewatch.service.app_runtime import get_runtime as get_runtime
 from dronewatch.service.audit import AuditEntry, AuditError, VerifyResult
 from dronewatch.service.auth import SensorAuth
 from dronewatch.service.dashboard_assets import APP_FILES as APP_FILES
@@ -58,7 +63,6 @@ from dronewatch.service.dashboard_web import (
 )
 from dronewatch.service.demo import DemoSource, make_sensors
 from dronewatch.service.engine import PG_WRITE_WAIT_S, Alert, Engine, SensorStatus, Zone
-from dronewatch.service.ha import HaState
 from dronewatch.service.mqtt_in import MqttIngest
 from dronewatch.service.occlusion import Buildings, LineOfSight, load_trees
 from dronewatch.service.pg_lease import PgLeaseStore
@@ -83,75 +87,8 @@ class Detection(BaseModel):
     drone_model: str | None = Field(default=None, max_length=40)   # ключ моделі з RF-детектора (див. catalog.py)
 
 
-def default_db_path() -> str:
-    """DB_PATH, інакше ./data/incidents.db відносно робочої теки (не всередині встановленого пакета)."""
-    env = os.environ.get("DB_PATH")
-    if env:
-        return env
-    path = Path.cwd() / "data" / "incidents.db"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    return str(path)
-
-
-@dataclass
-class ScanHealth:
-    """Стан циклу сканів для /api/health: last_ok це час останнього успішного скану."""
-    started: float = field(default_factory=time.time)
-    last_ok: float | None = None
-    errors: int = 0
-    consecutive: int = 0
-    last_error: str | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class AiRuntime:
-    """AI-асистент оператора: чат-агент (llm) і RAG-індекс минулих інцидентів (index). Існує лише коли
-    ai.enabled і MISTRAL_API_KEY справді задано — інакше Runtime.ai лишається None (build_ai)."""
-    llm: MistralClient
-    index: IncidentIndex
-    max_iterations: int
-    limiter: LoginLimiter
-
-
-@dataclass
-class Runtime:
-    """Увесь змінюваний стан працюючого сервісу. Лежить в `app.state.runtime`; рушій обовʼязковий, решта має значення за замовчуванням."""
-    engine: Engine
-    demo: bool = False
-    db_path: str = field(default_factory=default_db_path)
-    store: Store | None = None   # сховище інцидентів; None: файл SQLite за db_path (одна копія, тести)
-    demo_src: DemoSource | None = None
-    mqtt: MqttIngest | None = None
-    clients: dict[WebSocket, str | None] = field(default_factory=dict)   # вебсокет -> токен сесії (None, коли входу немає)
-    scan_task: asyncio.Task[None] | None = None
-    scan: ScanHealth = field(default_factory=ScanHealth)
-    ai: AiRuntime | None = None
-    ai_tasks: set[asyncio.Task[None]] = field(default_factory=set)   # живі посилання на фонові задачі AI-індексації
-    map_file: Path | None = None   # власний PMTiles карти, якщо файл є на диску
-    map_online: bool = False       # дозвіл на онлайн-тайли (лише коли власного файлу немає)
-    los: LineOfSight | None = None   # рельєф і будинки для лінії видимості в покритті (None: файлів немає чи вони зіпсовані)
-    target_alt: float = coverage.TARGET_ALT_M
-    trees: Buildings | None = None   # дерева для перевірки «а якщо затуляють»; у звичайне покриття й трекер не входять
-    ha: HaState | None = None   # HA (резерв/лідер); None: одна копія, поведінка як раніше
-    audit_status: VerifyResult | None = None   # результат перевірки ланцюжка журналу дій при старті (None: не перевірялось)
-
-    def get_store(self) -> Store:
-        return self.store if self.store is not None else SqliteStore(self.db_path)
-
-
-def get_runtime(conn: HTTPConnection) -> Runtime:
-    runtime: Runtime | None = getattr(conn.app.state, "runtime", None)
-    if runtime is None:
-        raise HTTPException(503, "Сервіс ще не ініціалізовано")
-    return runtime
-
-
-RuntimeDep = Annotated[Runtime, Depends(get_runtime)]
 DroneSize = Literal["nano", "micro", "mini", "small"]   # класи fusion.detection.SIZES: для якого дрона рахувати покриття
 # Ролі маршрутів (viewer < operator < admin). Кожен маршрут, крім allowlist у tests/test_roles.py, мусить мати require_role
-OperatorDep = Annotated[Identity, Depends(require_role("operator"))]
-AdminDep = Annotated[Identity, Depends(require_role("admin"))]
-
 
 def build_engine(cfg: config.Config, sensors: list[Sensor], db_path: str, zones: list[Zone] | None = None,
                  standby: bool = False, terrain: Terrain | None = None, terrain_error: str | None = None) -> Engine:

@@ -5,7 +5,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-from dronewatch.service.app import default_db_path
+from dronewatch.service.app_runtime import default_db_path
 from dronewatch.service.audit import AuditLog, VerifyResult
 from dronewatch.service.store import PostgresStore, StoreError, check_pg_dsn
 
