@@ -8,7 +8,6 @@ import contextlib
 import logging
 import math
 import os
-import re
 import socket
 import sqlite3
 import time
@@ -23,17 +22,19 @@ from typing import Annotated, Any, Literal
 from fastapi import Body, Depends, FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
 from fastapi.requests import HTTPConnection
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from dronewatch.fusion.models import Sensor
-from dronewatch.service import config, coverage, dashboard_redis, dashboard_web, ha, layout
+from dronewatch.service import config, coverage, dashboard_assets, dashboard_redis, dashboard_web, ha, layout
 from dronewatch.service.ai import agent
 from dronewatch.service.ai.errors import AiUnavailable
 from dronewatch.service.ai.llm import MistralClient
 from dronewatch.service.ai.rag import IncidentIndex
 from dronewatch.service.audit import AuditEntry, AuditError, VerifyResult
 from dronewatch.service.auth import SensorAuth
+from dronewatch.service.dashboard_assets import APP_FILES as APP_FILES
+from dronewatch.service.dashboard_assets import VENDOR_FILES as VENDOR_FILES
 from dronewatch.service.dashboard_auth import (
     LoginLimiter,
     SessionStore,
@@ -52,7 +53,6 @@ from dronewatch.service.dashboard_web import (
     client_ip,
     current_user,
     json_post_guard,
-    page_identity,
     require_role,
     same_origin_guard,
 )
@@ -514,79 +514,7 @@ async def scan_loop(app: FastAPI, rt: Runtime) -> None:
         await asyncio.sleep(rt.engine.scan_dt)
 
 
-@app.get("/")
-def index(ident: Annotated[Identity | None, Depends(page_identity)]) -> Response:
-    if ident is None or not has_role(ident.role, "viewer"):   # без входу (чи з невідомою роллю) сторінку не віддаємо: на форму входу
-        return RedirectResponse("/login", status_code=303)
-    return FileResponse(BASE / "static" / "index.html")
-
-
-PANELS = ("alerts", "tracks")   # панелі, які можна відкріпити в окреме вікно (на інший монітор)
-
-
-@app.get("/panel/{name}", include_in_schema=False)
-def panel(name: str, ident: Annotated[Identity | None, Depends(page_identity)]) -> Response:
-    """Та сама сторінка, але JS показує лише одну панель (тривоги чи треки). Вхід і роль ті самі, що для `/`: окреме вікно
-    не дає нічого, чого немає в основному. Невідому панель віддаємо як 404 (жодних шляхів із клієнта)."""
-    if ident is None or not has_role(ident.role, "viewer"):
-        return RedirectResponse("/login", status_code=303)
-    if name not in PANELS:
-        return Response(status_code=404)
-    return FileResponse(BASE / "static" / "index.html")
-
-
-VENDOR_FILES = {"maplibre-gl-csp.js": "text/javascript", "maplibre-gl-csp-worker.js": "text/javascript", "maplibre-gl.css": "text/css",
-                "three.module.min.js": "text/javascript", "pmtiles.js": "text/javascript"}
-
-
-@app.get("/static/vendor/{name}", include_in_schema=False)
-def vendor(name: str) -> Response:   # бібліотеки віддаємо самі, а не з CDN: без стороннього коду на сторінці
-    if name not in VENDOR_FILES:   # лише відомі файли: жодних шляхів із клієнта
-        return Response(status_code=404)
-    return FileResponse(BASE / "static" / "vendor" / name, media_type=VENDOR_FILES[name])
-
-
-# Код і стилі самого дашборда. JS це ES-модулі: index.html підключає лише main.js, решту він тягне через import (сервер віддає
-# тільки файли з цього списку, тож новий модуль треба додати сюди).
-APP_FILES = {"dashboard.css": "text/css", "login.css": "text/css", **{f"{n}.js": "text/javascript" for n in
-             ("core", "geo", "map", "viewer3d", "dossier", "panels", "sound", "editor", "audit", "replay", "layout", "main",
-              "i18n", "lang_en", "lang_fr", "lang_uk", "login")}}
-
-
-@app.get("/static/app/{name}", include_in_schema=False)
-def app_file(name: str) -> Response:   # як і vendor: лише відомі імена, жодних шляхів із клієнта
-    if name not in APP_FILES:
-        return Response(status_code=404)
-    return FileResponse(BASE / "static" / "app" / name, media_type=APP_FILES[name])
-
-
-FONT_STACK = "Noto Sans Regular"   # єдиний шрифт, що лежить у static/vendor/fonts
-GLYPH_RANGE = re.compile(r"^\d{1,5}-\d{1,5}$")
-
-
-@app.get("/static/fonts/{stack}/{glyph_range}.pbf", include_in_schema=False)
-def font_glyphs(stack: str, glyph_range: str) -> Response:   # підписи на карті без жодного зовнішнього запиту
-    path = BASE / "static" / "vendor" / "fonts" / FONT_STACK / f"{glyph_range}.pbf"
-    if stack != FONT_STACK or not GLYPH_RANGE.match(glyph_range):
-        return Response(status_code=404)
-    headers = {"Cache-Control": "public, max-age=86400"}
-    if not path.is_file():
-        # Діапазону немає в збережених: віддаємо порожній, але ВАЛІДНИЙ файл (символів просто не буде). 404 тут ламає
-        # весь шар підписів: MapLibre не добудовує тайл, доки не отримає відповідь на кожен гліф.
-        return Response(b"", media_type="application/x-protobuf", headers=headers)
-    return FileResponse(path, media_type="application/x-protobuf", headers=headers)
-
-
-WEBFONT_NAME = re.compile(r"^[A-Za-z0-9_-]+\.(css|woff2)$")
-
-
-@app.get("/static/webfonts/{name}", include_in_schema=False)
-def webfont(name: str) -> Response:   # шрифти інтерфейсу теж свої: жодних запитів до Google
-    path = BASE / "static" / "vendor" / "webfonts" / name
-    if not WEBFONT_NAME.match(name) or not path.is_file():
-        return Response(status_code=404)
-    kind = "text/css" if name.endswith(".css") else "font/woff2"
-    return FileResponse(path, media_type=kind, headers={"Cache-Control": "public, max-age=86400"})
+app.include_router(dashboard_assets.router)
 
 
 @app.get("/map/paris.pmtiles", dependencies=[Depends(require_role("viewer"))], include_in_schema=False)
