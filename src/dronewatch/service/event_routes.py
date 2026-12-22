@@ -2,9 +2,10 @@ from typing import Annotated
 
 from fastapi import APIRouter, Body, Header
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
 from dronewatch.service.app_runtime import RuntimeDep
+from dronewatch.service.radar_class import target_class as normalize_target_class
 
 router = APIRouter()
 
@@ -20,6 +21,7 @@ class Detection(BaseModel):
     heartbeat: bool = False            # «я живий, але нічого не бачу»
     range_m: float | None = None
     elevation_deg: float | None = None
+    target_class: Annotated[str | None, BeforeValidator(normalize_target_class)] = None
     drone_model: str | None = Field(default=None, max_length=40)   # ключ моделі з RF-детектора (див. catalog.py)
 
 

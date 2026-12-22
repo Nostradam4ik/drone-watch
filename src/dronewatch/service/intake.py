@@ -12,6 +12,7 @@ import numpy as np
 from dronewatch.fusion.models import Floats, Sensor
 from dronewatch.service.auth import SensorAuth
 from dronewatch.service.catalog import DRONES, UNKNOWN_MODEL
+from dronewatch.service.radar_class import target_class
 
 STALE_S = 2.0          # події старші за це відкидаються; події з майбутнього (розбіжність годинників) теж, понад цей допуск
 RANGE_SLACK = 1.5      # радар може трохи перебрати max_range (шум, повільне згасання), але не вдвічі
@@ -35,6 +36,7 @@ class Screened:
     """Підсумок перевірки пакета подій (без замка): що можна класти в буфер і що відхилено та чому."""
     beats: list[str] = field(default_factory=list)
     parsed: list[Measurement] = field(default_factory=list)
+    classes: dict[int, str] = field(default_factory=dict)
     idents: dict[int, str] = field(default_factory=dict)   # індекс у parsed -> ключ моделі (гине разом зі своїм вимірюванням)
     invalid: int = 0
     dropped: int = 0
@@ -95,6 +97,8 @@ def screen(events: Iterable[Mapping[str, Any]], now: float, *, sensors: Callable
         else:
             taken[sid] += 1
             out.parsed.append(z)
+            if s.label == "radar" and (value := target_class(e.get("target_class"))) is not None:
+                out.classes[len(out.parsed) - 1] = value
             model = e.get("drone_model")
             # лише RF-датчик розпізнає протокол дрона; модель від радара чи мікрофона ігноруємо, а не довіряємо
             if isinstance(model, str) and 0 < len(model) <= MAX_MODEL_LEN and s.label == "rf":
@@ -106,6 +110,7 @@ class Intake:
     def __init__(self) -> None:
         self.buffer: list[Measurement] = []
         self.buf_count: Counter[str] = Counter()   # подій у буфері від кожного датчика (для стелі)
+        self.classes: dict[int, str] = {}
         self.ident_buffer: list[tuple[str, float, str]] = []
         self.heard: set[str] = set()            # датчики, що озивалися з попереднього скану
         self.last_seen: dict[str, float] = {}   # sensor_id -> час, коли від датчика востаннє щось прийшло (подія або heartbeat)
@@ -124,6 +129,8 @@ class Intake:
                 dropped += 1
                 continue
             self.buf_count[z[0]] += 1
+            if sensors[z[0]].label == "radar" and i in screened.classes:
+                self.classes[len(self.buffer)] = screened.classes[i]
             self.buffer.append(z)
             model = screened.idents.get(i)
             # лише для прийнятого вимірювання, тобто під тією ж стелею датчика
@@ -138,12 +145,13 @@ class Intake:
         self.last_seen[sensor_id] = now
         self.heard.add(sensor_id)
 
-    def drain(self) -> tuple[list[Measurement], set[str]]:
-        """На початку скану: (накопичені вимірювання, хто озивався); далі збираємо з нуля."""
+    def drain(self) -> tuple[list[Measurement], set[str], dict[int, str]]:
+        """На початку скану: (накопичені вимірювання, хто озивався, класи за індексом); далі збираємо з нуля."""
         buffered, self.buffer = self.buffer, []
         self.buf_count.clear()
         heard, self.heard = self.heard, set()
-        return buffered, heard
+        classes, self.classes = self.classes, {}
+        return buffered, heard, classes
 
     def take_idents(self) -> list[tuple[str, float, str]]:
         found, self.ident_buffer = self.ident_buffer, []
@@ -152,6 +160,7 @@ class Intake:
     def clear(self) -> None:
         """Новий сеанс трекінгу: накопичене викидаємо, а коли датчик озивався, памʼятаємо."""
         self.buffer.clear()
+        self.classes.clear()
         self.buf_count.clear()
         self.ident_buffer.clear()
 

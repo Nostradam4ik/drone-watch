@@ -280,7 +280,7 @@ dronewatch-eval run --events day.jsonl --no-drones --config deploy/config.yaml  
 ```
 
 **Format d'enregistrement** : JSONL, un événement par ligne comme dans `POST /api/events` : `sensor_id`, `ts`, `azimuth_deg`,
-`range_m`, `elevation_deg` (au besoin `drone_model`, `heartbeat`). **Vérité terrain** (où étaient réellement les cibles) : JSONL
+`range_m`, `elevation_deg` (au besoin `drone_model`, `target_class`, `heartbeat`). **Vérité terrain** (où étaient réellement les cibles) : JSONL
 `{"t": ts, "id": "gps1", "x": m, "y": m, "z": m}` dans le repère des capteurs (est, nord, haut depuis le point (0, 0)) ;
 interpolation linéaire entre les points ; un trou plus long que `--max-gap` (5 s) rend la cible inactive. Un champ facultatif
 `"kind"` indique que l'objet n'est pas un drone (`"bird"`, `"car"` ; par défaut `"drone"`) : ce n'est pas une cible pour les
@@ -329,7 +329,7 @@ Résultat du simulateur (3 passes, capteurs par défaut, une seule zone sur tout
 
 Dans ces simulations, le taux de fausses alertes suit la densité d'oiseaux. La proportion d'oiseaux qui déclenchent
 une alerte reste stable. Le système **ne dispose d'aucune protection automatique contre les oiseaux**.
-Le tableau de bord indique seulement les types de capteurs. Un oiseau peut passer tous les filtres d'alerte.
+Un oiseau peut passer tous les filtres d'alerte.
 Sa piste se rompt aussi et redémarre en limite de détection, et chaque nouvelle piste déclenche une nouvelle
 alerte. À titre de comparaison, la fiche technique du Blighter A400 annonce un taux de fausses alarmes d'une par jour (réglable).
 Ce sont des chiffres du simulateur, pas une mesure sur du matériel réel.
@@ -340,6 +340,19 @@ acoustique) corroborent une piste. Deux radars comptent pour un seul type. Sur u
 **radar seul** indique qu'aucun autre type de capteur n'a détecté la cible pendant cet intervalle.
 Il peut s'agir d'un oiseau ou d'un drone silencieux. Cette mention ne retarde ni ne supprime une alerte et ne réduit
 jamais son niveau de gravité.
+
+**Estimation radar.** Un radar peut signaler un oiseau possible. La fiche cible indique les sources.
+La carte d’alerte suit la piste en direct. L’estimation peut donc changer ou disparaître après l’alerte.
+Chaque radar émet au plus un vote par cycle du service. Des mesures contradictoires dans un même cycle
+ne donnent aucun vote. Deux des trois derniers votes valides doivent concorder. Chaque vote expire après
+trois balayages radar (30 secondes pour une période de 10 secondes), avec un minimum de trois cycles du service
+et de trois secondes. Ces seuils sont des hypothèses que nous n’avons pas testées sur un radar réel.
+
+Si les estimations stables divergent, l’interface signale un conflit même en présence d’une majorité.
+Une estimation d’oiseau, d’aéronef habité ou de véhicule terrestre contredit également une identification RF
+de drone, même si le modèle est inconnu ou si les capteurs RF divergent. Vérifiez les deux sources.
+Une estimation d’oiseau ne supprime, ne retarde et ne fusionne aucune alerte et ne réduit jamais sa gravité.
+Cette fonction ne réduit pas le nombre d’alertes.
 
 ### Changements de modèle RF sur une piste
 
