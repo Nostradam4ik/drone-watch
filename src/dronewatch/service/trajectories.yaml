@@ -1,0 +1,57 @@
+license: https://creativecommons.org/licenses/by/4.0/
+cmu:
+  title: Data Collected with Package Delivery Quadcopter Drone
+  authors:
+  - Thiago A. Rodrigues
+  - Jay Patrikar
+  - Arnav Choudhry
+  - Jacob Feldgoise
+  - Vaibhav Arcot
+  - Aradhana Gahlaut
+  - Sophia Lau
+  - Brady Moon
+  - Bastian Wagner
+  - H Scott Matthews
+  - Sebastian Scherer
+  - Constantine Samaras
+zenodo:
+  title: Adaptive cross-country optimisation strategies in thermal soaring birds
+  doi: 10.5281/zenodo.12607008
+  authors:
+  - Keskin, Göksel
+  - Duriez, Olivier
+  - Lacerda, Pedro
+  - Flack, Andrea
+  - Nagy, Mate
+  sources:
+  - 10.5441/001/1.46t5141d
+  - 10.1002/ece3.4189
+  - 10.1098/rstb.2016.0235
+  - 10.1098/rsif.2014.0645
+  - Reynolds (2015), University of Oxford, Soaring and Gust Response in the Steppe
+    Eagle
+  - 10.1371/journal.pone.0145402
+files:
+  dataset.zip:
+    url: https://zenodo.org/api/records/12607008/files/dataset.zip/content
+    revision: '12607008'
+    sha256: 0fc2b87dac5eb3627790cb7991383317f80786816b24d0caedd4ea8c29d1b4a8
+  parameters.csv:
+    url: https://ndownloader.figshare.com/files/26385034
+    revision: 10.1184/R1/12683453.v1
+    sha256: 568dffaed11a4d335ef4f8a932b342c836907af2f4aa54da9b4a0e2ffef2108a
+  flights.zip:
+    url: https://ndownloader.figshare.com/files/26385070
+    revision: 10.1184/R1/12683453.v1
+    sha256: 98f65a1ab54a8b618c169fdf49311a53ff1fefed86fdc3f440d6a0166ce49fb1
+birds:
+- Aquila_nipalensis.csv
+- Aquila_rapax.csv
+- Falco_naumanni.csv
+- Falco_peregrinus.csv
+- Geronticus_eremita.csv
+- Gyps_fulvus_Dataset1.csv
+- Gyps_himalayensis.csv
+- Gyps_rueppellii.csv
+- Haliaeetus_leucocephalus.csv
+- Vultur_gryphus.csv

@@ -475,3 +475,95 @@ Let the emulator run a few scenarios first.
 
 Outside containers, `pip install -e ".[dev]"` installs `httpx` and `qdrant-client` with the other dependencies; configuration is
 the `ai:` section of `config.example.yaml`.
+
+## Recorded trajectories with simulated sensors
+
+Only the paths came from recordings. All detections, clutter and sensor errors came from the simulator.
+These results describe the tracker under that model. They do not measure field accuracy.
+
+### What changed with recorded motion
+
+The tracker missed 5.09% of drone scans on the recorded paths. This was 0.07 percentage points above
+`swarm` (paired 95% interval 0.01 to 0.15) and 0.11 points below `maneuver` (−0.22 to 0.01).
+The table gives means per flight with 95% cluster bootstrap intervals. Horizontal RMSE is conditional
+on a match. A break is a transition from a match to a miss while truth is present. Every flight was confirmed.
+
+| Metric | Recorded CMU | One swarm path | One maneuver path |
+|---|---:|---:|---:|
+| Missed scans (%) | 5.09 [4.95, 5.21] | 5.01 [4.89, 5.13] | 5.19 [5.04, 5.35] |
+| RMSE (m) | 9.42 [9.23, 9.60] | 9.85 [9.56, 10.09] | 13.68 [13.35, 13.96] |
+| OSPA (m) | 14.45 [14.20, 14.70] | 14.68 [14.27, 15.02] | 17.50 [17.10, 17.84] |
+| ID switches | 0.033 [0, 0.089] | 0 [0, 0] | 0.033 [0.008, 0.065] |
+| Confirmation (s) | 1.525 [1.508, 1.544] | 1.504 [1.491, 1.518] | 1.546 [1.522, 1.572] |
+| Breaks | 0 [0, 0] | 0 [0, 0] | 0.025 [0, 0.058] |
+
+At prescribed cruise speeds up to 4 m/s, 18 recorded flights averaged 5.14% missed scans.
+The other 12 averaged 5.01%. One Matrice 100 flew repeated routes, mostly triangles.
+The fastest setpoint was 12 m/s. These data cannot establish performance on fast targets or dense swarms.
+
+Recorded birds triggered alarms less often, yet generated more alarms per exposure because alarms can recur.
+The paired differences were −6.98 percentage points [−14.06, −2.34] and +0.140 alarms [0.008, 0.336].
+The denominator is one bird in one matched window, averaged over four seeds. No hourly rate is inferred.
+
+| Metric | Recorded birds | bird_targets |
+|---|---:|---:|
+| At least one attributed alarm (%) | 92.44 [85.16, 96.54] | 99.42 [97.66, 100] |
+| Attributed alarms per bird | 1.20 [1.07, 1.41] | 1.06 [1.03, 1.11] |
+
+Below 10 m/s median recorded speed (18 IDs), the paired alarm fractions were 83.33% and 100%.
+At or above 10 m/s (25 IDs), both were 99%. The JSON includes descriptive results by species.
+Large soaring birds cannot represent all urban birds. The bird label never suppresses, delays or lowers an alarm.
+
+### How to reproduce
+
+Download the three files named in the [manifest](../../src/dronewatch/service/trajectories.yaml)
+into a private folder using the listed URLs. Keep their listed filenames. From an installed checkout run
+
+```sh
+python -m dronewatch.service.trajectory_bench /path/to/private-folder --workers 4 --report-infeasible
+```
+
+The command checks SHA-256 and streams CSV members without extracting them. Output contains aggregates only.
+Arrays give the estimate followed by the lower and upper 95% limits where applicable.
+No smoothing or time scaling was applied. Split at invalid rows, non-increasing time, gaps over 2 s,
+horizontal steps above 60 m/s or vertical steps above 30 m/s. Require at least 20 s, a median step
+at most 1 s, 20 m span on at least one horizontal axis and median speed at least 1 m/s for drones
+or 3 m/s for birds. The filter favors sustained motion.
+
+- CMU supplied GNSS/INS estimates (reported horizontal and vertical RMS of 2 and 5 m) without per-fix quality.
+  Of 196 route flights, 30 qualified (94.72 minutes before cropping). Use the longest qualifying segment,
+  central windows up to 60 s, a shared horizontal midpoint within 300 m, minimum height 25 m and reference
+  drone visibility. Compare one target from each generator. The matched exposure per arm totaled 3,597.5 s.
+  For each qualifying flight we divided the 75th percentile of horizontal speed on the uncropped
+  segment by the cruise setpoint. The median ratio was 0.999. This check does not filter flights.
+- In nine bird files X follows latitude and Y longitude. In Geronticus eremita the geographic fields
+  jump by kilometres in one second, so the orientation of the metric axes cannot be verified.
+  We retain X north and Y east by convention for that file. Skip imputation and discard flags.
+  Exclude ambiguous stork times, sparse Verreaux's eagle data and the second griffon file with an
+  11.11 × 7.91 m grid (limit 3 m). The peregrine grid is about 1.85 × 1.27 m.
+  Choose one segment per ID with seed 20261222. Rotate the first moving leg along a random transit ray
+  from 1.05 radar radii toward a point in the inner 0.7-radius disk. Start at the boundary, crop at the
+  first exit and match the first generated bird for 20–120 s. Draw closest-approach height from
+  `BIRD["alt_m"]`, keep relative height changes and share the model's assumed radar cross section.
+- After the initial run stopped, we decided to exclude 2 of 45 IDs from the paired comparison.
+  Both were lesser kestrels (*Falco naumanni*), `20110622_20` (23 s) and `20120530_457` (20 s).
+  For each seed, 500 attempts failed to keep either path inside the radar circle for the required 20 s.
+  We kept the 20 s minimum. The explicit option reports the exclusions and analyzes 43 complete IDs
+  across ten species (12,748.5 s per arm). This selection may bias the comparison. Rejected draws included
+  30 below ground, 3,716 short or absent crossings and 603 empty simulated flocks.
+- Each pair uses one target, identical realistic sensor settings, noise seed, duration, a 0.5 s scan
+  period and a single zone covering sensor reach. Average seeds 11, 23, 37 and 53 within each flight or ID.
+  Resample whole clusters 2,000 times keeping equal subject weights. The 20 drone clusters group route,
+  speed, payload and altitude. The 32 bird clusters count the 12 simultaneously flying ibises as one group.
+  Intervals describe sampled conditions, with no allowance for sensor model uncertainty.
+
+### Attribution
+
+[Data Collected with Package Delivery Quadcopter Drone](https://doi.org/10.1184/R1/12683453.v1)
+by Thiago A. Rodrigues, Jay Patrikar, Arnav Choudhry, Jacob Feldgoise, Vaibhav Arcot, Aradhana Gahlaut,
+Sophia Lau, Brady Moon, Bastian Wagner, H Scott Matthews, Sebastian Scherer and Constantine Samaras.
+[Adaptive cross-country optimisation strategies in thermal soaring birds](https://doi.org/10.5281/zenodo.12607008)
+by Göksel Keskin, Olivier Duriez, Pedro Lacerda, Andrea Flack and Mate Nagy.
+Both releases use [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+The manifest lists upstream references. Paths were selected, converted to local metres where needed,
+cropped, rotated or translated as described above.

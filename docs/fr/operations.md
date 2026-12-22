@@ -508,3 +508,107 @@ donc légitimement rien. Laissez d'abord l'émulateur jouer quelques scénarios.
 
 Hors conteneur, `pip install -e ".[dev]"` installe `httpx` et `qdrant-client` avec les autres dépendances ; la configuration est la
 section `ai:` de `config.example.yaml`.
+
+## Trajectoires enregistrées et capteurs simulés
+
+Seules les trajectoires proviennent d’enregistrements. Le simulateur produit les détections, les échos
+parasites et les erreurs des capteurs. Ces résultats décrivent le comportement du pisteur dans ce modèle.
+Ils ne permettent pas de mesurer la précision sur le terrain.
+
+### Effet des trajectoires enregistrées
+
+Le pisteur a manqué 5,09 % des balayages sur les trajectoires de drones enregistrées. Cela représente
+0,07 point de plus que `swarm` (intervalle apparié à 95 % de 0,01 à 0,15) et 0,11 point de moins que
+`maneuver` (de −0,22 à 0,01). Le tableau donne les moyennes par vol et les intervalles à 95 % par
+rééchantillonnage de groupes. La RMSE horizontale porte sur les associations réussies. Une rupture
+correspond au passage d’une association à une détection manquée alors que la cible reste présente.
+Tous les vols ont été confirmés.
+
+| Mesure | Vols CMU | Une trajectoire swarm | Une trajectoire maneuver |
+|---|---:|---:|---:|
+| Balayages manqués (%) | 5,09 [4,95 à 5,21] | 5,01 [4,89 à 5,13] | 5,19 [5,04 à 5,35] |
+| RMSE (m) | 9,42 [9,23 à 9,60] | 9,85 [9,56 à 10,09] | 13,68 [13,35 à 13,96] |
+| OSPA (m) | 14,45 [14,20 à 14,70] | 14,68 [14,27 à 15,02] | 17,50 [17,10 à 17,84] |
+| Changements d’identifiant | 0,033 [0 à 0,089] | 0 [0 à 0] | 0,033 [0,008 à 0,065] |
+| Confirmation (s) | 1,525 [1,508 à 1,544] | 1,504 [1,491 à 1,518] | 1,546 [1,522 à 1,572] |
+| Ruptures | 0 [0 à 0] | 0 [0 à 0] | 0,025 [0 à 0,058] |
+
+Les 18 vols à une vitesse de consigne maximale de 4 m/s ont donné 5,14 % de balayages manqués, contre
+5,01 % pour les 12 autres. Un seul Matrice 100 a répété des itinéraires essentiellement triangulaires.
+La consigne maximale était de 12 m/s. Ces données ne permettent aucune conclusion sur les cibles rapides
+ou les essaims denses.
+
+Les oiseaux enregistrés ont déclenché moins souvent une alerte, mais davantage d’alertes par exposition
+en raison des répétitions. Les écarts appariés sont de −6,98 points [−14,06 à −2,34] et de +0,140 alerte
+[0,008 à 0,336]. L’unité est un oiseau dans une fenêtre appariée, avec une moyenne sur quatre graines.
+On n’en déduit aucun taux horaire.
+
+| Mesure | Oiseaux enregistrés | bird_targets |
+|---|---:|---:|
+| Au moins une alerte attribuée (%) | 92,44 [85,16 à 96,54] | 99,42 [97,66 à 100] |
+| Alertes attribuées par oiseau | 1,20 [1,07 à 1,41] | 1,06 [1,03 à 1,11] |
+
+Sous 10 m/s de vitesse médiane enregistrée (18 identifiants), les proportions sont de 83,33 % et 100 %.
+À partir de 10 m/s (25 identifiants), elles valent toutes deux 99 %. Le JSON donne aussi les résultats
+descriptifs par espèce. Les grands planeurs ne représentent pas tous les oiseaux urbains. L’étiquette
+oiseau ne supprime, ne retarde et ne réduit jamais une alerte.
+
+### Reproduire les mesures
+
+Télécharger les trois fichiers du [manifeste](../../src/dronewatch/service/trajectories.yaml)
+aux adresses indiquées en conservant leurs noms dans un dossier privé. Depuis le dépôt installé, lancer
+
+```sh
+python -m dronewatch.service.trajectory_bench /chemin/vers/dossier-prive --workers 4 --report-infeasible
+```
+
+La commande vérifie les SHA-256 et lit les CSV directement dans les archives. La sortie ne contient
+que des agrégats. Les tableaux donnent l’estimation puis les bornes à 95 % lorsqu’elles sont disponibles.
+Aucun lissage ni changement d’échelle temporelle. On coupe aux données invalides, aux temps non croissants,
+aux lacunes de plus de 2 s et aux sauts dépassant 60 m/s horizontalement ou 30 m/s verticalement.
+On exige au moins 20 s, un pas médian de 1 s maximum, une étendue de 20 m sur un axe horizontal
+et une vitesse médiane d’au moins 1 m/s pour les drones ou 3 m/s pour les oiseaux. Ce filtre favorise
+les déplacements soutenus.
+
+- CMU fournit des estimations GNSS/INS (erreurs RMS annoncées de 2 m horizontalement et 5 m verticalement)
+  sans qualité par point. Sur 196 vols de parcours, 30 sont retenus (94,72 minutes avant découpage).
+  On prend le segment admissible le plus long et une fenêtre centrale de 60 s au maximum. Le point médian
+  horizontal commun est à moins de 300 m du centre. Altitude minimale de 25 m et visibilité du drone
+  de référence pour une cible de chaque générateur. L’exposition appariée atteint 3 597,5 s par série.
+  Pour chaque vol retenu, le rapport entre le 75ᵉ percentile de la vitesse horizontale sur le segment
+  avant découpage et la vitesse de consigne donne une médiane de 0,999. Ce contrôle ne filtre aucun vol.
+- Dans neuf fichiers, X suit la latitude et Y la longitude. Pour Geronticus eremita, les champs
+  géographiques présentent des sauts de plusieurs kilomètres en une seconde. L’orientation des axes
+  métriques ne peut donc pas être vérifiée. On conserve par convention X vers le nord et Y vers l’est.
+  On exclut les lignes signalées pour
+  imputation ou rejet, les temps ambigus des cigognes, les relevés trop espacés de l’aigle de Verreaux
+  et le deuxième fichier de vautours fauves sur une grille de 11,11 × 7,91 m (limite de 3 m).
+  Pour le faucon pèlerin, la grille est d’environ 1,85 × 1,27 m. Un segment par identifiant est choisi
+  avec la graine 20261222. Le premier déplacement est orienté selon un rayon aléatoire partant à 1,05 fois
+  la portée radar vers un point du disque intérieur de rayon 0,7 fois cette portée. Le trajet commence
+  au bord et se termine à la première sortie. La durée commune avec le premier oiseau simulé va de 20 à 120 s.
+  L’altitude au plus près du centre est tirée dans `BIRD["alt_m"]`. Les variations relatives sont conservées.
+  Les deux oiseaux partagent la surface équivalente radar supposée du modèle.
+- Après l’arrêt du premier essai, nous avons décidé d’exclure 2 identifiants sur 45 de la comparaison appariée.
+  Il s’agit de deux faucons crécerellettes (*Falco naumanni*), `20110622_20` (23 s) et `20120530_457` (20 s).
+  Pour chaque graine, les 500 tentatives n’ont permis à aucun de ces trajets de rester 20 s dans le disque radar.
+  Nous avons conservé le minimum de 20 s. L’option explicite signale ces exclusions et analyse
+  les 43 identifiants complets de dix espèces (12 748,5 s par série). Cette sélection peut biaiser la comparaison.
+  On a rejeté 30 passages sous terre, 3 716 passages trop courts ou absents et 603 groupes simulés vides.
+- Chaque paire utilise une cible, les mêmes capteurs réalistes, la même graine de bruit, la même durée,
+  un balayage toutes les 0,5 s et une zone couvrant toute la portée. On moyenne les graines 11, 23, 37 et 53
+  par vol ou identifiant. On rééchantillonne les groupes entiers 2 000 fois avec un poids égal par sujet.
+  Les 20 groupes de drones combinent parcours, vitesse, charge et altitude. Les 32 groupes d’oiseaux
+  comptent les 12 ibis volant simultanément comme un seul groupe. Les intervalles ne tiennent pas compte
+  de l’incertitude du modèle de capteurs.
+
+### Attribution
+
+[Data Collected with Package Delivery Quadcopter Drone](https://doi.org/10.1184/R1/12683453.v1)
+par Thiago A. Rodrigues, Jay Patrikar, Arnav Choudhry, Jacob Feldgoise, Vaibhav Arcot, Aradhana Gahlaut,
+Sophia Lau, Brady Moon, Bastian Wagner, H Scott Matthews, Sebastian Scherer et Constantine Samaras.
+[Adaptive cross-country optimisation strategies in thermal soaring birds](https://doi.org/10.5281/zenodo.12607008)
+par Göksel Keskin, Olivier Duriez, Pedro Lacerda, Andrea Flack et Mate Nagy.
+Les deux jeux sont sous licence [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+Le manifeste cite les sources initiales. Les trajectoires ont été sélectionnées, converties si nécessaire
+en mètres locaux, découpées et déplacées par rotation ou translation comme indiqué ci-dessus.
