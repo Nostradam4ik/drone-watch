@@ -13,19 +13,17 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
-from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
-from fastapi.requests import HTTPConnection
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import JSONResponse, Response
 
 from dronewatch.fusion.models import Sensor
 from dronewatch.service import (
     assistant_routes,
     audit_routes,
     config,
-    coverage,
     dashboard_assets,
     dashboard_redis,
     dashboard_web,
@@ -33,20 +31,23 @@ from dronewatch.service import (
     ha,
     incident_routes,
     layout,
+    layout_routes,
     status_routes,
 )
 from dronewatch.service.ai.llm import MistralClient
 from dronewatch.service.ai.rag import IncidentIndex
-from dronewatch.service.app_runtime import AdminDep, RuntimeDep
+from dronewatch.service.app_runtime import AdminDep as AdminDep
 from dronewatch.service.app_runtime import AiRuntime as AiRuntime
 from dronewatch.service.app_runtime import OperatorDep as OperatorDep
 from dronewatch.service.app_runtime import Runtime as Runtime
+from dronewatch.service.app_runtime import RuntimeDep as RuntimeDep
 from dronewatch.service.app_runtime import ScanHealth as ScanHealth
 from dronewatch.service.app_runtime import default_db_path as default_db_path
 from dronewatch.service.app_runtime import get_runtime as get_runtime
 from dronewatch.service.assistant_routes import AskRequest as AskRequest
 from dronewatch.service.assistant_routes import AskResponse as AskResponse
-from dronewatch.service.audit import AuditEntry, VerifyResult
+from dronewatch.service.audit import AuditEntry as AuditEntry
+from dronewatch.service.audit import VerifyResult
 from dronewatch.service.auth import SensorAuth
 from dronewatch.service.dashboard_assets import APP_FILES as APP_FILES
 from dronewatch.service.dashboard_assets import VENDOR_FILES as VENDOR_FILES
@@ -61,13 +62,6 @@ from dronewatch.service.dashboard_auth import (
 )
 from dronewatch.service.dashboard_web import (
     DashboardAccess,
-    Identity,
-    audit_best_effort,
-    audit_or_503,
-    client_ip,
-    json_post_guard,
-    require_role,
-    same_origin_guard,
 )
 from dronewatch.service.demo import DemoSource, make_sensors
 from dronewatch.service.engine import PG_WRITE_WAIT_S, Alert, Engine, Zone
@@ -86,7 +80,6 @@ from dronewatch.service.terrain import Terrain
 log = logging.getLogger("dronewatch")
 BASE = Path(__file__).resolve().parent
 SCAN_ERRORS_BEFORE_RESET = 5   # стільки збоїв скану поспіль, і трекер скидається (стан міг зіпсуватися)
-DroneSize = Literal["nano", "micro", "mini", "small"]   # класи fusion.detection.SIZES: для якого дрона рахувати покриття
 
 def build_engine(cfg: config.Config, sensors: list[Sensor], db_path: str, zones: list[Zone] | None = None,
                  standby: bool = False, terrain: Terrain | None = None, terrain_error: str | None = None) -> Engine:
@@ -165,13 +158,6 @@ def load_tree_file(cfg: config.Config) -> Buildings | None:
     except Exception:
         log.exception("дерева: не вдалося прочитати %s, галочка дерев не працюватиме", path)
         return None
-
-
-def coverage_sight(rt: Runtime, with_trees: bool) -> LineOfSight | None:
-    """Лінія видимості для одного запиту покриття: звичайна, а на прохання ще й з деревами."""
-    if not with_trees or rt.trees is None:
-        return rt.los
-    return LineOfSight(rt.los.buildings if rt.los else None, rt.los.terrain if rt.los else None, rt.trees)
 
 
 def build_runtime(cfg: config.Config) -> Runtime:
@@ -450,79 +436,7 @@ async def scan_loop(app: FastAPI, rt: Runtime) -> None:
 
 
 app.include_router(dashboard_assets.router)
-
-
-@app.get("/map/paris.pmtiles", dependencies=[Depends(require_role("viewer"))], include_in_schema=False)
-def map_pmtiles(rt: RuntimeDep) -> Response:
-    """Власна карта одним файлом. Браузер читає її діапазонами (Range), це вміє FileResponse. Потрібен вхід: за самим
-    файлом видно, яку ділянку покриває система."""
-    if rt.map_file is None:
-        return Response(status_code=404)
-    return FileResponse(rt.map_file, media_type="application/octet-stream", headers={"Cache-Control": "private, max-age=3600"})
-
-
-@app.get("/api/config", dependencies=[Depends(require_role("viewer"))])
-def get_config(rt: RuntimeDep) -> dict[str, Any]:
-    return {**rt.engine.config(), "demo": rt.demo, "map": {"mode": dashboard_web.map_mode(rt)},
-            "editable": rt.demo_src is not None, "sensor_types": layout.type_catalog(), "max_sensors": layout.MAX_SENSORS,
-            "layout_limit_m": layout.LIMIT_M, "zone_rule": {"buffer": layout.BUFFER_FRAC, "critical": layout.CRITICAL_FRAC}}
-
-
-def apply_layout(rt: Runtime, sensors: list[Sensor]) -> dict[str, Any]:
-    """Підміна розстановки в демо: зони виводяться з нових радарів. Без await між кроками: цикл сканів іде в тому ж потоці
-    й не побачить напіврозстановку."""
-    if rt.demo_src is None:
-        raise HTTPException(409, "розстановка датчиків доступна лише в демо-режимі: у бойовому датчики мають ключі й задаються конфігом")
-    rt.demo_src.set_sensors(sensors)
-    rt.engine.set_sensors(sensors, layout.derive_zones(sensors))
-    return {**rt.engine.config(), "demo": rt.demo}
-
-
-async def audited_change[T](conn: HTTPConnection, ident: Identity, action: str, target: str, change: Callable[[], T]) -> T:
-    """Зміна стану з журналом: спершу `started` (не записалось, дії немає: 503), потім дія, потім `ok` чи `error`.
-    Результат пишеться «як вийде»: дія вже відбулася, і відкотити її через збій журналу було б гірше (стан наполовину).
-    Запис у SQLite іде в потоці, щоб не блокувати цикл подій; сама зміна `change()` лишається в циклі, бо рушій живе в ньому."""
-    def entry(result: str) -> AuditEntry:
-        return AuditEntry(ident.user, ident.role, action, target, result, client_ip(conn))
-    await asyncio.to_thread(audit_or_503, conn, entry("started"))
-    try:
-        done = change()
-    except Exception:   # зокрема HTTPException 409: спроба була, і журнал це показує
-        await asyncio.to_thread(audit_best_effort, conn, entry("error"))
-        raise
-    await asyncio.to_thread(audit_best_effort, conn, entry("ok"))
-    return done
-
-
-@app.put("/api/layout", dependencies=[Depends(json_post_guard)])
-async def put_layout(ident: AdminDep, request: Request, body: layout.Layout, rt: RuntimeDep) -> dict[str, Any]:
-    """Нова розстановка (повний список датчиків): додати, пересунути чи прибрати датчик це одна атомарна заміна."""
-    return await audited_change(request, ident, "layout_save", f"sensors={len(body.sensors)}", lambda: apply_layout(rt, layout.build(body)))
-
-
-@app.get("/api/coverage", dependencies=[Depends(require_role("viewer"))])
-def get_coverage(rt: RuntimeDep, floor: bool = False, trees: bool = False, accuracy: bool = False,
-                 target: DroneSize = "micro") -> dict[str, Any]:
-    """Покриття буферної зони поточними датчиками рушія (будь-який режим): те, що дашборд підсвічує за замовчуванням."""
-    return coverage.coverage(list(rt.engine.sensors.values()), rt.engine.zones, coverage_sight(rt, trees), rt.target_alt, floor,
-                             accuracy, target)
-
-
-@app.post("/api/coverage", dependencies=[Depends(json_post_guard)])
-async def post_coverage(_: AdminDep, body: layout.Layout, rt: RuntimeDep, floor: bool = False,
-                        trees: bool = False, accuracy: bool = False, target: DroneSize = "micro") -> dict[str, Any]:
-    """Що покриває ця розстановка в буферній зоні (клітинки з класом). Нічого не змінює: лише рахує для підсвітки в редакторі.
-    Лише для admin (інструмент редактора), але в журнал не пишеться: стану не змінює, а редактор кличе його щокілька сотень мс
-    під час перетягування, і журнал (та SQLite-коміти в циклі подій) потонули б у попередніх переглядах."""
-    return coverage.coverage(layout.build(body), None, coverage_sight(rt, trees), rt.target_alt, floor, accuracy, target)
-
-
-@app.delete("/api/layout", dependencies=[Depends(same_origin_guard)])
-async def reset_layout(ident: AdminDep, request: Request, rt: RuntimeDep) -> dict[str, Any]:
-    """Повернути вбудовані датчики демо."""
-    return await audited_change(request, ident, "layout_reset", "reset", lambda: apply_layout(rt, make_sensors()))
-
-
+app.include_router(layout_routes.router)
 app.include_router(status_routes.router)
 app.include_router(event_routes.router)
 app.include_router(incident_routes.router)
