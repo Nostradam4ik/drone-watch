@@ -128,6 +128,18 @@ and trajectories made up for the test: another site will give other numbers, and
 dashboard banner shown for a lost radar says that tracks can be false, missing or change numbers. A layout with no radar at
 all keeps a permanent warning with the same advice.
 
+**Shared bearings.** While no radar is alive (every configured radar is lost, or the layout has none), a track no longer takes one
+bearing as certainly its own. Targets close to each other as seen from a sensor give almost the same bearing, and a wrong choice
+pulls a track onto the neighbour. Instead, each bearing is shared between the nearby tracks by probability, and the doubt about
+whose bearing it was stays in the track's error estimate. With a live radar nothing changes. In simulation (three RF detectors
+with no radar, eight targets, two scenarios, 20 runs each), targets that entered a 300 m `CRITICAL` zone with no `CRITICAL` alarm
+within 150 m of them fell from 64 to 20 of 320.
+
+This does not make the picture trustworthy. In another simulation (three RF detectors, 30 runs, a track matched to a target within
+60 m), the swarm of eight was still missed 34 % of the time (46 % before), and tracks changed identity more often: 43 times in 110 s
+instead of 28. Close tracks also merge more often, so one track can stand for two targets: do not count drones from the picture
+without a radar. The figures in the paragraph above were measured before this change.
+
 **Heartbeat.** Without it, "the sky is empty" and "the sensor is dead" look the same. So every sensor should send
 `{"sensor_id": "radar1", "heartbeat": true}` on every scan (HTTP or MQTT), even when it sees nothing. A sensor without a
 heartbeat also works, but may appear `LOST` in a quiet period, and a scan in which the radar said nothing at all does not count

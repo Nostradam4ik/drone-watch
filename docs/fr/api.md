@@ -139,6 +139,19 @@ donnera d'autres chiffres, et rien n'a été vérifié sur de vrais capteurs. Le
 que des pistes peuvent être fausses, manquer ou changer de numéro. Une disposition sans aucun radar affiche en permanence un
 avertissement avec le même conseil.
 
+**Relèvements partagés.** Tant qu'aucun radar n'est actif (tous les radars configurés sont perdus, ou la disposition n'en a pas),
+une piste ne prend plus un relèvement comme étant sûrement le sien. Des cibles proches l'une de l'autre vues d'un capteur donnent
+presque le même relèvement, et un mauvais choix attire la piste vers la cible voisine. Chaque relèvement est donc partagé entre les
+pistes proches selon sa probabilité, et le doute sur son origine reste dans l'erreur estimée de la piste. Avec un radar actif, rien
+ne change. En simulation (trois détecteurs RF sans radar, huit cibles, deux scénarios, 20 exécutions chacun), les cibles entrées
+dans une zone `CRITICAL` de 300 m sans alarme `CRITICAL` à moins de 150 m d'elles sont passées de 64 à 20 sur 320.
+
+L'image n'en devient pas fiable pour autant. Dans une autre simulation (trois détecteurs RF, 30 exécutions, piste associée à une
+cible à moins de 60 m), l'essaim de huit manquait encore 34 % du temps (46 % avant), et les pistes changeaient plus souvent
+d'identité : 43 fois en 110 s au lieu de 28. Les pistes proches fusionnent aussi plus souvent, donc une seule piste peut
+représenter deux cibles : sans radar, ne comptez pas les drones d'après l'image. Les chiffres du paragraphe précédent ont été
+mesurés avant ce changement.
+
 **Heartbeat.** Sans lui, « le ciel est vide » et « le capteur est mort » se ressemblent. Chaque capteur doit donc envoyer
 `{"sensor_id": "radar1", "heartbeat": true}` à chaque balayage (HTTP ou MQTT), même s'il ne voit rien. Un capteur sans
 heartbeat fonctionne aussi, mais peut apparaître `LOST` en période calme, et un balayage où le radar n'a rien dit du tout ne
