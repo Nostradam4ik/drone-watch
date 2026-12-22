@@ -584,8 +584,10 @@ les déplacements soutenus.
   au bord et se termine à la première sortie. La durée commune avec le premier oiseau simulé va de 20 à 120 s.
   L’altitude au plus près du centre est tirée dans `BIRD["alt_m"]`. Les variations relatives sont conservées.
   Les deux oiseaux partagent la surface équivalente radar supposée du modèle.
-- Le premier essai sur 45 identifiants s’est arrêté à la limite de 500 tentatives. Deux faucons crécerellettes
-  n’ont permis aucun passage de 20 s pour aucune graine. L’option explicite signale ces absences et analyse
+- Après l’arrêt du premier essai, nous avons décidé d’exclure 2 identifiants sur 45 de la comparaison appariée.
+  Il s’agit de deux faucons crécerellettes (*Falco naumanni*), `20110622_20` (23 s) et `20120530_457` (20 s).
+  Pour chaque graine, les 500 tentatives n’ont permis à aucun de ces trajets de rester 20 s dans le disque radar.
+  Nous avons conservé le minimum de 20 s. L’option explicite signale ces exclusions et analyse
   les 43 identifiants complets de dix espèces (12 748,5 s par série). Cette sélection peut biaiser la comparaison.
   On a rejeté 30 passages sous terre, 3 716 passages trop courts ou absents et 603 groupes simulés vides.
 - Chaque paire utilise une cible, les mêmes capteurs réalistes, la même graine de bruit, la même durée,

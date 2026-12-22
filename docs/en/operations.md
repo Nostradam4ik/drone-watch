@@ -541,8 +541,10 @@ or 3 m/s for birds. The filter favors sustained motion.
   from 1.05 radar radii toward a point in the inner 0.7-radius disk. Start at the boundary, crop at the
   first exit and match the first generated bird for 20–120 s. Draw closest-approach height from
   `BIRD["alt_m"]`, keep relative height changes and share the model's assumed radar cross section.
-- The initial 45-ID run stopped at the 500-attempt limit. Two lesser kestrels could not supply a 20 s
-  crossing on any seed. The explicit option reports those IDs as missing and analyzes 43 complete IDs
+- After the initial run stopped, we decided to exclude 2 of 45 IDs from the paired comparison.
+  Both were lesser kestrels (*Falco naumanni*), `20110622_20` (23 s) and `20120530_457` (20 s).
+  For each seed, 500 attempts failed to keep either path inside the radar circle for the required 20 s.
+  We kept the 20 s minimum. The explicit option reports the exclusions and analyzes 43 complete IDs
   across ten species (12,748.5 s per arm). This selection may bias the comparison. Rejected draws included
   30 below ground, 3,716 short or absent crossings and 603 empty simulated flocks.
 - Each pair uses one target, identical realistic sensor settings, noise seed, duration, a 0.5 s scan
