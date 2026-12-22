@@ -1203,6 +1203,50 @@ def test_radar_only_keeps_critical_alert_when_live_evidence_changes(dash):
     expect(card).not_to_contain_text("лише радар")
 
 
+def test_live_radar_hint_preserves_critical_alert(dash):
+    alarms = [alert(1, 1)]
+    hint = {"class": "bird", "sources": [{"sensor_id": "<b>r1</b>", "class": "bird"}], "conflict": True}
+    dash.push(dash.state(tracks=[track(1, radar_hint=hint)], alerts=alarms))
+    dash.page.locator("#tbody tr").first.click()
+    card = dash.page.locator(".dossier")
+    critical = dash.page.locator("#alerts .alert.CRITICAL")
+    expect(card).to_contain_text("DJI Mini 4 Pro")
+    expect(card).to_contain_text("<b>r1</b>")
+    for box in (card, critical):
+        expect(box).to_contain_text("можливо, птах")
+        expect(box).to_contain_text("дані суперечливі")
+    dash.push(dash.state(tracks=[track(1)], alerts=alarms))
+    expect(critical).to_be_visible()
+    for box in (card, critical):
+        expect(box).not_to_contain_text("можливо, птах")
+
+
+def test_bird_does_not_change_alarm_order_or_tones(dash):
+    dash.page.evaluate("""() => {
+        window.tones = [];
+        const set = AudioParam.prototype.setValueAtTime;
+        AudioParam.prototype.setValueAtTime = function(value, time) {
+            if (value > 1) window.tones.push(value);
+            return set.call(this, value, time);
+        };
+    }""")
+    dash.push(dash.state(tracks=[track(1)]))
+    dash.page.locator("#tbody tr").first.click()
+    dash.page.wait_for_function("performance.now() > 1100")
+    hint = {"class": "bird", "sources": [{"sensor_id": "r", "class": "bird"}], "conflict": True}
+    alarms = [alert(1, 1), alert(2, 2, level="WARNING")]
+    dash.push(dash.state(tracks=[track(1, "CRITICAL", "enemy", radar_hint=hint)], alerts=alarms))
+    cards = dash.page.locator("#alerts .alert")
+    expect(cards.first).to_contain_text("можливо, птах")
+    assert dash.page.evaluate("window.tones") == [880, 660, 880, 660]
+    for current in (hint, None):
+        dash.push(dash.state(tracks=[track(1, "CRITICAL", "enemy", radar_hint=current)], alerts=alarms))
+        if current is None:
+            expect(cards.first).not_to_contain_text("можливо, птах")
+        assert cards.evaluate_all("els => els.map(el => el.dataset.track)") == ["1", "2"]
+    assert dash.page.evaluate("window.tones") == [880, 660, 880, 660]
+
+
 def overlap(a: dict[str, float], b: dict[str, float]) -> bool:
     return (a["x"] < b["x"] + b["width"] and b["x"] < a["x"] + a["width"]
             and a["y"] < b["y"] + b["height"] and b["y"] < a["y"] + a["height"])

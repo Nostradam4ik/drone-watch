@@ -12,6 +12,19 @@ export const SIDE = {
 export const LEVEL_TEXT = { NONE: "—", WARNING: t("level.warning"), CRITICAL: t("level.critical") };
 export const KIND_TEXT = { radar: t("kind.radar"), rf: t("kind.rf"), acoustic: t("kind.acoustic") };
 
+const radarClasses = {
+  bird: t("radar_hint.bird"), drone: t("radar_hint.drone"), aircraft: t("radar_hint.aircraft"),
+  vehicle: t("radar_hint.vehicle"), other: t("radar_hint.other"),
+};
+
+export function radarHint(track, details = false) {
+  const hint = track?.radar_hint;
+  if (!hint) return "";
+  const classes = details ? hint.sources.map(s => s.sensor_id + " · " + radarClasses[s.class])
+    : [...new Set(hint.sources.map(s => radarClasses[s.class]))];
+  return classes.join(" / ") + (hint.conflict ? " · " + t("radar_hint.conflict") : "");
+}
+
 // Дві станції одного типу не є підтвердженням іншим типом датчика.
 export function evidenceText(kinds, model) {
   const types = [...new Set(kinds)];

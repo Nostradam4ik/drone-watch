@@ -1,6 +1,6 @@
 // ---------- кадр стану з сервера: шапка, таблиця треків, тривоги, список датчиків ----------
 import { LOCALE, serverText, t } from "./i18n.js";
-import { KIND_TEXT, LEVEL_TEXT, LOST_TEXT, PANEL, S, SENSOR_TEXT, SIDE, altText, can, esc, evidenceText, paint, trails } from "./core.js";
+import { KIND_TEXT, LEVEL_TEXT, LOST_TEXT, PANEL, S, SENSOR_TEXT, SIDE, altText, can, esc, evidenceText, paint, radarHint, trails } from "./core.js";
 import { select, toast, updateDossier } from "./dossier.js";
 import { realInfoHtml, reloadConfig, sensorSpec, typeInfo } from "./editor.js";
 import { isSector, pushData, shortName, toLL } from "./map.js";
@@ -65,10 +65,15 @@ export function render(msg) {
   counter.hidden = !unreviewed; counter.textContent = unreviewed ? t("alerts.unreviewed", { n: unreviewed }) : "";
   if (msg.alerts.length) {
     const ordered = msg.alerts.map((a, i) => [a, i]).sort((x, y) => ((x[0].status === "new" ? 0 : 1) - (y[0].status === "new" ? 0 : 1)) || x[1] - y[1]).map(x => x[0]);
+    const live = new Map(msg.tracks.map(track => [track.id, track]));
+    const liveHint = a => {
+      const hint = radarHint(live.get(a.track_id));
+      return hint ? `<span class="meta">${esc(t("radar_hint.label"))} · ${esc(hint)}</span>` : "";
+    };
     const alertsHtml = ordered.map(a =>
       `<div class="alert ${a.level}${a.side === "friend" ? " friend" : ""}${a.status !== "new" ? " reviewed" : ""}" data-track="${a.track_id}" title="${esc(t("alert.show"))}"><span><span class="lvl">${esc(a.level === "CRITICAL" ? t("alert.critical") : t("alert.warning"))}</span> <span class="id">#${a.track_id} · ${esc(serverText(a.zone))}</span>${alertTag(msg, a)}</span>` +
       `<span class="meta"><span>${new Date(a.ts * 1000).toLocaleTimeString(LOCALE)}</span><span class="sep"></span><span>${a.speed} ${t("unit.ms")}</span><span class="sep"></span><span>${esc(evidenceText(a.sensors, a.model))}</span></span>` +
-      reviewHtml(a) + (a.id ? `<button type="button" class="rpbtn" data-replay="${a.id}" title="${esc(t("alert.replay_tip"))}">${esc(t("alert.replay"))}</button>` : "") + `</div>`).join("");
+      liveHint(a) + reviewHtml(a) + (a.id ? `<button type="button" class="rpbtn" data-replay="${a.id}" title="${esc(t("alert.replay_tip"))}">${esc(t("alert.replay"))}</button>` : "") + `</div>`).join("");
     if (alertsHtml !== lastAlerts) { lastAlerts = alertsHtml; rebuildAlerts(box, alertsHtml); }   // чернетка коментаря не входить у HTML: набір тексту не перебудовує список
     const current = new Set();
     msg.alerts.forEach(a => {

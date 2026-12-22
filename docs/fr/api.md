@@ -60,6 +60,16 @@ L'azimut est un relèvement au compas : dans le sens horaire depuis le nord.
 {"sensor_id": "radar1", "ts": 1760000000.5, "azimuth_deg": 212.0, "range_m": 640.0, "elevation_deg": 4.5}
 ```
 
+Une mesure radar peut inclure `target_class`. Les valeurs exactes sont `drone`, `bird` (oiseau),
+`aircraft` (aéronef habité), `vehicle` (véhicule terrestre) et `other` (autre classe explicite).
+Si la classe est inconnue, omettez le champ. En HTTP, en MQTT et dans les fichiers JSONL d’évaluation,
+une valeur inconnue, trop longue ou d’un autre type est ignorée sans perdre la mesure valide ni le lot.
+Seuls les capteurs configurés comme radars peuvent fournir cette indication.
+
+Une piste active peut inclure `radar_hint` avec `sources` (chaque entrée contient `sensor_id` et `class`),
+la `class` commune (null si les radars divergent) et `conflict`. Sans vote stable, le champ est absent.
+Cette indication ne modifie jamais les alertes.
+
 Pour les capteurs de relèvement (RF, acoustique), `sensor_id`, `ts` et `azimuth_deg` suffisent. Les événements de plus de 2 s
 sont rejetés.
 

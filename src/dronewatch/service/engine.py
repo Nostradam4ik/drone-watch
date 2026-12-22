@@ -81,6 +81,7 @@ class Engine:
         self.layout_rev = 0   # зростає при кожній зміні розстановки: дашборд за ним помічає, що конфіг застарів
         self.since: dict[str, float] = {}   # sensor_id -> коли датчик додано (для тих, що додані після старту)
         self.intake = Intake()   # буфер подій до наступного скану; свого замка не має, тож лише під self.lock
+        self._hint_log_after = 0.0
         self.watch = TrackWatch()   # пам'ять про цілі між сканами; свого замка не має, тож лише під self.lock
         # Один замок на весь змінюваний стан: його беруть і HTTP-потоки (ingest, state), і потік MQTT, і цикл сканів.
         self.lock = threading.Lock()
@@ -237,14 +238,16 @@ class Engine:
         """Один скан. Під self.lock лише памʼять; запис віддається потоку запису, чекаємо на нього вже без замка."""
         work = ScanWork()
         with self.lock:
-            buffered, heard = self.intake.drain()
+            buffered, heard, classes = self.intake.drain()
+            assignments: dict[int, int] = {}
             now = self.clock()
             t = now - self.t0
             down = {sid for sid, st in self._sensor_status().items() if st["state"] == LOST}
             # Вік обрізаємо до одного скану: свіжа подія старшою не буває, а більше означає затримку або збитий годинник
             # датчика, і довіряти йому далі означало б зсувати треки на всю його помилку.
             ages = [min(max(now - ts, 0.0), self.scan_dt) for _, _, ts in buffered]
-            self.tracker.step(t, [(name, z) for name, z, _ in buffered], heard=heard, down=down, ages=ages)
+            self.tracker.step(t, [(name, z) for name, z, _ in buffered], heard=heard, down=down, ages=ages,
+                              assignments=assignments if classes else None)
             work.rf_changes = self.watch.assign_idents(self.intake.take_idents(), self.tracker.tracks, self.sensors, t)
             work.idents = {tid: self.watch.identity(tid) for tid in self.watch.idents}   # знімок для backfill_models
             self.watch.update_dives(t, self.tracker.tracks, self.ground)
@@ -260,11 +263,25 @@ class Engine:
                 except Exception:
                     log.exception("запис для відтворення інцидентів не вдався")
             idle = self._writer.submit(work)
+            if classes or self.watch.radar.votes:
+                try:
+                    self.watch.radar.update(t, {tr.id for tr in self.tracker.tracks}, buffered, classes,
+                                            assignments, self.sensors, self.scan_dt)
+                except Exception:
+                    self._drop_radar_hints()
         # З обмеженим очікуванням: поки потік зайнятий попередніми сканами, не чекаємо зовсім, інакше кожен скан платив би за
         # зависле сховище. Без обмеження чекаємо завжди.
         if (idle or self.write_wait_s is None) and work.done.wait(self.write_wait_s) and work.error is not None:
             raise work.error
         return alerts
+
+    def _drop_radar_hints(self) -> None:
+        # Збій підказки не повинен зривати розсилку тривог чи спричиняти скидання трекера.
+        self.watch.radar.votes.clear()
+        now = time.monotonic()
+        if now >= self._hint_log_after:
+            self._hint_log_after = now + 60
+            log.exception("Radar hints unavailable")
 
     def flush_writes(self, timeout: float) -> bool:
         """True, якщо все, що скани віддали на запис, виконано в межах timeout."""
@@ -399,7 +416,7 @@ class Engine:
 
     def _state(self, truth: Mapping[str, Floats] | None) -> dict[str, Any]:
         t = self.clock() - self.t0
-        tracks = []
+        tracks: list[dict[str, Any]] = []
         for tr in self.tracker.confirmed():
             ident = self.watch.identity(tr.id)
             # висоту міряє лише радар; трек із самих пеленгів має припущені tracker.ASSUMED_ALT, а не виміряні метри
@@ -426,6 +443,15 @@ class Engine:
                 **ident,
                 **(self.watch.rf[tr.id].snapshot(t) if tr.id in self.watch.rf else {}),
             })
+        if self.watch.radar.votes:
+            try:
+                for track in tracks:
+                    rf = track["model"] is not None or track["identity_conflict"]
+                    track.update(self.watch.radar.snapshot(track["id"], t, rf))
+            except Exception:
+                self._drop_radar_hints()
+                for track in tracks:
+                    track.pop("radar_hint", None)
         out: dict[str, Any] = {
             "t": round(t, 1), "tracks": tracks, "stats": dict(self.stats), "calibration": self.calibration,
             "sensors": list(self._sensor_status().values()), "layout_rev": self.layout_rev,

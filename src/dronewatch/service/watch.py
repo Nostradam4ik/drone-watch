@@ -20,6 +20,7 @@ from dronewatch.service.forecast import (
     turn_offset,
     turn_rate,
 )
+from dronewatch.service.radar_class import RadarHints
 from dronewatch.service.rf_changes import RFChange, RFHistory
 from dronewatch.service.terrain import GroundFrame, agl, time_to_ground
 from dronewatch.service.zones import Zone, highest_zone
@@ -72,6 +73,7 @@ class TrackWatch:
         # track_id -> датчик -> голоси за модель. Один датчик дає один голос на трек за скан, а ключі моделей обмежені каталогом,
         # тож памʼять тут обмежена числом треків x датчиків x розміром каталогу
         self.rf: dict[int, RFHistory] = {}
+        self.radar = RadarHints()
         self.idents: dict[int, dict[str, Counter[str]]] = {}
         self.dive_scans: dict[int, int] = {}   # track_id -> скільки сканів поспіль ціль пікірує
         self.z_hist: dict[int, deque[tuple[float, float]]] = {}   # track_id -> (час, висота) за останні секунди
@@ -82,6 +84,7 @@ class TrackWatch:
     def clear(self) -> None:
         """Новий сеанс трекінгу."""
         self.rf.clear()
+        self.radar.votes.clear()
         self.idents.clear()
         self.dive_scans.clear()
         self.z_hist.clear()

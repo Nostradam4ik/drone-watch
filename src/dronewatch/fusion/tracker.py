@@ -241,7 +241,8 @@ class Tracker:
         return bool((np.linalg.norm(X - pos, axis=1) < MERGE_DIST).any())
 
     def step(self, t: float, detections: list[tuple[str, Floats]], heard: set[str] | None = None,
-             down: Iterable[str] = (), ages: Sequence[float] | None = None) -> None:
+             down: Iterable[str] = (), ages: Sequence[float] | None = None,
+             *, assignments: dict[int, int] | None = None) -> None:
         """detections: список (sensor_name, z). Викликається раз на скан.
         heard: датчики, від яких у цьому скані було ХОЧ ЩОСЬ (детекції або heartbeat). Скан, у якому радар мовчав
         цілком, не рахується як «радар не побачив ціль»: це відсутність звʼязку, а не відсутність цілі.
@@ -260,25 +261,33 @@ class Tracker:
             if dt > 0:
                 tr.predict(dt)
 
+        # Додатковий вихід для спостереження: індекс у detections -> ID треку.
+        indices: defaultdict[str, list[int]] = defaultdict(list)
         by_sensor: defaultdict[str, list[tuple[Floats, float]]] = defaultdict(list)
         for k, (name, z) in enumerate(detections):
+            if assignments is not None:
+                indices[name].append(k)
             by_sensor[name].append((z - self.sensors[name].bias_est, 0.0 if ages is None else ages[k]))
 
         leftovers_bearing: list[Leftover] = []
         for name, batch in by_sensor.items():
             s = self.sensors[name]
             zs, zage = [z for z, _ in batch], np.array([a for _, a in batch])
-            used = self._associate(s, zs, zage, t, leftovers_bearing)
+            hits: dict[int, int] | None = {} if assignments is not None and s.kind == "radar" else None
+            used = self._associate(s, zs, zage, t, leftovers_bearing, hits)
             # radar: непривʼязані детекції стають кандидатами на нові треки
             if s.kind == "radar":
-                used |= self._associate_fast(s, zs, zage, t, used)
-                used |= self._associate_repeats(s, zs, zage, t, used)
-                self._spawn_from_radar(s, zs, zage, t, used)
+                used |= self._associate_fast(s, zs, zage, t, used, hits)
+                used |= self._associate_repeats(s, zs, zage, t, used, hits)
+                self._spawn_from_radar(s, zs, zage, t, used, hits)
+                if assignments is not None and hits is not None:
+                    assignments.update((indices[name][j], tid) for j, tid in hits.items())
 
         self._triangulate(leftovers_bearing, t)
         self._lifecycle(t, dt)
 
-    def _associate(self, s: Sensor, zs: list[Floats], ages: Floats, t: float, leftovers_bearing: list[Leftover]) -> set[int]:
+    def _associate(self, s: Sensor, zs: list[Floats], ages: Floats, t: float, leftovers_bearing: list[Leftover],
+                   matches: dict[int, int] | None = None) -> set[int]:
         used = set()
         # трекам без оновлення в цьому скані; один датчик дає не більше одного оновлення на трек
         tracks = self.tracks
@@ -295,13 +304,15 @@ class Tracker:
                 if cost[i, j] < BIG:
                     self._learn_bias(s, tracks[i], zs[j], float(ages[j]))
                     tracks[i].update(s, zs[j], t, float(ages[j]))
+                    if matches is not None:
+                        matches[j] = tracks[i].id
                     used.add(j)
         if s.kind == "bearing":
             leftovers_bearing.extend((s, z, float(ages[j])) for j, z in enumerate(zs) if j not in used)
         return used
 
     def _attach_rounds(self, s: Sensor, zs: list[Floats], ages: Floats, t: float, free: list[int],
-                       tracks: list[Track]) -> set[int]:
+                       tracks: list[Track], matches: dict[int, int] | None = None) -> set[int]:
         """Віддає вільні відмітки (індекси free) трекам `tracks` раундами: за раунд не більше одного оновлення на трек і однієї
         відмітки на оновлення, раундів стільки, скільки відміток на ціль. Кожна відмітка йде зі своїм віком, а прогноз
         фільтра відкочується на цей вік, тож порядок відміток не важить. Повертає індекси привʼязаних."""
@@ -318,19 +329,23 @@ class Tracker:
                 break
             for i, j in hits:
                 tracks[i].update(s, zs[free[j]], t, float(A[j]))
+                if matches is not None:
+                    matches[free[j]] = tracks[i].id
                 taken.add(free[j])
             free = [k for k in free if k not in taken]
         return taken
 
-    def _associate_repeats(self, s: Sensor, zs: list[Floats], ages: Floats, t: float, used: set[int]) -> set[int]:
+    def _associate_repeats(self, s: Sensor, zs: list[Floats], ages: Floats, t: float, used: set[int],
+                            matches: dict[int, int] | None = None) -> set[int]:
         """Радар швидший за скан дає за скан кілька відміток однієї цілі (10 Гц при scan_dt 0,5 с: пʼять). Перший прохід бере
         одну на трек, решта лишалась вільною й ставала новими треками. Тут вони йдуть тим самим трекам ще раз."""
         # лише трекам, яких у цьому скані вже оновив радар: повтор відмітки належить цілі, яку він щойно бачив. Усім трекам було б
         # дорого в потопі хибних відміток (кожен раунд рахує ворота всіх треків проти всіх вільних відміток)
         seen = [tr for tr in self.tracks if tr.updated and tr.radar_hit]
-        return self._attach_rounds(s, zs, ages, t, [j for j in range(len(zs)) if j not in used], seen)
+        return self._attach_rounds(s, zs, ages, t, [j for j in range(len(zs)) if j not in used], seen, matches)
 
-    def _spawn_from_radar(self, s: Sensor, zs: list[Floats], ages: Floats, t: float, used: set[int]) -> None:
+    def _spawn_from_radar(self, s: Sensor, zs: list[Floats], ages: Floats, t: float, used: set[int],
+                           matches: dict[int, int] | None = None) -> None:
         """Вільні відмітки радара стають новими треками, від найстарішої. Решта відміток того ж скану, що лежать близько до
         нового треку (за час між відмітками швидка ціль зсувається на десятки метрів), йдуть йому як друга відмітка за
         припущенням швидкої цілі, а не стають двійниками."""
@@ -352,15 +367,18 @@ class Tracker:
                 continue
             tr.mark_hit(s, t)
             self.tracks.append(tr)
+            if matches is not None:
+                matches[j] = tr.id
             near = [k for k in free if np.linalg.norm(place[k] - tr.x[:3]) <= FAST_REPEAT_REACH]
             if near:   # друга відмітка швидкої цілі, далі в треку вже є швидкість і решта йде звичайним проходом
-                paired = {near[n] for n in self._pair_fast(s, [zs[k] for k in near], ages[near], [tr], t)}
+                paired = {near[n] for n in self._pair_fast(s, [zs[k] for k in near], ages[near], [tr], t, near, matches)}
                 if paired:
                     free = [k for k in free if k not in paired]
                     rest = [k for k in near if k not in paired]
-                    free = [k for k in free if k not in self._attach_rounds(s, zs, ages, t, rest, [tr])]
+                    free = [k for k in free if k not in self._attach_rounds(s, zs, ages, t, rest, [tr], matches)]
 
-    def _associate_fast(self, s: Sensor, zs: list[Floats], ages: Floats, t: float, used: set[int]) -> set[int]:
+    def _associate_fast(self, s: Sensor, zs: list[Floats], ages: Floats, t: float, used: set[int],
+                         matches: dict[int, int] | None = None) -> set[int]:
         """Друга спроба для детекцій радара, які не взяв жоден трек: чи це не швидка ціль із треку, що має лише одну детекцію
         радара (швидкість ще невідома). Треки з виміряною швидкістю сюди не потрапляють. Повертає індекси привʼязаних.
         Цей звіт радара s був останнім шансом для його власних давніших одиночних відміток."""
@@ -368,13 +386,14 @@ class Tracker:
         gap = max(FAST_MAX_GAP_S, 1.25 * s.period)
         young = [tr for tr in self.tracks
                  if not tr.updated and tr.first_hit is not None and 0 < t - tr.first_hit[0] <= gap + 1e-6]
-        used_here = self._pair_fast(s, [zs[j] for j in free], ages[free], young, t) if free and young else set()
+        used_here = self._pair_fast(s, [zs[j] for j in free], ages[free], young, t, free, matches) if free and young else set()
         for tr in self.tracks:
             if tr.first_hit is not None and tr.first_hit[4] == s.name and tr.first_hit[0] < t:
                 tr.first_hit = None
         return {free[j] for j in used_here}
 
-    def _pair_fast(self, s: Sensor, zs: list[Floats], ages: Floats, young: list[Track], t: float) -> set[int]:
+    def _pair_fast(self, s: Sensor, zs: list[Floats], ages: Floats, young: list[Track], t: float,
+                   indices: list[int], matches: dict[int, int] | None) -> set[int]:
         """Привʼязка zs до молодих треків із припущенням швидкої цілі. Повертає індекси в zs."""
         thr = chi2.ppf(GATE_P, s.dim)
         Z = np.array(zs)
@@ -388,6 +407,8 @@ class Tracker:
         for i, tr in enumerate(young):
             if i in taken:
                 tr.update(s, zs[taken[i]], t, float(ages[taken[i]]), passes=3)
+                if matches is not None:
+                    matches[indices[taken[i]]] = tr.id
             else:   # нічого не знайшлося: повертаємо звичайний прогноз
                 tr.models, tr.mu = saved[i]
                 tr._combine()

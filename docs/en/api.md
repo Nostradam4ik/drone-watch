@@ -59,6 +59,14 @@ Azimuth is a compass bearing: clockwise from north.
 {"sensor_id": "radar1", "ts": 1760000000.5, "azimuth_deg": 212.0, "range_m": 640.0, "elevation_deg": 4.5}
 ```
 
+A radar measurement may include `target_class`. Use the exact strings `drone`, `bird`, `aircraft` (crewed aircraft),
+`vehicle` (ground vehicle) or `other` (an explicit different class). Omit the field for an unknown class.
+HTTP, MQTT and JSONL evaluation ignore an unsupported, oversized or non-string value without dropping an
+otherwise valid measurement or its batch. Only configured radar sensors can supply this hint.
+
+A live track can include `radar_hint` with `sources` (each with `sensor_id` and `class`), the shared `class`
+(null if radars disagree), and `conflict`. The hint is absent without stable votes. It never changes alarms.
+
 For bearing sensors (RF, acoustic), `sensor_id`, `ts` and `azimuth_deg` are enough. Events older than 2 s are dropped.
 
 `ts` is the moment the measurement was made (Unix seconds). The tracker uses it to compare the measurement with where the

@@ -262,7 +262,7 @@ dronewatch-eval run --events day.jsonl --no-drones --config deploy/config.yaml  
 ```
 
 **Recording format**: JSONL, one event per line as in `POST /api/events`: `sensor_id`, `ts`, `azimuth_deg`, `range_m`,
-`elevation_deg` (optionally `drone_model`, `heartbeat`). **Ground truth** (where the targets really were): JSONL
+`elevation_deg` (optionally `drone_model`, `target_class`, `heartbeat`). **Ground truth** (where the targets really were): JSONL
 `{"t": ts, "id": "gps1", "x": m, "y": m, "z": m}` in sensor coordinates (east, north, up from the point (0, 0)); linear
 interpolation between samples; a gap longer than `--max-gap` (5 s) makes the target inactive. An optional `"kind"` says the
 object is not a drone (`"bird"`, `"car"`; default `"drone"`): it is not a target for the metrics, only a known cause of false
@@ -306,7 +306,7 @@ Simulator result (3 runs, default sensors, one zone over everything):
 | swarm among birds, 600 groups/h | — | all 24 drones found, 1.7 % missed, as without birds |
 
 In these simulations the false alarm rate scales with bird density. The share of birds that raise an alarm does not.
-The system **has no automatic defence against birds**. The dashboard only shows sensor evidence.
+The system **has no automatic defence against birds**.
 Birds can pass every alarm filter. A bird track also breaks and restarts
 at the edge of detection, and each new track raises a new alarm. For comparison, the Blighter A400 datasheet states a false alarm
 rate of one per day (adjustable). These are simulator numbers, not a measurement on real hardware.
@@ -315,6 +315,17 @@ The target card shows sensor types seen in the last three seconds. The alarm lis
 at alarm time. Two distinct types (radar, RF or acoustic) corroborate a track. Two radars count as one type.
 On an unidentified track, **radar only** means no other sensor type reported the track in that window.
 Both birds and silent drones can produce this pattern. The hint never delays, suppresses or downgrades an alarm.
+
+**Radar estimate.** A radar can suggest a class such as a possible bird. The dossier lists the sources.
+The alert card follows the live track, so the estimate can change or disappear after the alarm. Each radar gets
+one vote per scan at most. Inconsistent readings in one scan give no vote. Two of its last three valid votes
+must agree. Votes expire after three radar sweeps (30 seconds for a 10-second radar), with a minimum window
+of three service scans and three seconds. These thresholds are assumptions. We have not tested them on real radar.
+
+Different stable radar estimates trigger a conflict even when a majority agrees. A bird, crewed aircraft or
+ground vehicle estimate also conflicts with RF drone evidence, including an unknown model or disagreement
+between RF sensors. Check both sources. A bird estimate never suppresses, delays, merges or lowers an alarm.
+This feature does not reduce the number of alarms.
 
 ### RF model changes on a track
 

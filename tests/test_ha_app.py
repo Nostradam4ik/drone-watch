@@ -202,6 +202,26 @@ def test_post_events_publishes_relay_without_keys(client, redis):
     assert channel == "dw:events" and "supersecret" not in payload and json.loads(payload)[0]["sensor_id"] == "r1"
 
 
+def test_radar_class_http_batch_and_standby(client, redis):
+    rt = app.app.state.runtime
+    role(Role.LEADER)
+    values = ["bird", None, 1, [], {}, "x" * 10000, "unknown", "drone"]
+    batch = [{"sensor_id": "r1", "ts": rt.engine.clock(), "range_m": 300, "azimuth_deg": 0,
+              "elevation_deg": 5, "target_class": value} for value in values]
+    batch.extend([{"sensor_id": "r1", "heartbeat": True}] * (1000 - len(values)))
+    r = client.post("/api/events", json=batch, headers={"X-API-Key": "supersecret"})
+    assert r.status_code == 200 and r.json()["accepted"] == 1000
+    assert len(rt.engine.intake.buffer) == len(values)
+    assert rt.engine.intake.classes == {0: "bird", 7: "drone"}
+    (_, payload), = redis.published
+    assert "supersecret" not in payload
+    rt.engine.intake.clear()
+    role(Role.STANDBY)
+    rt.ha.on_relay(json.loads(payload))
+    assert len(rt.engine.intake.buffer) == len(values)
+    assert rt.engine.intake.classes == {0: "bird", 7: "drone"}
+
+
 def test_relay_failure_does_not_break_post_events(client, redis):
     role(Role.LEADER)
     redis.down = True
