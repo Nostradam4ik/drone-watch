@@ -17,7 +17,7 @@ from dronewatch.service import dashboard_auth as da
 from dronewatch.service.dashboard_auth import LoginLimiter, SessionStore, UserEntry, Users, has_role
 
 PASSWORD = "Correct-Horse-Battery-42"
-# scrypt із меншим N лише для швидкості тестів: формат і перевірка ті самі, що з продакшн-параметрами
+# хеш із параметрами, які видає keygen
 FAST = da.hash_password(PASSWORD)
 
 
@@ -31,7 +31,7 @@ class Clock:
 
 # ---------- паролі ----------
 def test_password_hash_roundtrip_and_format():
-    assert FAST.startswith("scrypt$16384$8$1$") and FAST.count("$") == 5
+    assert FAST.startswith("scrypt$16384$8$5$") and FAST.count("$") == 5
     assert da.verify_password(PASSWORD, FAST)
     assert not da.verify_password(PASSWORD + "x", FAST) and not da.verify_password("", FAST)
     assert da.verify_password("пароль-з-юнікодом-ЇєІ", da.hash_password("пароль-з-юнікодом-ЇєІ"))
@@ -41,7 +41,7 @@ def test_password_hash_roundtrip_and_format():
 
 def test_hash_parsing_rejects_garbage_and_resource_bombs():
     good = da.parse_hash(FAST)
-    assert (good.n, good.r, good.p) == (16384, 8, 1) and len(good.salt) == 16 and len(good.digest) == 32
+    assert (good.n, good.r, good.p) == (16384, 8, 5) and len(good.salt) == 16 and len(good.digest) == 32
     for bad in ("", "plain", "scrypt$1$2", "bcrypt$16384$8$1$AAAAAAAAAAA=$AAAAAAAAAAAAAAAAAAAAAA==",
                 "scrypt$16384$8$1$!!!$AAAA", "scrypt$abc$8$1$AAAAAAAAAAA=$AAAAAAAAAAAAAAAAAAAAAA==",
                 "ЗАМІНІТЬ: dronewatch-keygen --dashboard-user operator"):
@@ -86,6 +86,53 @@ def test_unknown_user_costs_the_same_as_known_one(monkeypatch):
     assert users.authenticate("alice", "wrong-password-123") is None
     assert users.authenticate("nobody", PASSWORD) is None, "навіть правильний пароль іншого користувача не годиться"
     assert len(calls) == known * 3, "кожна спроба, відома чи ні, має робити однакову дорогу перевірку"
+
+
+def test_old_hash_still_works_and_is_reported_as_weak():
+    """Хеші, видані до переходу на p=5, діють далі: оновлення сервісу нікого не замикає зовні."""
+    old = da.hash_password(PASSWORD, params=(2**14, 8, 1))
+    assert old.startswith("scrypt$16384$8$1$")
+    users = Users({"old": UserEntry(old, "admin"), "new": UserEntry(FAST, "viewer")})
+    assert users.authenticate("old", PASSWORD) == "admin" and users.authenticate("new", PASSWORD) == "viewer"
+    assert users.authenticate("old", PASSWORD + "x") is None and users.authenticate("new", PASSWORD + "x") is None
+    assert users.weak() == ["old"]
+
+
+def test_owasp_parameter_sets_are_accepted_and_not_weak():
+    for n, p in ((2**17, 1), (2**16, 2), (2**15, 3), (2**14, 5), (2**13, 10)):
+        encoded = f"scrypt${n}$8${p}$AAAAAAAAAAA=$AAAAAAAAAAAAAAAAAAAAAA=="
+        assert da.parse_hash(encoded).params == (n, 8, p)
+        assert n * 8 * p >= da.SCRYPT_N * da.SCRYPT_R * da.SCRYPT_P
+
+
+@pytest.mark.parametrize("kinds", [(1,), (5,), (1, 5)])
+def test_every_name_costs_the_same_with_any_mix_of_hashes(monkeypatch, kinds):
+    """Старий хеш дешевший за новий: без вирівнювання час відповіді видав би, які імена є і в кого старий хеш."""
+    users = Users({f"u{p}": UserEntry(da.hash_password(PASSWORD, params=(2**14, 8, p)), "admin") for p in kinds})
+    work: list[tuple[int, int, int]] = []
+    original = da._scrypt
+
+    def counting(password, *, n, r, p, salt, length):
+        work.append((n, r, p))
+        return original(password, n=n, r=r, p=p, salt=salt, length=length)
+    monkeypatch.setattr(da, "_scrypt", counting)
+    costs = []
+    for name in (*(f"u{p}" for p in kinds), "nobody"):
+        work.clear()
+        assert users.authenticate(name, PASSWORD) == (None if name == "nobody" else "admin")
+        costs.append(list(work))
+    assert all(c == costs[0] for c in costs) and costs[0] == [(2**14, 8, p) for p in kinds]
+
+
+def test_weak_hash_is_logged_at_startup(caplog):
+    from dronewatch.service import app
+    old = da.hash_password(PASSWORD, params=(2**14, 8, 1))
+    for encoded, expected in ((old, True), (FAST, False)):
+        caplog.clear()
+        app.build_dashboard_access(_load(LIVE.format(
+            dashboard=f'dashboard: {{users: [{{name: alice, password_hash: "{encoded}", role: admin}}]}}')))
+        assert any("слабші хеші" in r.message and "alice" in r.message for r in caplog.records) is expected
+        assert encoded not in caplog.text
 
 
 # ---------- сесії й ліміт ----------
