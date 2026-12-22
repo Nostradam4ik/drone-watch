@@ -46,6 +46,7 @@ SHARE_PD = (0.05, 0.95)      # паспортна Pd у цих межах: з 0 
 # Хибних пеленгів від датчика за скан не менше за стільки. Живий конфіг цього числа не має (там 0), тож це припущення, як у симуляторі.
 # Замір на 3 RF: від 0,3 до 1 результат той самий, із 0,01-0,1 гірший (трек надто вірить, що кожен пеленг чийсь).
 SHARE_CLUTTER_MIN = 0.3
+SHARE_AGE_STEP = 0.1         # с: пеленги, ближчі за віком, мають спільний якобіан (відхил і так рахується за точним віком)
 
 
 Leftover = tuple[Sensor, Floats, float]   # (датчик, пеленг без треку, вік вимірювання)
@@ -84,6 +85,7 @@ class Track:
         self.counted_at = t   # час останнього скану, зарахованого в життєвий цикл (для повільних радарів не кожен скан)
         self.confirmed_at: float | None = None   # час підтвердження; None, доки трек TENTATIVE
         self.kinds: defaultdict[str, float] = defaultdict(lambda: -1e9)  # фізичний тип датчика -> час останньої детекції
+        self.heard: dict[str, float] = {}   # датчик -> час скану, коли він востаннє влучив у трек
         self.updated = False
         # (час скану, час вимірювання, позиція, її коваріація, радар), доки швидкість не виміряна: у треку лише ОДНА детекція
         # радара і той радар ще не звітував знову. Інакше None.
@@ -147,25 +149,39 @@ class Track:
         self._combine()
         self.mark_hit(sensor, t)
 
-    def update_shared(self, sensor: Sensor, zs: Floats, ages: Floats, shares: Floats, density: float, t: float) -> bool:
+    def update_shared(self, sensor: Sensor, zs: Floats, ages: Floats, shares: Floats, costs: Floats, t: float) -> bool:
         """Оновлення пеленгового датчика зваженою сумою пеленгів (PDA): shares[j] це ймовірність, що zs[j] від цієї цілі, решта
-        до 1 означає, що її не почули. Невпевненість, чий пеленг, лишається в P. density: густина хибних пеленгів, 1/рад.
-        False, якщо вийшли не скінченні числа: стан тоді не змінено."""
+        до 1 означає, що її не почули. Невпевненість, чий пеленг, лишається в P. costs: рядок вартостей (d2 + ln S), з якого
+        вийшли частки. False, якщо вийшли не скінченні числа: стан тоді не змінено.
+        Частки пораховано за спільним станом. Кожна модель IMM пояснює пеленг краще чи гірше за нього, тож має свої частки
+        (shares * fit) і свою вагу (їхня сума разом із пропуском); для одного треку це точна формула Байєса."""
+        near = shares > 0
+        zs, ages, shares, costs = zs[near], ages[near], shares[near], costs[near]
         missed = max(0.0, 1.0 - float(shares.sum()))
-        lag = float(shares @ ages) / max(float(shares.sum()), 1e-12)
+        # гілки за віком: у кожної свій якобіан; зазвичай вік один на всі пеленги датчика
+        steps = np.round(ages / SHARE_AGE_STEP)
+        groups = [steps == step for step in np.unique(steps)] if ages.min() < ages.max() else [np.ones(len(ages), bool)]
+        lags = [float(ages[same].mean()) for same in groups]
+        base = shares * np.exp(0.5 * costs)
         models, like = [], np.zeros(len(self.models))
-        for j, (x, P) in enumerate(self.models):
-            H = sensor.jacobian(x, lag)
+        for i, (x, P) in enumerate(self.models):
             Y = sensor.residuals(zs, sensor.h_ages(x, ages))[:, 0]
-            PH = P @ H[0]
-            S = float(H[0] @ PH + sensor.R[0, 0])
-            K = PH / S
-            y = float(shares @ Y)
-            spread = max(0.0, float(shares @ Y ** 2) - y * y)
-            I_KH = np.eye(6) - np.outer(K, H[0])
-            seen = I_KH @ P @ I_KH.T + np.outer(K, K) * sensor.R[0, 0]   # форма Джозефа
-            models.append((x + K * y, missed * P + (1.0 - missed) * seen + np.outer(K, K) * spread))
-            like[j] = missed * density + float(shares @ np.exp(-0.5 * Y ** 2 / S)) / math.sqrt(2 * math.pi * S)
+            weights, branches = np.zeros(len(zs)), []
+            for same, lag in zip(groups, lags, strict=True):
+                H = sensor.jacobian(x, lag)[0]
+                PH = P @ H
+                S = float(H @ PH + sensor.R[0, 0])
+                weights[same] = base[same] * np.exp(-0.5 * Y[same] ** 2 / S) / math.sqrt(S)
+                branches.append((same, PH / S, S))
+            like[i] = missed + float(weights.sum())
+            weights /= like[i]
+            # сума гілок «не почули» (P) і «почули» (P - K Kt S) плюс розкид їхніх центрів
+            shift, cov = np.zeros(6), P
+            for same, K, S in branches:
+                w, y = weights[same], Y[same]
+                shift = shift + K * float(w @ y)
+                cov = cov + np.outer(K, K) * float(w @ (y * y - S))
+            models.append((x + shift, cov - np.outer(shift, shift)))
         mu = self.mu * like + 1e-12
         mu /= mu.sum()
         if not (np.isfinite(mu).all() and all(np.isfinite(x).all() and np.isfinite(P).all() for x, P in models)):
@@ -181,6 +197,7 @@ class Track:
         self.hit_w += 2 if sensor.kind == "radar" else 1
         self.radar_hit |= sensor.kind == "radar"
         self.kinds[sensor.label] = t
+        self.heard[sensor.name] = t
 
     def score(self, t: float, window: float = 3.0) -> float:
         """Достовірність: різні за фізикою датчики цінніші за однакові; історія додає довіри."""
@@ -360,7 +377,7 @@ class Tracker:
             for i, j in zip(rows, cols, strict=True):
                 if cost[i, j] < BIG:
                     self._learn_bias(s, tracks[i], zs[j], float(ages[j]))
-                    if shares is None or not tracks[i].update_shared(s, Z, ages, shares[i], self._clutter_density(s), t):
+                    if shares is None or not tracks[i].update_shared(s, Z, ages, shares[i], cost[i], t):
                         tracks[i].update(s, zs[j], t, float(ages[j]))
                     if matches is not None:
                         matches[j] = tracks[i].id
@@ -575,11 +592,19 @@ class Tracker:
         # злиття дублікатів: лишаємо старіший трек
         alive.sort(key=lambda x: x.born)
         merged: list[Track] = []
+        blind = self._radar_blind()
         for tr in alive:
-            if any(np.linalg.norm(tr.x[:3] - m.x[:3]) < MERGE_DIST / 2 and tr.state == m.state for m in merged):
+            if any(np.linalg.norm(tr.x[:3] - m.x[:3]) < MERGE_DIST / 2 and tr.state == m.state
+                   and not (blind and self._heard_apart(tr, m, t)) for m in merged):
                 continue
             merged.append(tr)
         self.tracks = merged
+
+    @staticmethod
+    def _heard_apart(a: Track, b: Track, t: float) -> bool:
+        """Чи почув один датчик у цьому скані обидва підтверджені треки. Датчик дає на ціль один пеленг за скан, а
+        пеленг іде одному треку, тож це дві цілі поруч, а не дублікат. Потрібно без радара: спільні пеленги зближують треки."""
+        return a.state == b.state == "CONFIRMED" and any(at == t == b.heard.get(name) for name, at in a.heard.items())
 
     def confirmed(self) -> list[Track]:
         return [tr for tr in self.tracks if tr.state == "CONFIRMED"]

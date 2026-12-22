@@ -58,7 +58,8 @@ def test_certain_share_equals_ordinary_update(label, age):
     s, z = bearing(label=label), np.array([0.05])
     a, b = track(), track()
     a.update(s, z, 1.0, age)
-    assert b.update_shared(s, z[None], np.array([age]), np.array([1.0]), 0.05, 1.0)
+    cost = b.gate_costs(s, z[None], np.array([age]))[1]
+    assert b.update_shared(s, z[None], np.array([age]), np.array([1.0]), cost, 1.0)
     np.testing.assert_allclose(b.x, a.x, rtol=1e-9)
     np.testing.assert_allclose(b.P, a.P, rtol=1e-9, atol=1e-6)
     np.testing.assert_allclose(b.mu, a.mu, rtol=1e-9)
@@ -70,15 +71,69 @@ def test_each_bearing_is_compared_with_its_own_age():
     ages = np.array([0.0, 0.5])
     zs = s.h_ages(tr.x, ages)   # обидва пеленги точно там, де ціль була у свою мить
     before = tr.x.copy()
-    assert tr.update_shared(s, zs, ages, np.array([0.5, 0.5]), 0.05, 1.0)
+    assert tr.update_shared(s, zs, ages, np.array([0.5, 0.5]), tr.gate_costs(s, zs, ages)[1], 1.0)
     np.testing.assert_allclose(tr.x, before, atol=1e-6)
+
+
+def solo(s, tr, zs, ages):
+    """Частки й вартості, коли трек один: так само, як їх рахує Tracker._associate."""
+    d2, cost = tr.gate_costs(s, zs, ages)
+    cost = np.where(d2 <= 10.83, cost, T.BIG)
+    return T.Tracker([s])._share_bearings(s, cost[None])[0], cost
+
+
+def test_model_weights_match_direct_bayes():
+    """Моделі IMM розійшлись: ваги звіряються з прямою формулою (1 - Pd) * хибні + Pd * правдоподібність моделі."""
+    s, tr = bearing(), T.Track(np.array([500.0, 0, 60, 0, 0, 0]), np.diag([100.0, 100, 100, 1, 1, 1]), 0.0, 1)
+    tr.models[1][0][1] = 100.0
+    tr.mu = np.array([0.5, 0.5])
+    tr._combine()
+    z = np.array([[-0.2]])
+    direct = []
+    for x, P in tr.models:
+        H = s.jacobian(x)
+        S = float((H @ P @ H.T + s.R)[0, 0])
+        y = float(s.residual(z[0], s.h(x))[0])
+        direct.append((1 - s.pd) * s.clutter_rate / s.fov + s.pd * np.exp(-0.5 * y * y / S) / np.sqrt(2 * np.pi * S))
+    shares, cost = solo(s, tr, z, np.zeros(1))
+    assert tr.update_shared(s, z, np.zeros(1), shares, cost, 1.0)
+    np.testing.assert_allclose(tr.mu, np.array(direct) / sum(direct), rtol=1e-6)
+
+
+def test_mixed_ages_keep_full_uncertainty():
+    """Пеленги різного віку: P не менша за суміш окремих оновлень, кожне зі своїм віком (близька ціль, найгірший випадок)."""
+    s, ages = bearing(), np.array([0.0, 0.5])
+    tr = track((10.0, 0.0, 60.0, 0.0, 40.0, 0.0))
+    zs = s.h_ages(tr.x, ages)
+    shares, cost = solo(s, tr, zs, ages)
+    parts = [((1 - s.pd) * s.clutter_rate / s.fov, tr.P)]   # не почули; далі кожен пеленг зі своїм віком і своєю S
+    for z, age in zip(zs, ages, strict=True):
+        H = s.jacobian(tr.x, age)
+        S = float((H @ tr.P @ H.T + s.R)[0, 0])
+        branch = copy.deepcopy(tr)
+        branch.update(s, z, 1.0, age)
+        parts.append((s.pd / np.sqrt(2 * np.pi * S), branch.P))
+    want = sum(w * P for w, P in parts) / sum(w for w, _ in parts)
+    assert tr.update_shared(s, zs, ages, shares, cost, 1.0)
+    np.testing.assert_allclose(tr.P[:2, :2], want[:2, :2], rtol=1e-6)
+
+
+def test_missed_bearing_keeps_uncertainty():
+    s, tr = bearing(), track()
+    z = s.h(tr.x)[None]
+    before, sure = tr.P[1, 1], copy.deepcopy(tr)
+    cost = tr.gate_costs(s, z)[1]
+    assert tr.update_shared(s, z, np.zeros(1), np.array([0.5]), cost, 1.0)
+    assert sure.update_shared(s, z, np.zeros(1), np.array([1.0]), cost, 1.0)
+    assert tr.P[1, 1] == pytest.approx((before + sure.P[1, 1]) / 2, rel=0.05)
 
 
 def test_doubt_keeps_track_between_targets_and_uncertain():
     s, zs, ages = bearing(), np.array([[-0.1], [0.1]]), np.zeros(2)
     sure, torn = track(), track()
-    assert sure.update_shared(s, zs, ages, np.array([0.0, 1.0]), 0.05, 1.0)
-    assert torn.update_shared(s, zs, ages, np.array([0.5, 0.5]), 0.05, 1.0)
+    cost = sure.gate_costs(s, zs)[1]
+    assert sure.update_shared(s, zs, ages, np.array([0.0, 1.0]), cost, 1.0)
+    assert torn.update_shared(s, zs, ages, np.array([0.5, 0.5]), cost, 1.0)
     assert abs(torn.x[1]) < 1e-6 < sure.x[1]
     assert torn.P[1, 1] > sure.P[1, 1]
     for tr in (sure, torn):
@@ -100,8 +155,8 @@ def test_extreme_sensor_figures_stay_finite(pd, clutter):
 def test_broken_shared_update_falls_back_to_ordinary_one(monkeypatch):
     s, tr = bearing(), track()
     before = copy.deepcopy(tr)
-    assert not tr.update_shared(s, np.array([[0.1]]), np.zeros(1), np.array([1.0]), float("nan"), 1.0)
-    assert not tr.update_shared(s, np.array([[np.nan]]), np.zeros(1), np.array([1.0]), 0.05, 1.0)
+    assert not tr.update_shared(s, np.array([[0.1]]), np.zeros(1), np.array([1.0]), np.array([np.nan]), 1.0)
+    assert not tr.update_shared(s, np.array([[np.nan]]), np.zeros(1), np.array([1.0]), np.zeros(1), 1.0)
     np.testing.assert_array_equal(tr.x, before.x)
     assert not tr.updated
 
@@ -154,3 +209,43 @@ def test_engine_shares_bearings_only_while_radar_is_lost():
         assert any(blind for t, blind in seen)
     finally:
         engine.close()
+
+
+def test_one_live_radar_of_two_is_enough_for_the_old_path():
+    radars = [Sensor(n, "radar", (0, 0, 0), (5.0, 0.01, 0.01), 0.9, 1000, 0.0, "radar") for n in ("r0", "r1")]
+    tk = T.Tracker([bearing(), *radars])
+    for t, (down, blind) in enumerate([((), False), (("r0",), False), (("r0", "r1"), True), (("r1",), False), ((), False)]):
+        tk.step(float(t), [], down=down)
+        assert tk._radar_blind() is blind
+
+
+def pair(gap, sensors=2):
+    """Два підтверджені треки на відстані gap, без радара."""
+    tk = T.Tracker([bearing(f"rf{k}", pos) for k, pos in enumerate([(0, 0, 0), (0, 800, 0)][:sensors])])
+    for y in (0.0, gap):
+        tr = track((500.0, y, 60.0, 0.0, 0.0, 0.0))
+        tr.id, tr.state = tk.next_id, "CONFIRMED"
+        tk.next_id += 1
+        tk.tracks.append(tr)
+    return tk
+
+
+def test_tracks_heard_apart_by_one_sensor_do_not_merge():
+    apart = pair(4.0)
+    apart.step(0.5, [("rf0", np.array([-0.005])), ("rf0", np.array([0.005]))])
+    assert len(apart.tracks) == 2   # один датчик за скан дав два пеленги, обидва треки почуто: цілей дві
+    double = pair(4.0)
+    double.step(0.5, [("rf0", np.array([0.01])), ("rf1", np.array([-1.0]))])
+    assert len(double.tracks) == 1   # по одному пеленгу від датчика: другий трек зайвий
+    far = pair(60.0)
+    far.step(0.5, [("rf0", np.array([0.01]))])
+    assert len(far.tracks) == 2   # далі за поріг злиття
+
+
+def test_live_radar_merges_as_before():
+    tk = pair(4.0)
+    radar = Sensor("radar1", "radar", (0, 0, 0), (5.0, 0.01, 0.01), 0.9, 300, 0.0, "radar")
+    tk.sensors["radar1"] = radar
+    tk.radars.append(radar)
+    tk.step(0.5, [("rf0", np.array([-0.005])), ("rf0", np.array([0.005]))])
+    assert len(tk.tracks) == 1
