@@ -13,6 +13,7 @@ import argparse
 import gzip
 import math
 import sys
+import zlib
 from pathlib import Path
 from typing import Any
 
@@ -167,23 +168,30 @@ def tile_buildings(tile: bytes, z: int, tx: int, ty: int, default_height: float)
 def extract(pmtiles: Path, default_height: float = DEFAULT_HEIGHT_M, progress: Any = print) -> dict[str, np.ndarray]:
     try:
         from pmtiles.reader import MmapSource, deserialize_header
-        from pmtiles.tile import Compression
+        from pmtiles.tile import Compression, MagicNumberNotFound, SpecVersionUnsupported
     except ImportError:
         raise SystemExit('потрібна бібліотека pmtiles: pip install -e ".[map]"') from None
     with pmtiles.open("rb") as f:
-        get = MmapSource(f)
-        header = deserialize_header(get(0, 127))
-        zmax = header["max_zoom"]
-        tiles = [(z, x, y, get(header["tile_data_offset"] + e.offset, e.length)) for (z, x, y), e in _entries(get, header)
-                 if z == zmax]
-        gz = header["tile_compression"] == Compression.GZIP
+        try:
+            get = MmapSource(f)
+            header = deserialize_header(get(0, 127))
+            zmax = header["max_zoom"]
+            tiles = [(z, x, y, get(header["tile_data_offset"] + e.offset, e.length)) for (z, x, y), e in _entries(get, header)
+                     if z == zmax]
+            gz = header["tile_compression"] == Compression.GZIP
+        except (MagicNumberNotFound, SpecVersionUnsupported, ValueError, IndexError, EOFError, OSError, zlib.error):
+            raise SystemExit(f"не вдалося прочитати PMTiles: {pmtiles} (заголовок або каталог)") from None
         progress(f"тайлів на масштабі {zmax}: {len(tiles)}")
         rings: list[np.ndarray] = []
         heights: list[float] = []
         mins: list[float] = []
         known = 0
         for z, x, y, raw in tiles:
-            for ring, h, mh, k in tile_buildings(gzip.decompress(raw) if gz else raw, z, x, y, default_height):
+            try:
+                buildings = tile_buildings(gzip.decompress(raw) if gz else raw, z, x, y, default_height)
+            except (ValueError, IndexError, EOFError, gzip.BadGzipFile, zlib.error):
+                raise SystemExit(f"не вдалося прочитати PMTiles: {pmtiles} (тайл {z}/{x}/{y})") from None
+            for ring, h, mh, k in buildings:
                 rings.append(ring)
                 heights.append(h)
                 mins.append(mh)
