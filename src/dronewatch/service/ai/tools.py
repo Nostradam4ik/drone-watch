@@ -8,7 +8,7 @@ from dronewatch.service.engine import SensorStatus
 
 if TYPE_CHECKING:
     from dronewatch.service.ai.rag import IncidentIndex
-    from dronewatch.service.app import Runtime
+    from dronewatch.service.app_runtime import Runtime
 
 TOOL_SCHEMAS: list[dict[str, Any]] = [
     {"type": "function", "function": {"name": "get_state", "description": "Обстановка зараз: готові підрахунки в summary і перелік треків.",
