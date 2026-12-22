@@ -27,8 +27,10 @@ log = logging.getLogger("dronewatch")
 
 MIN_PASSWORD_LEN = 12        # keygen не видасть хеш для коротшого пароля
 MAX_PASSWORD_LEN = 256       # довший відкидаємо ще до хешування: інакше великі «паролі» стали б дешевою атакою на CPU
-SCRYPT_N, SCRYPT_R, SCRYPT_P = 2**14, 8, 1   # ~16 МБ памʼяті й десятки мс на перевірку
-_LIMITS = {"n": 2**20, "r": 16, "p": 4}      # стеля для параметрів із хеша: зіпсований конфіг не має вимагати гігабайтів
+# Набір із переліку OWASP (Password Storage Cheat Sheet), де N=2^14 іде з p=5: ~16 МБ памʼяті, сотні мс на перевірку.
+# Старі хеші (p=1) діють далі: параметри записані в самому хеші.
+SCRYPT_N, SCRYPT_R, SCRYPT_P = 2**14, 8, 5
+_LIMITS = {"n": 2**20, "r": 16, "p": 10}     # стеля для параметрів із хеша: зіпсований конфіг не має вимагати гігабайтів
 MAX_SESSIONS = 1000
 
 Role = Literal["viewer", "operator", "admin"]
@@ -50,18 +52,24 @@ class ParsedHash:
     salt: bytes
     digest: bytes
 
+    @property
+    def params(self) -> tuple[int, int, int]:
+        return self.n, self.r, self.p
+
 
 def _scrypt(password: str, *, n: int, r: int, p: int, salt: bytes, length: int) -> bytes:
     # scrypt потребує ~128*n*r байт; запас над типовою стелею OpenSSL у 32 МБ потрібен лише для великих n
     return hashlib.scrypt(password.encode(), salt=salt, n=n, r=r, p=p, dklen=length, maxmem=128 * n * (r + p) + (1 << 20))
 
 
-def hash_password(password: str, *, salt: bytes | None = None) -> str:
+def hash_password(password: str, *, salt: bytes | None = None,
+                  params: tuple[int, int, int] = (SCRYPT_N, SCRYPT_R, SCRYPT_P)) -> str:
     """`scrypt$N$r$p$сіль$хеш` (base64). Мінімальну довжину пароля перевіряє виклик, а не ця функція."""
     salt = salt or secrets.token_bytes(16)
-    digest = _scrypt(password, n=SCRYPT_N, r=SCRYPT_R, p=SCRYPT_P, salt=salt, length=32)
+    n, r, p = params
+    digest = _scrypt(password, n=n, r=r, p=p, salt=salt, length=32)
     salt_b64, digest_b64 = base64.b64encode(salt).decode(), base64.b64encode(digest).decode()
-    return f"scrypt${SCRYPT_N}${SCRYPT_R}${SCRYPT_P}${salt_b64}${digest_b64}"
+    return f"scrypt${n}${r}${p}${salt_b64}${digest_b64}"
 
 
 def parse_hash(encoded: str) -> ParsedHash:
@@ -93,14 +101,22 @@ class UserEntry:
 
 
 class Users:
-    """Імена, хеші паролів і ролі. `authenticate` працює однаково довго для існуючого й неіснуючого імені."""
+    """Імена, хеші паролів і ролі. `authenticate` працює однаково довго для існуючого й неіснуючого імені, навіть якщо в
+    конфігу є хеші з різними параметрами: кожна спроба рахує scrypt по разу на кожен набір параметрів із конфігу."""
 
     def __init__(self, entries: Mapping[str, UserEntry]) -> None:
         self._entries = dict(entries)
-        self._dummy = hash_password(secrets.token_urlsafe(16))   # для вирівнювання часу, коли імені немає
+        self._params = {name: parse_hash(e.password_hash).params for name, e in self._entries.items()}
+        kinds = set(self._params.values()) or {(SCRYPT_N, SCRYPT_R, SCRYPT_P)}
+        # для вирівнювання часу: хеш випадкового пароля на кожен набір параметрів
+        self._dummies = {k: hash_password(secrets.token_urlsafe(16), params=k) for k in sorted(kinds)}
 
     def knows(self, name: str) -> bool:
         return name in self._entries
+
+    def weak(self) -> list[str]:
+        """Імена, чий хеш дешевший для підбору за той, що зараз видає keygen (N*r*p менше)."""
+        return sorted(name for name, (n, r, p) in self._params.items() if n * r * p < SCRYPT_N * SCRYPT_R * SCRYPT_P)
 
     def role_of(self, name: str) -> Role | None:
         """Роль користувача за поточним конфігом; None, якщо його там уже немає."""
@@ -110,7 +126,12 @@ class Users:
     def authenticate(self, name: str, password: str) -> Role | None:
         """Роль користувача, якщо пароль вірний; інакше None."""
         entry = self._entries.get(name)
-        verified = verify_password(password, entry.password_hash if entry else self._dummy)
+        verified = False
+        for params, dummy in self._dummies.items():
+            own = entry is not None and self._params[name] == params
+            ok = verify_password(password, entry.password_hash if entry is not None and own else dummy)
+            if own:   # збіг із хешем-заглушкою нічого не дає
+                verified = ok
         return entry.role if entry is not None and verified else None
 
 

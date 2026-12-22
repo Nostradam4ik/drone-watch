@@ -171,8 +171,17 @@ dashboard:
   auth: required          # default in live mode; disabled only deliberately (warning in the log)
   session_ttl_s: 28800    # session lifetime (8 hours)
   users:
-    - {name: operator, role: operator, password_hash: "scrypt$16384$8$1$..."}
+    - {name: operator, role: operator, password_hash: "scrypt$16384$8$5$..."}
 ```
+
+New hashes use scrypt with N=2^14, r=8, p=5, one of the settings recommended by the
+[OWASP Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html#scrypt)
+(about 16 MB per check). Older hashes (`scrypt$16384$8$1$...`) keep working and the service names their users in a start-up
+warning: run `dronewatch-keygen` again and replace the line, because a stored hash cannot be strengthened without the
+password. For every request that reaches password verification, the service computes scrypt once per distinct (N, r, p) set
+found in the configuration, whatever the username. While old and new hashes coexist, each check therefore costs both.
+**Before rolling back** to a version that only accepts p up to 4, restore the old hashes: it refuses to start with the new
+ones.
 
 **Several processes (shared sessions).** By default, sessions and the sign-in limit live in one process. To share them, add
 Redis: `pip install 'dronewatch[redis]'` and

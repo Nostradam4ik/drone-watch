@@ -203,6 +203,9 @@ def build_dashboard_access(cfg: config.Config) -> DashboardAccess:
                     "користувача з role: admin (dronewatch-keygen --dashboard-user ІМ'Я --role admin)")
         return DashboardAccess()
     users = Users({u.name: UserEntry(u.password_hash, u.role) for u in cfg.dashboard.users})
+    if weak := users.weak():
+        log.warning("старі, слабші хеші паролів у користувачів %s: вхід працює, але згенеруйте нові "
+                    "(dronewatch-keygen --dashboard-user ІМ'Я --role РОЛЬ)", ", ".join(weak))
     if cfg.dashboard.session_store == "redis":
         url = os.environ.get("DRONEWATCH_REDIS_URL") or cfg.dashboard.redis_url   # пароль краще в середовищі, не в конфігу
         if not url and cfg.redis is None:
