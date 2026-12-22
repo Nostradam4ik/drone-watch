@@ -483,22 +483,22 @@ These results describe the tracker under that model. They do not measure field a
 
 ### What changed with recorded motion
 
-The tracker missed 5.15% of drone scans on the recorded paths. This was 0.10 percentage points above
-`swarm` (paired 95% interval 0.03 to 0.16) and 0.08 points below `maneuver` (−0.22 to 0.05).
+The tracker missed 5.09% of drone scans on the recorded paths. This was 0.07 percentage points above
+`swarm` (paired 95% interval 0.01 to 0.15) and 0.11 points below `maneuver` (−0.22 to 0.01).
 The table gives means per flight with 95% cluster bootstrap intervals. Horizontal RMSE is conditional
 on a match. A break is a transition from a match to a miss while truth is present. Every flight was confirmed.
 
 | Metric | Recorded CMU | One swarm path | One maneuver path |
 |---|---:|---:|---:|
-| Missed scans (%) | 5.15 [5.02, 5.29] | 5.05 [4.93, 5.21] | 5.23 [5.08, 5.40] |
-| RMSE (m) | 9.32 [9.18, 9.44] | 9.86 [9.58, 10.16] | 13.63 [13.29, 14.00] |
-| OSPA (m) | 14.74 [14.17, 15.54] | 14.76 [14.36, 15.12] | 17.49 [17.07, 17.94] |
-| ID switches | 0.038 [0, 0.100] | 0 [0, 0] | 0.029 [0, 0.058] |
-| Confirmation (s) | 1.53 [1.51, 1.56] | 1.50 [1.49, 1.52] | 1.55 [1.52, 1.58] |
-| Breaks | 0 [0, 0] | 0 [0, 0] | 0.019 [0, 0.050] |
+| Missed scans (%) | 5.09 [4.95, 5.21] | 5.01 [4.89, 5.13] | 5.19 [5.04, 5.35] |
+| RMSE (m) | 9.42 [9.23, 9.60] | 9.85 [9.56, 10.09] | 13.68 [13.35, 13.96] |
+| OSPA (m) | 14.45 [14.20, 14.70] | 14.68 [14.27, 15.02] | 17.50 [17.10, 17.84] |
+| ID switches | 0.033 [0, 0.089] | 0 [0, 0] | 0.033 [0.008, 0.065] |
+| Confirmation (s) | 1.525 [1.508, 1.544] | 1.504 [1.491, 1.518] | 1.546 [1.522, 1.572] |
+| Breaks | 0 [0, 0] | 0 [0, 0] | 0.025 [0, 0.058] |
 
-At prescribed cruise speeds up to 4 m/s, 16 recorded flights averaged 5.20% missed scans.
-The other 10 averaged 5.08%. One Matrice 100 flew repeated routes, mostly triangles.
+At prescribed cruise speeds up to 4 m/s, 18 recorded flights averaged 5.14% missed scans.
+The other 12 averaged 5.01%. One Matrice 100 flew repeated routes, mostly triangles.
 The fastest setpoint was 12 m/s. These data cannot establish performance on fast targets or dense swarms.
 
 Recorded birds triggered alarms less often, yet generated more alarms per exposure because alarms can recur.
@@ -531,10 +531,14 @@ at most 1 s, 20 m span on at least one horizontal axis and median speed at least
 or 3 m/s for birds. The filter favors sustained motion.
 
 - CMU supplied GNSS/INS estimates (reported horizontal and vertical RMS of 2 and 5 m) without per-fix quality.
-  Of 196 route flights, 26 qualified (83.30 minutes before cropping). Use the longest qualifying segment,
+  Of 196 route flights, 30 qualified (94.72 minutes before cropping). Use the longest qualifying segment,
   central windows up to 60 s, a shared horizontal midpoint within 300 m, minimum height 25 m and reference
-  drone visibility. Compare one target from each generator. The matched exposure per arm totaled 3,093.5 s.
-- Bird X follows latitude and Y longitude in the selected files. Skip imputation and discard flags.
+  drone visibility. Compare one target from each generator. The matched exposure per arm totaled 3,597.5 s.
+  For each qualifying flight we divided the 75th percentile of horizontal speed on the uncropped
+  segment by the cruise setpoint. The median ratio was 0.999. This check does not filter flights.
+- In nine bird files X follows latitude and Y longitude. In Geronticus eremita the geographic fields
+  jump by kilometres in one second, so the orientation of the metric axes cannot be verified.
+  We retain X north and Y east by convention for that file. Skip imputation and discard flags.
   Exclude ambiguous stork times, sparse Verreaux's eagle data and the second griffon file with an
   11.11 × 7.91 m grid (limit 3 m). The peregrine grid is about 1.85 × 1.27 m.
   Choose one segment per ID with seed 20261222. Rotate the first moving leg along a random transit ray
@@ -549,7 +553,7 @@ or 3 m/s for birds. The filter favors sustained motion.
   30 below ground, 3,716 short or absent crossings and 603 empty simulated flocks.
 - Each pair uses one target, identical realistic sensor settings, noise seed, duration, a 0.5 s scan
   period and a single zone covering sensor reach. Average seeds 11, 23, 37 and 53 within each flight or ID.
-  Resample whole clusters 2,000 times keeping equal subject weights. The 17 drone clusters group route,
+  Resample whole clusters 2,000 times keeping equal subject weights. The 20 drone clusters group route,
   speed, payload and altitude. The 32 bird clusters count the 12 simultaneously flying ibises as one group.
   Intervals describe sampled conditions, with no allowance for sensor model uncertainty.
 

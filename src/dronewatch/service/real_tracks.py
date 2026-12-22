@@ -27,6 +27,7 @@ class Sample:
     cluster: str
     speed: str
     wp: Points
+    speed_ratio: float | None = None
 
 
 def segments(wp: Points, *, bird: bool) -> Iterator[Points]:
@@ -70,19 +71,23 @@ def drones(folder: Path) -> list[Sample]:
                 continue
             data = rows(archive, f"flights/{int(meta['flight'])}.csv")
             t, lon, lat, z = np.array([[float(r[k]) for k in ("time", "position_x", "position_y", "position_z")] for r in data]).T
-            x, y = LocalFrame((lon[0], lat[0])).to_xy(lon, lat)
+            x, y = LocalFrame((lat[0], lon[0])).to_xy(lon, lat)
             parts = segments(np.column_stack((t, x, y, z)), bird=False)
             wp = max(parts, key=lambda a: a[-1, 0], default=None)
             if wp is not None:
                 cluster = "/".join(meta[key] for key in ("route", "speed", "payload", "altitude"))
-                samples.append(Sample("M100", cluster, "cruise<=4" if float(meta["speed"]) <= 4 else "cruise>4", wp))
+                # Diagnostic on the whole qualifying path, never a selection criterion.
+                setpoint = float(meta["speed"])
+                dt, dx, dy, _ = np.diff(wp, axis=0).T
+                ratio = float(np.percentile(np.hypot(dx, dy) / dt, 75)) / setpoint
+                samples.append(Sample("M100", cluster, "cruise<=4" if setpoint <= 4 else "cruise>4", wp, ratio))
     return samples
 
 
 def _bird_row(row: dict[str, str]) -> list[float]:
     if any(row.get(k, "False") != "False" for k in ("to_impute", "to_discard")):
         return [np.nan] * 4
-    # In these files X follows latitude and Y longitude. Target expects east, north.
+    # Use Y east, X north. For Geronticus this is a convention, as geographic fields are unreliable.
     return [float(row[k] or "nan") for k in ("date_in_unix", "CoordinatesY(m)", "CoordinatesX(m)", "ele")]
 
 

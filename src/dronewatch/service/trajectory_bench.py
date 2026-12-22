@@ -18,6 +18,8 @@ from dronewatch.service import evaluate
 from dronewatch.service.real_tracks import Points, Sample, load
 
 SEEDS = (11, 23, 37, 53)
+# Freeze the first bird stream used by the original 26-flight run, independent of cohort size.
+BIRD_STREAM_START = 26
 
 
 def window(wp: Points, start: float, end: float) -> Points:
@@ -161,8 +163,15 @@ def run(seed: int, samples: list[Sample]) -> tuple[list[dict[str, dict[str, floa
     rejected: Counter[str] = Counter()
     results: list[dict[str, dict[str, float]]] = []
     durations = []
+    bird_index = 0
     for i, sample in enumerate(samples):
-        rng = np.random.default_rng([seed, i])
+        if sample.species == "M100":
+            # New flights must not reuse a bird stream.
+            stream = [seed, i] if i < BIRD_STREAM_START else [seed, i, 1]
+        else:
+            stream = [seed, BIRD_STREAM_START + bird_index]
+            bird_index += 1
+        rng = np.random.default_rng(stream)
         try:
             targets = drone_triple(sample.wp, rng) if sample.species == "M100" else bird_pair(sample.wp, rng, rejected)
         except NoCrossing:
@@ -244,6 +253,8 @@ def main() -> None:
             report[label] = summarize(samples, runs, [i for i in indexes if samples[i].speed == label])
     for species in sorted({samples[i].species for i in included}):
         report[species] = summarize(samples, runs, [i for i in included if samples[i].species == species], intervals=False)
+    ratios = [s.speed_ratio for s in drones if s.speed_ratio is not None]
+    report["drones"]["median_p75_speed_to_setpoint"] = float(np.median(ratios))
     print(json.dumps(report, indent=2, allow_nan=False))
 
 

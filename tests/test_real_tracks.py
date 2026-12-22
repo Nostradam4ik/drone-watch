@@ -135,3 +135,28 @@ def test_simulated_recording_is_scored_against_one_target():
     assert 0 <= result["missed_pct"] <= 100
     assert result["breaks"] >= 0
     assert set(bench.measure(bench.Target("bird", line(20), kind="bird"), 11)) == {"alarmed", "alarms"}
+
+
+def test_drone_midlatitude_east_and_north(tmp_path):
+    # Synthetic diagonal. WGS84 at 45 degrees gives about 78.85 and 111.13 km per degree.
+    (tmp_path / "parameters.csv").write_text("flight,route,speed,payload,altitude\n1,R1,6,0,50\n", encoding="ascii")
+    with ZipFile(tmp_path / "flights.zip", "w") as archive:
+        archive.writestr("flights/1.csv", "time,position_x,position_y,position_z\n" +
+                         "".join(f"{t},{-75 + t * .00005},{45 + t * .00005},50\n" for t in range(21)))
+    sample, = rt.drones(tmp_path)
+    np.testing.assert_allclose(sample.wp[-1, 1:3], [78.85, 111.13], atol=.02)
+    assert sample.speed_ratio == pytest.approx(1.1355, abs=.001)
+
+
+def test_bird_streams_are_stable_across_drone_counts(monkeypatch):
+    # Use the placement and noise draws, without running the tracker.
+    bird = rt.Sample("bird", "a", "slow", line())
+    drone = rt.Sample("M100", "b", "slow", line())
+    monkeypatch.setattr(bench, "drone_triple", lambda wp, rng: {"recorded": bench.Target("drone", wp)})
+    monkeypatch.setattr(bench, "bird_pair", lambda wp, rng, rejected: {"recorded": bench.Target(str(rng.random()), wp)})
+    monkeypatch.setattr(bench, "measure", lambda target, seed: (target.name, seed))
+    for count in (0, 26, 30):
+        results, _, _ = bench.run(11, [drone] * count + [bird, bird])
+        for offset in range(2):
+            rng = np.random.default_rng([11, 26 + offset])
+            assert results[count + offset]["recorded"] == (str(rng.random()), int(rng.integers(2**31)))

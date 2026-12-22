@@ -517,24 +517,24 @@ Ils ne permettent pas de mesurer la précision sur le terrain.
 
 ### Effet des trajectoires enregistrées
 
-Le pisteur a manqué 5,15 % des balayages sur les trajectoires de drones enregistrées. Cela représente
-0,10 point de plus que `swarm` (intervalle apparié à 95 % de 0,03 à 0,16) et 0,08 point de moins que
-`maneuver` (de −0,22 à 0,05). Le tableau donne les moyennes par vol et les intervalles à 95 % par
+Le pisteur a manqué 5,09 % des balayages sur les trajectoires de drones enregistrées. Cela représente
+0,07 point de plus que `swarm` (intervalle apparié à 95 % de 0,01 à 0,15) et 0,11 point de moins que
+`maneuver` (de −0,22 à 0,01). Le tableau donne les moyennes par vol et les intervalles à 95 % par
 rééchantillonnage de groupes. La RMSE horizontale porte sur les associations réussies. Une rupture
 correspond au passage d’une association à une détection manquée alors que la cible reste présente.
 Tous les vols ont été confirmés.
 
 | Mesure | Vols CMU | Une trajectoire swarm | Une trajectoire maneuver |
 |---|---:|---:|---:|
-| Balayages manqués (%) | 5,15 [5,02 à 5,29] | 5,05 [4,93 à 5,21] | 5,23 [5,08 à 5,40] |
-| RMSE (m) | 9,32 [9,18 à 9,44] | 9,86 [9,58 à 10,16] | 13,63 [13,29 à 14,00] |
-| OSPA (m) | 14,74 [14,17 à 15,54] | 14,76 [14,36 à 15,12] | 17,49 [17,07 à 17,94] |
-| Changements d’identifiant | 0,038 [0 à 0,100] | 0 [0 à 0] | 0,029 [0 à 0,058] |
-| Confirmation (s) | 1,53 [1,51 à 1,56] | 1,50 [1,49 à 1,52] | 1,55 [1,52 à 1,58] |
-| Ruptures | 0 [0 à 0] | 0 [0 à 0] | 0,019 [0 à 0,050] |
+| Balayages manqués (%) | 5,09 [4,95 à 5,21] | 5,01 [4,89 à 5,13] | 5,19 [5,04 à 5,35] |
+| RMSE (m) | 9,42 [9,23 à 9,60] | 9,85 [9,56 à 10,09] | 13,68 [13,35 à 13,96] |
+| OSPA (m) | 14,45 [14,20 à 14,70] | 14,68 [14,27 à 15,02] | 17,50 [17,10 à 17,84] |
+| Changements d’identifiant | 0,033 [0 à 0,089] | 0 [0 à 0] | 0,033 [0,008 à 0,065] |
+| Confirmation (s) | 1,525 [1,508 à 1,544] | 1,504 [1,491 à 1,518] | 1,546 [1,522 à 1,572] |
+| Ruptures | 0 [0 à 0] | 0 [0 à 0] | 0,025 [0 à 0,058] |
 
-Les 16 vols à une vitesse de consigne maximale de 4 m/s ont donné 5,20 % de balayages manqués, contre
-5,08 % pour les 10 autres. Un seul Matrice 100 a répété des itinéraires essentiellement triangulaires.
+Les 18 vols à une vitesse de consigne maximale de 4 m/s ont donné 5,14 % de balayages manqués, contre
+5,01 % pour les 12 autres. Un seul Matrice 100 a répété des itinéraires essentiellement triangulaires.
 La consigne maximale était de 12 m/s. Ces données ne permettent aucune conclusion sur les cibles rapides
 ou les essaims denses.
 
@@ -571,11 +571,16 @@ et une vitesse médiane d’au moins 1 m/s pour les drones ou 3 m/s pour les ois
 les déplacements soutenus.
 
 - CMU fournit des estimations GNSS/INS (erreurs RMS annoncées de 2 m horizontalement et 5 m verticalement)
-  sans qualité par point. Sur 196 vols de parcours, 26 sont retenus (83,30 minutes avant découpage).
+  sans qualité par point. Sur 196 vols de parcours, 30 sont retenus (94,72 minutes avant découpage).
   On prend le segment admissible le plus long et une fenêtre centrale de 60 s au maximum. Le point médian
   horizontal commun est à moins de 300 m du centre. Altitude minimale de 25 m et visibilité du drone
-  de référence pour une cible de chaque générateur. L’exposition appariée atteint 3 093,5 s par série.
-- Dans les fichiers retenus, X suit la latitude et Y la longitude. On exclut les lignes signalées pour
+  de référence pour une cible de chaque générateur. L’exposition appariée atteint 3 597,5 s par série.
+  Pour chaque vol retenu, le rapport entre le 75ᵉ percentile de la vitesse horizontale sur le segment
+  avant découpage et la vitesse de consigne donne une médiane de 0,999. Ce contrôle ne filtre aucun vol.
+- Dans neuf fichiers, X suit la latitude et Y la longitude. Pour Geronticus eremita, les champs
+  géographiques présentent des sauts de plusieurs kilomètres en une seconde. L’orientation des axes
+  métriques ne peut donc pas être vérifiée. On conserve par convention X vers le nord et Y vers l’est.
+  On exclut les lignes signalées pour
   imputation ou rejet, les temps ambigus des cigognes, les relevés trop espacés de l’aigle de Verreaux
   et le deuxième fichier de vautours fauves sur une grille de 11,11 × 7,91 m (limite de 3 m).
   Pour le faucon pèlerin, la grille est d’environ 1,85 × 1,27 m. Un segment par identifiant est choisi
@@ -593,7 +598,7 @@ les déplacements soutenus.
 - Chaque paire utilise une cible, les mêmes capteurs réalistes, la même graine de bruit, la même durée,
   un balayage toutes les 0,5 s et une zone couvrant toute la portée. On moyenne les graines 11, 23, 37 et 53
   par vol ou identifiant. On rééchantillonne les groupes entiers 2 000 fois avec un poids égal par sujet.
-  Les 17 groupes de drones combinent parcours, vitesse, charge et altitude. Les 32 groupes d’oiseaux
+  Les 20 groupes de drones combinent parcours, vitesse, charge et altitude. Les 32 groupes d’oiseaux
   comptent les 12 ibis volant simultanément comme un seul groupe. Les intervalles ne tiennent pas compte
   de l’incertitude du modèle de capteurs.
 
