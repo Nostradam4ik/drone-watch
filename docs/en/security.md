@@ -178,9 +178,10 @@ New hashes use scrypt with N=2^14, r=8, p=5, one of the settings recommended by 
 [OWASP Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html#scrypt)
 (about 16 MB per check). Older hashes (`scrypt$16384$8$1$...`) keep working and the service names their users in a start-up
 warning: run `dronewatch-keygen` again and replace the line, because a stored hash cannot be strengthened without the
-password. While both kinds are configured, every sign-in attempt computes both, so the response time does not reveal which
-names exist. **Before rolling back** to a version that only accepts p up to 4, restore the old hashes: it refuses to start
-with the new ones.
+password. For every request that reaches password verification, the service computes scrypt once per distinct (N, r, p) set
+found in the configuration, whatever the username. While old and new hashes coexist, each check therefore costs both.
+**Before rolling back** to a version that only accepts p up to 4, restore the old hashes: it refuses to start with the new
+ones.
 
 **Several processes (shared sessions).** By default, sessions and the sign-in limit live in one process. To share them, add
 Redis: `pip install 'dronewatch[redis]'` and

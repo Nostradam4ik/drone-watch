@@ -182,9 +182,10 @@ Les nouveaux hachés utilisent scrypt avec N=2^14, r=8, p=5, l'un des réglages 
 l'[OWASP Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html#scrypt)
 (environ 16 Mo par vérification). Les anciens hachés (`scrypt$16384$8$1$...`) restent valables et le service nomme leurs
 utilisateurs dans un avertissement au démarrage : relancez `dronewatch-keygen` et remplacez la ligne, car un haché enregistré ne
-peut pas être renforcé sans le mot de passe. Tant que les deux types coexistent, chaque tentative de connexion calcule les deux :
-le temps de réponse ne révèle donc pas quels noms existent. **Avant de revenir** à une version qui n'accepte que p jusqu'à 4,
-remettez les anciens hachés : elle refuse de démarrer avec les nouveaux.
+peut pas être renforcé sans le mot de passe. Pour chaque requête qui atteint la vérification du mot de passe, le service calcule
+scrypt une fois par jeu (N, r, p) distinct présent dans la configuration, quel que soit le nom d'utilisateur. Tant que les
+anciens et les nouveaux hachés coexistent, chaque vérification coûte donc les deux. **Avant de revenir** à une version qui
+n'accepte que p jusqu'à 4, remettez les anciens hachés : elle refuse de démarrer avec les nouveaux.
 
 **Plusieurs processus (sessions partagées).** Par défaut, les sessions et la limite de connexion vivent dans un seul processus.
 Pour les partager, ajoutez Redis : `pip install 'dronewatch[redis]'` et
