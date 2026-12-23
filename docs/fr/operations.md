@@ -304,6 +304,14 @@ d'échos parasites** s'il n'y avait rien. Le rapport donne les fausses alertes p
 95 % : zéro fausse alerte en une heure montre seulement que le taux est inférieur à 3,7 par heure. Montrer « moins d'une par
 jour » demande environ quatre jours sans fausse alerte.
 
+**Alertes répétées.** Une piste déclenche une alerte par niveau. L'exception est `CRITICAL` : dès que la piste s'est éloignée de plus
+de 50 m du bord de toutes les zones `CRITICAL`, un nouveau passage dans l'une d'elles déclenche une nouvelle alerte `CRITICAL` et un
+nouvel incident. Sans radar, une piste peut sauter d'un drone à un autre, et avant cette règle le second drone n'avait pas d'alerte.
+En simulation (trois configurations sans radar, groupes de 8 drones, 240 enregistrements de 110 s), les cibles entrées dans la zone
+sans alerte `CRITICAL` à moins de 150 m sont passées de 297 à 246 sur 1920. Le prix : 241 alertes `CRITICAL` supplémentaires, environ
+une par enregistrement, dont 105 sans drone à moins de 150 m. Un drone qui sort vraiment et revient déclenche une alerte à chaque
+fois, y compris avec un radar. `WARNING` n'est pas répété.
+
 ### Oiseaux et fausses alertes par heure
 
 Les oiseaux sont la première source de fausses alertes d'un radar anti-drone. Dans le simulateur (`fusion.sim.bird_targets`), le

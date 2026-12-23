@@ -114,7 +114,7 @@ only `main.js`). Interface texts live in `lang_en.js`, `lang_fr.js` and `lang_uk
   at an assumed 60 bird groups per hour. Random false detections alone raised none in 3 simulated hours.
 - **A second drone can arrive without a new alarm.** If a drone disappears and another one shows up within about 3 s close to
   where the first was heading, the old track takes it over: it stays on the screen and alarms again only if it enters a
-  higher-level zone. In simulation this happened in 95-100 % of runs when it appeared 0-30 m ahead after 0.5-3 s (up to 90 m
+  higher-level zone, or re-enters a `CRITICAL` zone after going more than 50 m past its edge. In simulation this happened in 95-100 % of runs when it appeared 0-30 m ahead after 0.5-3 s (up to 90 m
   ahead or 50 m to the side in part of the runs at 3 s), and never from 4 s on. A radar alone cannot tell this from one drone
   manoeuvring through a few missed detections.
 - Terrain, building and tree visibility has not been checked against a real site. Tree heights are an assumption.
