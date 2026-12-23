@@ -75,6 +75,32 @@ def test_must_leave_every_critical_zone():
     assert s.at(500) == ["CRITICAL"]
 
 
+@pytest.mark.parametrize("misses", [1, 2, 3])
+def test_exit_counts_on_any_missed_scan(misses):
+    """Вихід зараховується й за самим прогнозом; дзвонити трек може, доки промахів не більше за max_coast."""
+    s = Still(ZONES)
+    assert s.at(200) == ["CRITICAL"]
+    assert s.at(400, misses=misses) == []
+    assert s.at(200, misses=misses) == (["CRITICAL"] if misses <= s.eng.max_coast else [])
+    assert s.at(200) == (["CRITICAL"] if misses > s.eng.max_coast else [])
+
+
+def test_distance_is_measured_in_both_axes_from_the_zone_centre():
+    s = Still([Zone("c", 300, "CRITICAL", (100.0, 200.0))])
+    assert s.at(100, 200) == ["CRITICAL"]
+    assert s.at(100, 550) == s.at(100, 200) == []     # рівно 350 м по Y
+    assert s.at(100, 551) == []
+    assert s.at(100, 200) == ["CRITICAL"]
+
+
+def test_standby_also_rearms_so_the_promoted_node_keeps_the_repeat():
+    s = Still(ZONES, standby=True)
+    assert not s.eng.active
+    assert s.at(200) == ["CRITICAL"]
+    assert s.at(400) == []
+    assert s.at(200) == ["CRITICAL"]
+
+
 def test_exit_counts_while_coasting_but_ring_waits_for_a_detection():
     s = Still(ZONES)
     assert s.at(200) == ["CRITICAL"]
