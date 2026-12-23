@@ -1,6 +1,7 @@
 """Спільна привʼязка пеленгів без живого радара: частки, оновлення трека, коли вмикається."""
 import copy
 import itertools
+import math
 
 import numpy as np
 import pytest
@@ -240,6 +241,14 @@ def test_tracks_heard_apart_by_one_sensor_do_not_merge():
     far = pair(60.0)
     far.step(0.5, [("rf0", np.array([0.01]))])
     assert len(far.tracks) == 2   # далі за поріг злиття
+
+
+@pytest.mark.parametrize("second", [0.01, 0.01 + 2 * math.pi])
+def test_repeated_report_is_not_a_second_target(second):
+    """Той самий пеленг двічі (повторна доставка, два приймачі під одним іменем) не доводить, що цілей дві."""
+    tk = pair(4.0)
+    tk.step(0.5, [("rf0", np.array([0.01])), ("rf0", np.array([second]))])
+    assert len(tk.tracks) == 1
 
 
 def test_live_radar_merges_as_before():

@@ -149,8 +149,9 @@ Avec une à trois cibles, il n'y a pas de gain : 6 sur 240 au lieu de 2.
 
 L'image n'en devient pas fiable pour autant. Dans une autre simulation (trois détecteurs RF, 30 exécutions, piste associée à une
 cible à moins de 60 m), l'essaim de huit manquait encore 31 % du temps (46 % avant), et les pistes changeaient plus souvent
-d'identité : 45 fois en 110 s au lieu de 28. Deux pistes proches ne restent séparées que si un même capteur entend les deux au
-même balayage, donc une seule piste peut encore représenter deux cibles : sans radar, ne comptez pas les drones d'après
+d'identité : 45 fois en 110 s au lieu de 28. Deux pistes proches ne restent séparées que si un même capteur donne à chacune un relèvement différent au
+même balayage (le même relèvement envoyé deux fois ne compte pas, mais deux rapports légèrement différents d'une seule cible
+compteraient), donc une seule piste peut encore représenter deux cibles : sans radar, ne comptez pas les drones d'après
 l'image. Les chiffres du paragraphe précédent ont été mesurés avant ce changement.
 
 **Heartbeat.** Sans lui, « le ciel est vide » et « le capteur est mort » se ressemblent. Chaque capteur doit donc envoyer

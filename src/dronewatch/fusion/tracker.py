@@ -46,6 +46,7 @@ SHARE_PD = (0.05, 0.95)      # паспортна Pd у цих межах: з 0 
 # Хибних пеленгів від датчика за скан не менше за стільки. Живий конфіг цього числа не має (там 0), тож це припущення, як у симуляторі.
 # Замір на 3 RF: від 0,3 до 1 результат той самий, із 0,01-0,1 гірший (трек надто вірить, що кожен пеленг чийсь).
 SHARE_CLUTTER_MIN = 0.3
+SAME_BEARING = 1e-9          # рад: пеленги ближчі за це вважаються повтором одного повідомлення
 SHARE_AGE_STEP = 0.1         # с: пеленги, ближчі за віком, мають спільний якобіан (відхил і так рахується за точним віком)
 
 
@@ -86,6 +87,7 @@ class Track:
         self.confirmed_at: float | None = None   # час підтвердження; None, доки трек TENTATIVE
         self.kinds: defaultdict[str, float] = defaultdict(lambda: -1e9)  # фізичний тип датчика -> час останньої детекції
         self.heard: dict[str, float] = {}   # датчик -> час скану, коли він востаннє влучив у трек
+        self.heard_z: dict[str, Floats] = {}   # пеленговий датчик -> сам пеленг того влучання
         self.updated = False
         # (час скану, час вимірювання, позиція, її коваріація, радар), доки швидкість не виміряна: у треку лише ОДНА детекція
         # радара і той радар ще не звітував знову. Інакше None.
@@ -379,6 +381,8 @@ class Tracker:
                     self._learn_bias(s, tracks[i], zs[j], float(ages[j]))
                     if shares is None or not tracks[i].update_shared(s, Z, ages, shares[i], cost[i], t):
                         tracks[i].update(s, zs[j], t, float(ages[j]))
+                    if s.kind == "bearing":
+                        tracks[i].heard_z[s.name] = zs[j]
                     if matches is not None:
                         matches[j] = tracks[i].id
                     used.add(j)
@@ -600,11 +604,15 @@ class Tracker:
             merged.append(tr)
         self.tracks = merged
 
-    @staticmethod
-    def _heard_apart(a: Track, b: Track, t: float) -> bool:
-        """Чи почув один датчик у цьому скані обидва підтверджені треки. Датчик дає на ціль один пеленг за скан, а
-        пеленг іде одному треку, тож це дві цілі поруч, а не дублікат. Потрібно без радара: спільні пеленги зближують треки."""
-        return a.state == b.state == "CONFIRMED" and any(at == t == b.heard.get(name) for name, at in a.heard.items())
+    def _heard_apart(self, a: Track, b: Track, t: float) -> bool:
+        """Чи дав один пеленговий датчик у цьому скані обом підтвердженим трекам РІЗНІ пеленги. Датчик дає на ціль один пеленг за
+        скан, тож це дві цілі поруч, а не дублікат. Той самий пеленг двічі (повторна доставка) нічого не доводить. Потрібно без
+        радара: спільні пеленги зближують треки."""
+        if not a.state == b.state == "CONFIRMED":
+            return False
+        return any(a.heard.get(name) == t == b.heard.get(name)
+                   and abs(float(self.sensors[name].residual(z, b.heard_z[name])[0])) > SAME_BEARING
+                   for name, z in a.heard_z.items() if name in b.heard_z)
 
     def confirmed(self) -> list[Track]:
         return [tr for tr in self.tracks if tr.state == "CONFIRMED"]

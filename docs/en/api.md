@@ -137,7 +137,8 @@ within 150 m of them fell from 199 to 73 of 1280. With one to three targets ther
 
 This does not make the picture trustworthy. In another simulation (three RF detectors, 30 runs, a track matched to a target within
 60 m), the swarm of eight was still missed 31 % of the time (46 % before), and tracks changed identity more often: 45 times in 110 s
-instead of 28. Two close tracks are kept apart only while one sensor hears both in the same scan, so one track can still stand for
+instead of 28. Two close tracks are kept apart only while one sensor gives both of them different bearings in the same scan (the same bearing
+sent twice does not count, but two reports of one target that differ slightly would), so one track can still stand for
 two targets: do not count drones from the picture without a radar. The figures in the paragraph above were measured before this change.
 
 **Heartbeat.** Without it, "the sky is empty" and "the sensor is dead" look the same. So every sensor should send
