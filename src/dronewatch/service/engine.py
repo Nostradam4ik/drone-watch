@@ -38,6 +38,7 @@ SensorState = Literal["OK", "WAITING", "LOST"]
 DEFAULT_ORIGIN = (48.8584, 2.2945)   # Ейфелева вежа: куди на карті світу ставимо (0, 0) системи координат
 OK, WAITING, LOST = "OK", "WAITING", "LOST"   # стан здоровʼя датчика
 PG_WRITE_WAIT_S = 0.2   # скільки скан чекає на запис у PostgreSQL, перш ніж іти далі (репліка може мовчати десятки секунд)
+REARM_MARGIN_M = 50.0   # трек, що вийшов за критичну зону далі за стільки метрів, дзвонить знову (підібрано в симуляції)
 
 
 class SensorStatus(TypedDict):
@@ -85,7 +86,7 @@ class Engine:
         self.watch = TrackWatch()   # пам'ять про цілі між сканами; свого замка не має, тож лише під self.lock
         # Один замок на весь змінюваний стан: його беруть і HTTP-потоки (ingest, state), і потік MQTT, і цикл сканів.
         self.lock = threading.Lock()
-        self.max_level: dict[int, Level] = {}   # track_id -> найвищий рівень, що вже дав тривогу
+        self.max_level: dict[int, Level] = {}   # track_id -> найвищий рівень, що вже дав тривогу (CRITICAL забуває _rearm_critical)
         self.stats: dict[str, int] = dict.fromkeys(
             ("events_in", "events_rejected", "events_unauthorized", "events_dropped", "heartbeats", "scans",
              "scan_errors", "write_errors", "tracks_capped", "bearings_truncated"), 0)
@@ -345,7 +346,16 @@ class Engine:
         zone = highest_zone(self.zones, np.array([x, y]))
         return None if zone is None else zone.name
 
+    def _rearm_critical(self) -> None:
+        """Трек, що вийшов з усіх критичних зон далі за REARM_MARGIN_M, після повернення дзвонить CRITICAL знову: без радара він міг
+        перескочити на іншу ціль, і для неї тривоги ще не було. Рахується й трек без свіжих детекцій. WARNING не повторюється."""
+        critical = [z for z in self.zones if z.level == "CRITICAL"]
+        for tr in self.tracker.confirmed():
+            if self.max_level.get(tr.id) == "CRITICAL" and all(z.beyond(tr.x[:3], REARM_MARGIN_M) for z in critical):
+                self.max_level[tr.id] = "WARNING"
+
     def _evaluate(self, t: float) -> list[Alert]:
+        self._rearm_critical()
         new_alerts: list[Alert] = []
         for tr in self.tracker.confirmed():
             if tr.confirmed_at is None or tr.misses > self.max_coast or t - tr.confirmed_at < self.min_age_s:

@@ -283,6 +283,13 @@ object was, and **false because of clutter** if nothing was. The report gives fa
 interval: zero false alarms in one hour only shows the rate is below 3.7 per hour. Showing "under one per day" needs about four
 days without a false alarm.
 
+**Repeated alarms.** A track raises one alarm per level. The exception is `CRITICAL`: once the track has gone more than 50 m past
+the edge of every `CRITICAL` zone, entering one again raises a new `CRITICAL` alarm and a new incident. Without a radar a track can
+jump from one drone to another, and before this rule the second drone got no alarm. In simulation (three layouts without a radar,
+groups of 8 drones, 240 recordings of 110 s) targets that entered the zone with no `CRITICAL` alarm within 150 m fell from 297 to
+246 of 1920. The price was 241 extra `CRITICAL` alarms, about one per recording, and 105 of them had no drone within 150 m. A drone
+that really leaves and comes back alarms every time, with a radar too. `WARNING` is not repeated.
+
 ### Birds and false alarms per hour
 
 Birds are the main source of false alarms for a counter-drone radar. In the simulator (`fusion.sim.bird_targets`) the radar sees
