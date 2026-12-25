@@ -437,6 +437,12 @@ The buffer is bounded: `max_events_per_sensor_scan` events per sensor per scan (
 Events above the caps are dropped and counted (`stats.events_dropped`, `tracks_capped`, `bearings_truncated`), and the dashboard
 shows an overload badge. A failed write of a scan to the database is counted in `stats.write_errors` and logged.
 
+**Full or locked SQLite disk.** Scanning goes on and the screen keeps updating. New alerts stay on screen without a number and wait
+in memory (the newest 200), then are written once the database accepts writes again; `/api/health` reports `storage.ok: false`
+until that happens, so monitor it. Decisions on incidents and other audited actions are refused with 503 in the meantime. Alerts
+waiting in memory are lost if the service is restarted before the disk is freed: **free the disk first, restart later**.
+Alerts written late have no replay.
+
 Without the caps, 300 random events per sensor made a scan take up to 27 s with a `scan_dt` of 0.5 s; with them the worst
 measured scan was about 1.1–1.5 s. After optimising the gating (analytic Jacobian; `S`, `S⁻¹` and `ln det S` computed once per
 track–sensor pair, and the whole cost row in one matrix operation) it is about 0.03 s, so the caps can be raised (see the table

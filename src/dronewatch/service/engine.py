@@ -10,8 +10,10 @@ Heartbeat (рекомендовано): {"sensor_id": "radar1", "heartbeat": tru
 не бачить. Без нього «порожнє небо» і «датчик помер» не відрізнити, тож тиша довше за sensor_timeout_s
 вважається відмовою (безпечний бік: тривоги без цього датчика лишаються, а не зникають).
 """
+import contextlib
 import logging
 import math
+import sqlite3
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
@@ -27,7 +29,7 @@ from dronewatch.service.forecast import forecast
 from dronewatch.service.intake import IngestResult, Intake, screen
 from dronewatch.service.journal import Alert, Journal, open_leader_db
 from dronewatch.service.replay import SIDE_CODE, ReplayOptions, ReplayRecorder
-from dronewatch.service.store import Db, Store, StoreError
+from dronewatch.service.store import STORE_ERRORS, Db, Store, StoreError
 from dronewatch.service.terrain import GroundFrame, Terrain, agl, time_to_ground
 from dronewatch.service.watch import ALT_RADAR_S, TrackWatch, impact
 from dronewatch.service.writer import JournalWriter, ScanWork
@@ -37,7 +39,7 @@ log = logging.getLogger("dronewatch.engine")
 SensorState = Literal["OK", "WAITING", "LOST"]
 DEFAULT_ORIGIN = (48.8584, 2.2945)   # Ейфелева вежа: куди на карті світу ставимо (0, 0) системи координат
 OK, WAITING, LOST = "OK", "WAITING", "LOST"   # стан здоровʼя датчика
-PG_WRITE_WAIT_S = 0.2   # скільки скан чекає на запис у PostgreSQL, перш ніж іти далі (репліка може мовчати десятки секунд)
+WRITE_WAIT_S = 0.2   # скільки скан чекає на запис у сховище, перш ніж іти далі (репліка може мовчати десятки секунд)
 REARM_MARGIN_M = 50.0   # трек, що вийшов за критичну зону далі за стільки метрів, дзвонить знову (підібрано в симуляції)
 
 
@@ -60,7 +62,7 @@ class Engine:
                  replay: ReplayOptions | None = None, standby: bool = False,
                  terrain: Terrain | None = None, terrain_error: str | None = None,
                  write_wait_s: float | None = None) -> None:
-        # write_wait_s: скільки tick чекає на запис скану; None: до кінця (SQLite на одному вузлі, тести, оцінка)
+        # write_wait_s: скільки tick чекає на запис скану; None: до кінця (тести, оцінка)
         # min_age_s: тривога лише для треку, підтвердженого щонайменше стільки секунд (відсів короткоживучих хибних)
         # require_radar: у зоні радара тривога лише з радарним підтвердженням; max_coast: скільки сканів без детекцій трек ще «живий»
         self.min_age_s, self.require_radar, self.max_coast = min_age_s, require_radar, max_coast
@@ -294,6 +296,7 @@ class Engine:
 
     def _persist(self, work: ScanWork) -> None:
         """У потоці запису. Порядок той самий, що був у скані: моделі, дописування pending, нові тривоги, відтворення."""
+        failures = self.journal.write_failures
         with self.journal.db_lock:
             if work.reset_replay and self.replay is not None:
                 try:
@@ -307,6 +310,9 @@ class Engine:
             self._record_replay(work)
             if work.rf_changes and self.active:
                 self.journal.record_rf_changes(work.rf_changes)
+            failed = self.journal.write_failures - failures
+        if failed:   # уже без db_lock: лічильник бере замок рушія
+            self.count("write_errors", failed)
 
     def _record_replay(self, work: ScanWork) -> None:
         """Кадр для відтворення інцидентів (у потоці запису). Збій запису лише в лог: трекінг від нього не залежить."""
@@ -317,8 +323,11 @@ class Engine:
             self.replay.on_scan(ts, lambda: frame, work.alerts if self.active else [], lambda: setup or {})
         except StoreError:
             pass   # сховище недоступне: це вже в логу один раз (GuardedDb), стек на кожен скан не потрібен
-        except Exception:
-            log.exception("запис для відтворення інцидентів не вдався")
+        except Exception as e:
+            with contextlib.suppress(*STORE_ERRORS):   # спільне зʼєднання: невдалий запис не має лишити відкриту транзакцію
+                self.db.rollback()
+            if not isinstance(e, sqlite3.Error) or self.db_healthy:   # про збій журналу вже є рядок у лозі
+                log.exception("запис для відтворення інцидентів не вдався")
 
     def _replay_frame(self) -> list[list[Any]]:
         """[id, x, y, z, vx, vy, рівень 0..2, приналежність e/f/u, coasting, висота виміряна, пікірує] для підтверджених цілей,
