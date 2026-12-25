@@ -154,6 +154,10 @@ même balayage (le même relèvement envoyé deux fois ne compte pas, mais deux 
 compteraient), donc une seule piste peut encore représenter deux cibles : sans radar, ne comptez pas les drones d'après
 l'image. Les chiffres du paragraphe précédent ont été mesurés avant ce changement.
 
+**Portée sans radar.** Deux relèvements qui se croisent créent une piste jusqu'à la `max_range` des deux capteurs : indiquez donc dans
+`max_range` ce que le capteur entend réellement. Les versions précédentes s'arrêtaient à 2500 m quel que soit le capteur. La position
+d'une cible lointaine reste approximative : avec des capteurs distants de 1 km, des centaines de mètres à 5 km.
+
 **Heartbeat.** Sans lui, « le ciel est vide » et « le capteur est mort » se ressemblent. Chaque capteur doit donc envoyer
 `{"sensor_id": "radar1", "heartbeat": true}` à chaque balayage (HTTP ou MQTT), même s'il ne voit rien. Un capteur sans
 heartbeat fonctionne aussi, mais peut apparaître `LOST` en période calme, et un balayage où le radar n'a rien dit du tout ne
