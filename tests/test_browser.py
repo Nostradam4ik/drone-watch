@@ -1445,7 +1445,19 @@ def test_an_alarm_right_after_another_one_is_delayed_not_lost(dash):
     enemy, critical = track(9, "WARNING", "enemy"), alert(7, 10)
     frame = dash.state([enemy, track(10, "CRITICAL")], [critical])
     assert tones(dash.state([enemy]), frame) == SOFT_TONE, "ще триває секунда після попереднього сигналу"
-    assert tones(frame) == CRITICAL_TONES
+    dash.page.wait_for_timeout(1100)   # нових кадрів немає: сигнал не має від них залежати
+    assert dash.page.evaluate("window.tones") == SOFT_TONE + CRITICAL_TONES
+    assert tones(frame) == [], "відкладений сигнал звучить один раз"
+
+
+def test_a_delayed_critical_is_heard_even_if_the_screen_freezes(dash_as):
+    dash = dash_as("operator", watch=True)
+    tones = listen(dash)
+    enemy = track(9, "WARNING", "enemy")
+    assert tones(dash.state([enemy]), dash.state([enemy, track(10, "CRITICAL")], [alert(7, 10)])) == SOFT_TONE
+    expect(dash.page.locator("#stale")).to_be_visible(timeout=6_000)
+    dash.page.wait_for_timeout(1100)
+    assert dash.page.evaluate("window.tones") == SOFT_TONE + CRITICAL_TONES + SOFT_TONE   # остання: дані застигли
 
 
 def test_a_friendly_alert_sounds_once_the_target_stops_being_friendly(dash):

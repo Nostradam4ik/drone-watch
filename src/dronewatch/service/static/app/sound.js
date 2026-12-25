@@ -34,10 +34,17 @@ const ALARMS = {
 };
 const louder = (a, b) => (RANK[b] || 0) > (RANK[a] || 0) ? b : a;
 const RANK = { warning: 1, critical: 2, dive: 3 };
-let waiting = null;   // сигнал, що припав на секунду після попереднього: звучить з наступним кадром, а не губиться
+let waiting = null;   // сигнал, що припав на секунду після попереднього: звучить, щойно вона мине, навіть якщо кадрів більше нема
+let timer = 0;
 function alarm(kind) {
   if (!soundOn || !ensureAudio() || audio.state !== "running") { waiting = null; return; }
-  if (performance.now() - lastAlarm < 1000) { waiting = louder(waiting, kind); return; }
+  kind = louder(kind, waiting);   // слабший сигнал не витісняє відкладеного
+  const left = 1000 - (performance.now() - lastAlarm);
+  if (left > 0) {
+    waiting = kind;
+    timer = timer || setTimeout(() => { timer = 0; if (waiting) alarm(waiting); }, left);
+    return;
+  }
   lastAlarm = performance.now(); waiting = null;
   ALARMS[kind]();
 }
@@ -78,7 +85,6 @@ export function soundCheck(msg, silent) {
     loudest = louder(loudest, kind);
   }
   for (const known of [diving, sounded.critical, sounded.warning]) for (const id of known.keys()) if (!ids.has(id)) known.delete(id);
-  loudest = louder(loudest, waiting);
   if (loudest && !silent) alarm(loudest);   // при першому кадрі після відкриття сторінки мовчимо: лише оновлюємо, що вже відоме
 }
 document.getElementById("sound").addEventListener("click", () => {
