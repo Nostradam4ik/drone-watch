@@ -81,7 +81,7 @@ def test_alert_is_kept_and_written_once_after_recovery(tmp_path, caplog, trouble
 @pytest.mark.parametrize("trouble", [Full, Locked])
 def test_screen_gets_every_frame_and_tracker_is_not_reset(tmp_path, monkeypatch, trouble):
     eng, path = build(tmp_path)
-    trouble(eng, path)
+    bad = trouble(eng, path)   # змінна тримає чужий замок: без неї зʼєднання прибрав би збирач сміття
     frames, resets = [], []
 
     async def fake_broadcast(rt, access, payload):
@@ -105,6 +105,7 @@ def test_screen_gets_every_frame_and_tracker_is_not_reset(tmp_path, monkeypatch,
     run_until_alert(eng, 20)
     assert len(frames) == 20 and not resets and rt.scan.errors == 0
     assert eng.alerts and eng.pending
+    bad.repair()
 
 
 def test_second_drone_in_the_same_zone_is_not_taken_for_a_duplicate(tmp_path):
