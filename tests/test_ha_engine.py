@@ -96,7 +96,7 @@ def test_activate_flushes_pending_with_failover_flag(tmp_path):
 
 def test_pending_capped_keeps_newest(tmp_path):
     eng = make(tmp_path, standby=True)
-    eng.journal.stash([{"track_id": i, "level": "WARNING"} for i in range(journal_mod.MAX_PENDING + 5)])
+    eng.journal.stash([{"track_id": i, "level": "WARNING", "ts": eng.clock.now} for i in range(journal_mod.MAX_PENDING + 5)])
     assert len(eng.pending) == journal_mod.MAX_PENDING
     assert eng.pending[-1]["track_id"] == journal_mod.MAX_PENDING + 4
 

@@ -243,7 +243,8 @@ class Journal:
             return
         now = self._clock()
         with self._alerts_lock:
-            mine = [a for a in self.alerts if a["id"] or now - a["ts"] <= NO_NUMBER_S]
+            waiting = {id(a) for a in self.pending}   # ще чекають запису й номер отримають
+            mine = [a for a in self.alerts if a["id"] or id(a) in waiting or now - a["ts"] <= NO_NUMBER_S]
             if len(mine) != len(self.alerts):
                 log.warning("з екрана прибрано %d карток без номера: дописати їх у журнал уже не можна", len(self.alerts) - len(mine))
             for a in mine:
@@ -300,11 +301,17 @@ class Journal:
 
     def stash(self, alerts: list[Alert]) -> None:
         self.pending.extend(alerts)
+        if len(self.pending) > MAX_PENDING and not self.active:   # застарі все одно не допишуться: місця свіжим не займають
+            self.pending[:] = [a for a in self.pending if self._writable(a)]
         if len(self.pending) > MAX_PENDING:
             log.error("тривог без запису понад %d, найстаріші відкинуто з журналу, спершу WARNING", MAX_PENDING)
             extra = len(self.pending) - MAX_PENDING
             drop = {id(a) for a in sorted(self.pending, key=lambda a: a["level"] == "CRITICAL")[:extra]}
             self.pending[:] = [a for a in self.pending if id(a) not in drop]
+
+    def _writable(self, a: Alert) -> bool:
+        """Чи не застара тривога, щоб дописати її при підвищенні."""
+        return self._clock() - a["ts"] <= (RESTORE_S if a["level"] == "CRITICAL" else MAX_PENDING_AGE_S)
 
     def retry_pending(self) -> None:
         """Лідер із чинною орендою, чиї тривоги не записались (сховище лежало): дописуємо, щойно воно відповідає.
@@ -326,9 +333,7 @@ class Journal:
         (±DEDUP_WINDOW_S) ті самі; кожен рядок журналу «гасить» не більше однієї тривоги.
         Дуже старі відкидаються: WARNING за годину, CRITICAL за добу.
         surely_unwritten: копій у журналі бути не може, тож пишемо всі: схожа тривога поруч це інша ціль, а вік не важить."""
-        now = self._clock()
-        fresh = [a for a in self.pending
-                 if surely_unwritten or now - a["ts"] <= (RESTORE_S if a["level"] == "CRITICAL" else MAX_PENDING_AGE_S)]
+        fresh = [a for a in self.pending if surely_unwritten or self._writable(a)]
         if len(fresh) != len(self.pending):
             log.warning("HA: %d тривог без запису застарі, не дописую", len(self.pending) - len(fresh))
         known = [] if surely_unwritten else self.db.execute("SELECT id, zone, level, ts FROM incidents WHERE ts >= ?",

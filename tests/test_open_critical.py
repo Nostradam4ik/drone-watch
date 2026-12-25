@@ -170,6 +170,27 @@ def test_overflowing_standby_gives_up_warnings_first(tmp_path):
     assert len(b.pending) == 200 and b.pending[0] is critical
 
 
+def test_expired_criticals_do_not_crowd_out_fresh_alerts(tmp_path):
+    b = build(tmp_path / "ha.db", standby=True)
+    raise_alerts(b, 200, "CRITICAL")
+    b.clock.now += 25 * 3600
+    fresh = raise_alerts(b, 1, "WARNING")[0]
+    assert b.pending == [fresh]
+
+
+def test_reload_after_a_decision_keeps_alerts_that_wait_for_writing(tmp_path):
+    eng = build(tmp_path / "i.db")
+    critical = raise_alerts(eng, 410, "CRITICAL")
+    waiting = {**critical[-1], "id": 0, "track_id": 999, "ts": eng.clock.now}
+    eng.journal.show([waiting])
+    eng.journal.stash([waiting])   # диск був повний, черга ще не дописана
+    eng.clock.now += 120
+    eng.review_incident(critical[-1]["id"], "dismissed", "op")
+    assert any(a is waiting for a in eng.alerts)
+    eng.tick()
+    assert waiting["id"] > 0 and any(a is waiting for a in eng.alerts)
+
+
 def test_critical_from_a_big_wave_still_sounds(tmp_path, monkeypatch):
     """Рій: одним сканом CRITICAL і ще 40 WARNING. Її одразу відсунуло вниз, але вона нова."""
     eng = build(tmp_path / "i.db")
