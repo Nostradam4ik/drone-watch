@@ -65,6 +65,11 @@ accepte en silence un abonnement interdit par l'ACL et ne délivre simplement ri
 réponse du broker. Le symptôme sur le tableau de bord est le badge MQTT « aucun événement depuis N s (vérifiez l'ACL) » avec une
 connexion fonctionnelle (`mqtt.idle_s` dans `/api/health`).
 
+**Un mauvais message ne bloque pas les autres.** Tous les capteurs partagent une seule connexion : un message que le service ne
+peut pas traiter (pas du JSON, trop imbriqué, plus de 1 Mio) est rejeté et compté dans `events_rejected`, et la lecture continue.
+Le broker lui-même ne délivre pas les messages de plus de 1 Mio (`message_size_limit` dans `mosquitto.conf`). Si la boucle réseau
+tombe malgré tout, le badge MQTT indique « déconnecté » et le service relance la boucle en quelques secondes.
+
 ## TLS entre le broker et ses clients
 
 Le broker n'écoute **qu'en TLS** (port 8883) ; il n'y a aucun écouteur en clair sur 1883. Identifiants, mots de passe, clés des
