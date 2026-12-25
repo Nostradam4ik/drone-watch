@@ -1,11 +1,12 @@
 """Завантаження і перевірка config.yaml: датчики, зони, параметри тривог."""
+import difflib
 import math
 from pathlib import Path
-from typing import Any, Literal, Self
+from typing import Any, Literal, Self, get_args
 
 import numpy as np
 import yaml
-from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from dronewatch.fusion.models import Sensor
 from dronewatch.service.dashboard_auth import Role, check_redis_url, parse_hash
@@ -13,27 +14,32 @@ from dronewatch.service.engine import Zone
 from dronewatch.service.store import check_pg_dsn
 
 
-class Noise(BaseModel):
+class Strict(BaseModel):
+    """Основа всіх розділів: невідоме поле (описка) і NaN чи нескінченність це помилка запуску, а не мовчазне значення."""
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+
+class Noise(Strict):
     """Похибка вимірювання (1σ). Для пеленгових датчиків потрібен лише azimuth_deg."""
     range_m: float = Field(default=5.0, gt=0)
     azimuth_deg: float = Field(default=1.0, gt=0)
     elevation_deg: float = Field(default=1.5, gt=0)
 
 
-class Bias(BaseModel):
+class Bias(Strict):
     """Відома систематична похибка (вимірювання мінус істина) з калібрування. Азимут компасний."""
     range_m: float = 0.0
     azimuth_deg: float = 0.0
     elevation_deg: float = 0.0
 
 
-class AuthCfg(BaseModel):
+class AuthCfg(Strict):
     """required: події без чинного ключа свого датчика відкидаються (за замовчуванням у live). disabled: явна відмова
     від автентифікації (довірена ізольована мережа); сервіс пише про це попередження при старті."""
     mode: Literal["required", "disabled"] = "required"
 
 
-class DashboardUser(BaseModel):
+class DashboardUser(Strict):
     name: str = Field(pattern=r"^[A-Za-z0-9_.@-]{1,64}$")
     password_hash: str = Field(description="scrypt-хеш пароля; видає dronewatch-keygen --dashboard-user ІМ'Я --role РОЛЬ")
     role: Role = Field(description="viewer читає, operator ще вирішує тривоги й питає AI, admin ще керує розкладкою, покриттям і журналом")
@@ -48,7 +54,7 @@ class DashboardUser(BaseModel):
         return v
 
 
-class DashboardCfg(BaseModel):
+class DashboardCfg(Strict):
     """required: дашборд, API читання й WebSocket лише після входу (за замовчуванням у live). disabled: явна відмова
     (локальна розробка, довірена мережа); сервіс пише про це попередження. У demo вхід обов'язковий, якщо задано users;
     без users demo лише для перегляду. Без входу анонім завжди має лише роль viewer."""
@@ -65,7 +71,7 @@ class DashboardCfg(BaseModel):
         return self
 
 
-class SensorCfg(BaseModel):
+class SensorCfg(Strict):
     id: str = Field(min_length=1)
     type: Literal["radar", "rf", "acoustic"]
     position: list[float] = Field(description="[east_m, north_m] відносно початку координат об'єкта")
@@ -104,20 +110,20 @@ class SensorCfg(BaseModel):
         return v
 
 
-class ZoneCfg(BaseModel):
+class ZoneCfg(Strict):
     name: str
     radius_m: float = Field(gt=0)
     level: Literal["WARNING", "CRITICAL"]
-    center: list[float] = [0.0, 0.0]
+    center: list[float] = Field(default=[0.0, 0.0], min_length=2, max_length=2, description="[east_m, north_m]")
 
 
-class AlertsCfg(BaseModel):
+class AlertsCfg(Strict):
     min_age_s: float = Field(default=5.0, ge=0)               # скільки секунд трек має бути підтвердженим до тривоги
     require_radar_in_cover: bool = True               # у зоні радара тривога лише з радарним підтвердженням
     max_coast_scans: int = Field(default=2, ge=0)
 
 
-class AiCfg(BaseModel):
+class AiCfg(Strict):
     """AI-асистент оператора (RAG + tool-calling чат). enabled: true лише вмикає намір; якщо MISTRAL_API_KEY
     не задано в оточенні, сервіс все одно стартує, а /api/ai/ask чесно каже, що AI недоступний."""
     enabled: bool = False
@@ -127,7 +133,7 @@ class AiCfg(BaseModel):
     max_tool_iterations: int = Field(default=4, ge=1, le=10)
 
 
-class MqttCfg(BaseModel):
+class MqttCfg(Strict):
     host: str
     port: int = Field(default=1883, ge=1, le=65535)   # з TLS брокер зазвичай слухає 8883
     topic: str = "dronewatch/events/#"
@@ -137,13 +143,13 @@ class MqttCfg(BaseModel):
     ca_cert: str | None = None                # довіряти лише цьому CA (PEM); задання ca_cert вмикає TLS
 
 
-class OriginCfg(BaseModel):
+class OriginCfg(Strict):
     """Де на карті світу лежить точка (0, 0) системи координат датчиків (схід, північ у метрах). Лише для показу на карті."""
     lat: float = Field(default=48.8584, ge=-90, le=90)    # за замовчуванням Ейфелева вежа
     lon: float = Field(default=2.2945, ge=-180, le=180)
 
 
-class MapCfg(BaseModel):
+class MapCfg(Strict):
     """Підкладка карти дашборда. За замовчуванням ЛИШЕ власний файл (dronewatch-mapbuild): тайли з чужого сервера видають
     йому, яку ділянку розглядає оператор, тому онлайн-тайли вмикаються свідомо (online_tiles: true) і лише без файлу."""
     pmtiles: str = "data/map/paris.pmtiles"   # шлях відносно робочої теки сервісу
@@ -158,7 +164,7 @@ class MapCfg(BaseModel):
     tree_height_m: float = Field(default=12.0, gt=0, le=60)
 
 
-class ReplayCfg(BaseModel):
+class ReplayCfg(Strict):
     """Запис для відтворення інцидентів: кадри цілей за before_s до тривоги й after_s після неї, раз на step_s секунд."""
     enabled: bool = True
     before_s: float = Field(default=60.0, ge=0, le=600)
@@ -167,7 +173,7 @@ class ReplayCfg(BaseModel):
     retention_days: float = Field(default=30.0, gt=0, le=3650)   # старші записи прибираються
 
 
-class HaCfg(BaseModel):
+class HaCfg(Strict):
     """Активний рушій і гарячий резерв: кілька копій сервісу, пише й показує людям одна (оренда в Redis). Вимкнено: як раніше."""
     enabled: bool = False
     redis_url: str | None = None   # той самий Redis, що для сесій; закрита внутрішня мережа
@@ -189,7 +195,7 @@ DEMO_SENSOR_KEY_HASHES = frozenset({
 })
 
 
-class RedisCfg(BaseModel):
+class RedisCfg(Strict):
     """Redis Sentinel (HA на двох вузлах і свідку): сесії, ліміт входів і релей подій йдуть на поточний master. Замінює
     `ha.redis_url` і `dashboard.redis_url`. Лише TLS; пароль у DRONEWATCH_REDIS_PASSWORD. Sentinel-ів рівно стільки, щоб був
     кворум 2 з 3: менше трьох не дозволено."""
@@ -210,7 +216,7 @@ class RedisCfg(BaseModel):
         return [(host, int(port)) for host, _, port in (item.rpartition(":") for item in self.sentinels)]
 
 
-class StorageCfg(BaseModel):
+class StorageCfg(Strict):
     """Де лежать інциденти, рішення, replay і журнал дій. sqlite: файл (типово). postgres: лише з ha.enabled (HA на двох вузлах)."""
     backend: Literal["sqlite", "postgres"] = "sqlite"
     # postgresql://user@a:5432,b:5432/db?sslmode=verify-full&target_session_attrs=read-write; пароль лише в DRONEWATCH_PG_PASSWORD
@@ -219,7 +225,7 @@ class StorageCfg(BaseModel):
     statement_timeout_s: float = Field(default=3.0, gt=0, le=60)
 
 
-class Config(BaseModel):
+class Config(Strict):
     mode: Literal["demo", "live"] = "demo"
     scan_dt: float = Field(default=0.5, gt=0)
     # Стелі проти потопу подій. Вартість скану ~ (треки x події), тож вибирайте за бюджетом часу: вищі значення дозволяють
@@ -291,17 +297,57 @@ class Config(BaseModel):
         return self
 
 
+class _Loader(yaml.SafeLoader):
+    """Ключ, повторений в одному блоці, це помилка: YAML мовчки лишив би останній, і, наприклад, перші зони зникли б."""
+
+    def compose_mapping_node(self, anchor: Any) -> yaml.MappingNode:
+        # саме тут, поки «<<» ще не розгорнуто: далі повторне «<<» не відрізнити, а явний ключ поверх «<<» схожий на повтор
+        node: yaml.MappingNode = super().compose_mapping_node(anchor)
+        seen: set[str] = set()
+        for key, _ in node.value:
+            if isinstance(key, yaml.ScalarNode):
+                if key.value in seen:
+                    # не ConstructorError: він друкує сам рядок файлу, а там може бути пароль
+                    raise ValueError(f"«{key.value}» задано двічі (рядок {key.start_mark.line + 1})")
+                seen.add(key.value)
+        return node
+
+
+def _fields_at(loc: tuple[int | str, ...]) -> list[str]:
+    """Поля розділу конфігу, у якому лежить loc (останній елемент loc це саме поле)."""
+    model: type[BaseModel] = Config
+    for part in loc[:-1]:
+        if isinstance(part, int):   # елемент списку: модель уже взято з типу списку
+            continue
+        kinds = [model.model_fields[part].annotation]
+        while kinds and not (isinstance(kinds[0], type) and issubclass(kinds[0], BaseModel)):
+            kinds = [*get_args(kinds[0]), *kinds[1:]]   # list[X], X | None
+        if not kinds:
+            return []
+        model = kinds[0]   # type: ignore[assignment]
+    return list(model.model_fields)
+
+
+def _explain(err: Any) -> str:
+    """Рядок про помилку без самого значення: у ньому може бути пароль."""
+    message = err["msg"]
+    if err["type"] == "extra_forbidden":
+        near = difflib.get_close_matches(str(err["loc"][-1]), _fields_at(err["loc"]), n=1)
+        message = "невідоме поле" + (f", можливо, «{near[0]}»" if near else "")
+    return f"  {'.'.join(str(p) for p in err['loc'])}: {message}"
+
+
 def load(path: str | Path) -> Config:
     path = Path(path)
     try:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-        return Config(**raw)
+        raw = yaml.load(path.read_text(encoding="utf-8"), _Loader) or {}   # _Loader це SafeLoader
+        return Config.model_validate(raw)
     except FileNotFoundError:
         raise SystemExit(f"Конфіг не знайдено: {path}") from None
     except yaml.YAMLError as e:
         raise SystemExit(f"Помилка YAML у {path}:\n{e}") from None
     except ValidationError as e:
-        lines = [f"  {'.'.join(str(p) for p in err['loc'])}: {err['msg']}" for err in e.errors()]
+        lines = [_explain(err) for err in e.errors()]
         raise SystemExit(f"Помилки в конфігу {path}:\n" + "\n".join(lines)) from None
     except ValueError as e:
         raise SystemExit(f"Помилка в конфігу {path}: {e}") from None
