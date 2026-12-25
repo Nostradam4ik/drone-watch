@@ -63,6 +63,11 @@ variables win). A wrong password is logged once (without the password). **Note:*
 that the ACL forbids and simply delivers nothing, so a wrong ACL is invisible in the broker's reply. The dashboard symptom is
 the MQTT badge "no events for N s (check the ACL)" on a working connection (`mqtt.idle_s` in `/api/health`).
 
+**One bad message cannot stop the others.** All sensors share one connection, so a message the service cannot process (not JSON,
+nested too deeply, over 1 MiB) is dropped and counted in `events_rejected`, and the service keeps reading. The broker itself does
+not deliver messages over 1 MiB (`message_size_limit` in `mosquitto.conf`). If the network loop ever fails, the MQTT badge shows
+"disconnected" and the service starts the loop again within seconds.
+
 ## TLS between the broker and its clients
 
 The broker listens **with TLS only** (port 8883); there is no plain listener on 1883. User names, passwords, sensor keys and

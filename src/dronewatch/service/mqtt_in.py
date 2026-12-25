@@ -2,11 +2,17 @@
 
 Подія з топіка <префікс>/<id> має належати датчику <id>: брокер за ACL пускає датчик лише в його власний топік
 (deploy/mosquitto.acl), а сервіс перевіряє, що sensor_id у події збігається з топіком. Разом це означає, що навіть
-автентифікований датчик не може видавати події за інший. Невідповідність рахується як events_unauthorized."""
+автентифікований датчик не може видавати події за інший. Невідповідність рахується як events_unauthorized.
+
+Жодне повідомлення не сміє зупинити прийом: через один потік ідуть події ВСІХ датчиків. Тому обробник не випускає помилок, а
+якщо мережевий цикл усе ж упав (помилка в бібліотеці), status() каже «не підключено», і цикл стартує знову."""
 import json
 import logging
 import ssl
+import threading
 import time
+import traceback
+from pathlib import Path
 from typing import Any
 
 import paho.mqtt.client as mqtt
@@ -17,6 +23,9 @@ from paho.mqtt.reasoncodes import ReasonCode
 from dronewatch.service.engine import Engine
 
 DEFAULT_TOPIC = "dronewatch/events/#"
+MAX_PAYLOAD_BYTES = 1_048_576   # 1 МіБ, як тіло HTTP-запиту; те саме число в mosquitto.conf (message_size_limit)
+RESTART_DELAY_S = 1.0           # пауза перед новим стартом мережевого циклу, що впав
+STOP_TIMEOUT_S = 10.0
 log = logging.getLogger("dronewatch.mqtt")
 
 
@@ -27,6 +36,12 @@ def tls_context(ca_cert: str | None = None) -> ssl.SSLContext:
     ctx = ssl.create_default_context(cafile=ca_cert) if ca_cert else ssl.create_default_context()
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     return ctx
+
+
+def _where(e: Exception) -> str:
+    """Тип помилки й рядок коду, БЕЗ її тексту: у ньому може бути вміст повідомлення, а отже й ключ датчика."""
+    frames = traceback.extract_tb(e.__traceback__)
+    return f"{type(e).__name__}, {Path(frames[-1].filename).name}:{frames[-1].lineno}" if frames else type(e).__name__
 
 
 class MqttIngest:
@@ -55,15 +70,31 @@ class MqttIngest:
         self.client.on_disconnect = self._on_disconnect
         self.client.on_subscribe = self._on_subscribe
         self.client.on_message = self._on_message
+        self._stopping = threading.Event()
+        self.thread = threading.Thread(target=self._run, name="dw-mqtt", daemon=True)
 
     def start(self) -> None:
-        # connect_async + loop_start: сервіс стартує, навіть якщо брокер ще не піднявся, і сам перепідключається
+        # connect_async: сервіс стартує, навіть якщо брокер ще не піднявся; перепідключається сам paho. Хибний порт падає тут
         self.client.connect_async(self.host, self.port, keepalive=30)
-        self.client.loop_start()
+        self.thread.start()
 
     def stop(self) -> None:
-        self.client.loop_stop()
+        self._stopping.set()
         self.client.disconnect()
+        if self.thread.is_alive():
+            self.thread.join(STOP_TIMEOUT_S)
+        self.connected = self.subscribed = False
+
+    def _run(self) -> None:
+        """Мережевий потік. Власний, а не loop_start: той після помилки мовчки зникає, і прийом більше не повертається."""
+        while not self._stopping.is_set():
+            try:
+                self.client.loop_forever(retry_first_connection=True)
+            except Exception as e:
+                self.connected = self.subscribed = False
+                log.error("MQTT: мережевий цикл упав (%s), запускаю знову", _where(e))
+            if not self._stopping.wait(RESTART_DELAY_S):
+                self.client.connect_async(self.host, self.port, keepalive=30)
 
     def _report(self, key: tuple[str, ...], message: str, *args: object) -> None:
         if key != self._last_error:
@@ -72,6 +103,9 @@ class MqttIngest:
 
     def _on_connect(self, client: mqtt.Client, userdata: Any, flags: ConnectFlags, reason_code: ReasonCode,
                     properties: Properties | None) -> None:
+        if self._stopping.is_set():   # зупинка застала paho посеред підключення
+            client.disconnect()
+            return
         self.connected = not reason_code.is_failure
         self.subscribed = False
         if self.connected:
@@ -103,8 +137,18 @@ class MqttIngest:
     def _on_message(self, client: mqtt.Client, userdata: Any, msg: MQTTMessage) -> None:
         self.last_message = time.monotonic()
         try:
+            self._accept(msg)
+        except Exception as e:   # помилка звідси вбила б потік, спільний для всіх датчиків
+            self.engine.count("events_rejected")
+            self._report(("message", type(e).__name__), "MQTT: повідомлення не оброблено (%s)", _where(e))
+
+    def _accept(self, msg: MQTTMessage) -> None:
+        if len(msg.payload) > MAX_PAYLOAD_BYTES:
+            self.engine.count("events_rejected")
+            return
+        try:
             data = json.loads(msg.payload)
-        except (ValueError, UnicodeDecodeError):
+        except (ValueError, RecursionError):   # RecursionError: дужки, вкладені глибше за стек розбирача
             self.engine.count("events_rejected")
             return
         events = data if isinstance(data, list) else [data]
