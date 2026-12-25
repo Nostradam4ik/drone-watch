@@ -8,7 +8,7 @@ import pytest
 from dronewatch.service import scanning
 from dronewatch.service.app_runtime import Runtime
 from dronewatch.service.engine import Engine, Zone
-from dronewatch.service.store import StoreError
+from dronewatch.service.store import SqliteDb, StoreError
 from test_ha_engine import rows, run_until_alert
 from test_identification import Clock, make_engine
 
@@ -200,10 +200,10 @@ def test_takeover_does_not_repeat_an_undecided_alert(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("other", [
-    seen(1, 999, 80, 0, 50), seen(1, 999, 0, 0, 130), seen(0, 100, 0, 0, 50, model="bravo"), seen(11, 999, 0, 0, 50)],
-    ids=["place", "height", "model", "time"])
+    seen(1, 999, 80, 0, 50), seen(1, 999, 0, 0, 130), seen(0, 100, 0, 0, 50, model="bravo"), seen(11, 999, 0, 0, 50),
+    seen(0, 100, 0, 0, 50, side="enemy")], ids=["place", "height", "model", "time", "side"])
 def test_a_different_undecided_threat_gets_its_own_incident(tmp_path, monkeypatch, other):
-    stored, _ = takeover(tmp_path, monkeypatch, [seen(0, 100, 0, 0, 50, model="alpha")], [other], None)
+    stored, _ = takeover(tmp_path, monkeypatch, [seen(0, 100, 0, 0, 50, model="alpha", side="friend")], [other], None)
     assert stored == [(100, "new"), (other["track_id"], "new")]
 
 
@@ -212,32 +212,52 @@ def test_one_row_answers_for_one_alert_only(tmp_path, monkeypatch):
     assert stored == [(100, "new"), (7, "new")] and cards == {7: "new", 8: "new"}   # рядок дістався ближчій
 
 
-def test_own_write_without_an_answer_keeps_its_decision(tmp_path, monkeypatch):
-    """Запис дійшов, відповідь загубилась, а рішення ухвалив уже інший лідер: це точно та сама тривога."""
+@pytest.mark.parametrize("decision", ["dismissed", "confirmed"])
+@pytest.mark.parametrize("fail_at", [1, 2, None], ids=["first-insert", "second-insert", "commit"])
+def test_interrupted_takeover_does_not_pass_a_decision_on(tmp_path, monkeypatch, decision, fail_at):
+    """Перше підвищення зірвалось посеред запису: повтор не має права на чужий розглянутий рядок, хоч би як він був схожий."""
     path = tmp_path / "ha.db"
     a, b = build(path, standby=True), build(path, standby=True)
     a.activate(str(path), 1)
-    commit = a.journal.db.commit
+    at = a.clock.now
+    theirs = {**ALERT, "ts": at, "track_id": 100, "side": "friend"}
+    a.journal.show([theirs])
+    a.journal.record([theirs])
+    ours = [{**ALERT, "ts": at - 1, "track_id": 99, "side": "enemy"}, {**ALERT, "ts": at, "track_id": 100, "side": "enemy"}]
+    for card in ours:
+        b.journal.show([card])
+        b.journal.record([card])
+    a.clock.now = b.clock.now = at + 12
+    assert a.review_incident(1, decision, "op")
 
-    class LostAnswer:
-        def __getattr__(self, name):
-            return getattr(real, name)
+    insert, calls = b.journal._insert_incident, []
 
-        def commit(self):
-            commit()
+    def flaky(*args, **kw):
+        calls.append(1)
+        if len(calls) == (fail_at or 3):
             raise StoreError("OperationalError")
+        return insert(*args, **kw)
 
-    real, a.journal.db = a.journal.db, LostAnswer()
-    mine = raise_alerts(a, 1, "CRITICAL")[0]
-    assert mine["id"] == 0 and a.pending == [mine]
-    a.deactivate()
-    b.clock.now = a.clock.now
-    b.activate(str(path), 2)
-    assert b.review_incident(1, "dismissed", "op")
-    b.deactivate()
-    a.activate(str(path), 3)
-    assert rows(path, "SELECT id, status FROM incidents") == [(1, "dismissed")]
-    assert mine["id"] == 1 and mine["status"] == "dismissed"
+    with monkeypatch.context() as m:
+        m.setattr(b.journal, "_insert_incident", flaky)
+        if fail_at is None:
+            m.setattr(SqliteDb, "commit", lost_answer(SqliteDb.commit, lambda: len(calls) == 2))
+        with pytest.raises(StoreError):
+            b.activate(str(path), 2)
+    assert not b.journal.active and b.pending == ours
+    b.activate(str(path), 3)   # не «database is locked»: зірвана спроба нічого за собою не тримає
+    assert rows(path, "SELECT track_id, side, status FROM incidents ORDER BY id") == [
+        (100, "friend", decision), (99, "enemy", "new"), (100, "enemy", "new")]   # і без дублів, коли commit таки дійшов
+    assert [(x["id"], x["status"]) for x in ours] == [(2, "new"), (3, "new")]
+
+
+def lost_answer(commit, when):
+    """commit, що дійшов до бази, але відповідь на який загубилась."""
+    def wrapped(self):
+        commit(self)
+        if when():
+            raise StoreError("OperationalError")
+    return wrapped
 
 
 def test_a_retried_alert_is_not_taken_for_another_one_already_on_screen(tmp_path):
