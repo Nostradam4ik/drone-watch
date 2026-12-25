@@ -66,7 +66,9 @@ ha:
 itself with a monotonic clock, so it stops considering itself leader before anyone else can take the lease. `epoch` grows with
 every acquisition and is stored in the database (`ha_epoch`): a leader that wakes after a pause sees a newer epoch and cannot
 write. Alerts raised by a standby before takeover are added as incidents with `failover = 1`; those the old leader had already
-written are not duplicated.
+written are not duplicated: same zone, level and place, within 10 s. If it is not certain that both nodes saw the same target,
+the alert gets its own undecided incident, so a decision about one target does not close another; an extra card is possible. Two targets within about 50 m of each other, each
+seen by only one of the nodes, cannot be told apart.
 
 | | leader | standby | leader without a lease (DEGRADED) |
 |---|---|---|---|

@@ -4,10 +4,12 @@
 список тривог у пам'яті, його кличе Engine під своїм замком."""
 import contextlib
 import logging
+import math
 import sqlite3
 import threading
+from collections import Counter
 from collections.abc import Callable, Container, Mapping
-from typing import Any, NotRequired, TypedDict
+from typing import Any, NamedTuple, NotRequired, TypedDict
 
 from dronewatch.service.audit import AuditEntry, AuditError, AuditLog
 from dronewatch.service.ha import FencedError, NotActiveError
@@ -23,6 +25,7 @@ VALID_REVIEW_STATUSES: tuple[str, ...] = ("new", "confirmed", "dismissed")
 MAX_REVIEW_NOTE = 500
 MAX_PENDING_AGE_S = 3600.0   # тривога без запису старша за це при підвищенні не дописується (на екрані вона давно була)
 DEDUP_WINDOW_S = 10.0   # той самий інцидент у лідера й резерву: та сама зона й рівень, час у межах стільки секунд
+DEDUP_NEAR_M = 50.0   # і те саме місце: стільки метрів плюс шлях, який ціль пролетіла між двома тривогами
 KEEP_RECENT, KEEP_OPEN = 200, 200   # тривог у памʼяті: найновіші + старіші нерозглянуті CRITICAL
 SHOW_RECENT, SHOW_OPEN = 30, 50     # те саме в кадрі для екрана; решту нерозглянутих рахує alerts_hidden
 RESTORE_S = 86400.0   # після старту на екран вертаються тривоги за добу; старіші лишаються в журналі
@@ -32,6 +35,21 @@ _CARD = ("id, ts, track_id, level, zone, x, y, z, speed, sensors, model, model_n
          "COALESCE(status,'new'), reviewed_by, reviewed_at, review_note")
 _OPEN = "level = 'CRITICAL' AND COALESCE(status,'new') = 'new'"
 MAX_PENDING = 200   # тривог, піднятих без чинної оренди, що чекають запису (найновіші)
+
+
+class Known(NamedTuple):
+    """Рядок журналу, з яким звіряють тривогу без запису."""
+    id: int
+    zone: str
+    level: str
+    ts: float
+    track_id: int
+    x: float | None
+    y: float | None
+    speed: float | None
+    model: str | None
+    status: str
+    reviewed_at: float | None
 
 
 class Alert(TypedDict):
@@ -52,6 +70,42 @@ class Alert(TypedDict):
     review_note: str | None
     restored: NotRequired[bool]   # прочитана з журналу: номер треку з іншого сеансу, з живими цілями не повʼязана
     quiet: NotRequired[bool]      # лише в кадрі: стара, ще не розглянута; екран показує її без сигналу
+
+
+def _distance(a: Alert, r: Known) -> float | None:
+    """Скільки метрів між тривогою і рядком журналу; None: це різні тривоги (або сказати не можна, що безпечно вважати тим самим)."""
+    gap = abs(r.ts - a["ts"])
+    if r.zone != a["zone"] or r.level != a["level"] or gap > DEDUP_WINDOW_S or r.x is None or r.y is None:
+        return None
+    if r.model and a["model"] and r.model != a["model"]:
+        return None
+    if r.status != "new" and (r.reviewed_at is None or r.reviewed_at < a["ts"]):   # рішення старше за тривогу: воно не про неї
+        return None
+    apart = math.hypot(r.x - a["pos"][0], r.y - a["pos"][1])
+    return apart if apart <= DEDUP_NEAR_M + min(r.speed or 0.0, a["speed"]) * gap else None
+
+
+def _match(alerts: list[Alert], known: list[Known]) -> dict[int, int]:
+    """Які тривоги вже є в журналі: номер у alerts -> id рядка; рядок дістається не більш як одній тривозі.
+    Сумнів тлумачимо на користь загрози: зайва картка краща за закриту. Рядок із рішенням оператора дістається тривозі, лише коли
+    вона єдина на нього схожа, а він єдиний схожий на неї. Нерозглянуті рядки діляться за відстанню: загроза й так лишається відкритою."""
+    found: dict[int, int] = {}
+    rows = {r.id: r for r in known}
+    exact = {(r.ts, r.track_id, r.level, r.zone, r.x, r.y): r.id for r in known}   # власний запис, відповідь на який загубилась
+    for i, a in enumerate(alerts):
+        rid = exact.pop((a["ts"], a["track_id"], a["level"], a["zone"], a["pos"][0], a["pos"][1]), None)
+        if rid is not None:
+            found[i] = rid
+            del rows[rid]
+    pairs = sorted((d, abs(r.ts - a["ts"]), i, r.id) for i, a in enumerate(alerts) if i not in found
+                   for r in rows.values() if (d := _distance(a, r)) is not None)
+    of_alert, of_row = Counter(p[2] for p in pairs), Counter(p[3] for p in pairs)
+    for _, _, i, rid in pairs:
+        sure = of_alert[i] == 1 and of_row[rid] == 1
+        if i not in found and rid in rows and (sure or rows[rid].status == "new"):
+            found[i] = rid
+            del rows[rid]
+    return found
 
 
 def _keep(alerts: list[Alert], recent: int) -> tuple[list[Alert], list[Alert]]:
@@ -329,22 +383,25 @@ class Journal:
 
     def _flush_pending(self, *, surely_unwritten: bool = False) -> None:
         """self.db уже справжня. Дописує тривоги, підняті без оренди, але не ті, що попередній лідер уже записав
-        (резерв бачив ті самі події, тож його pending повний копій): тривога збігається з рядком журналу, якщо зона, рівень і час
-        (±DEDUP_WINDOW_S) ті самі; кожен рядок журналу «гасить» не більше однієї тривоги.
+        (резерв бачив ті самі події, тож його pending повний копій): тривога збігається з рядком журналу, якщо зона, рівень, час
+        (±DEDUP_WINDOW_S) і місце ті самі (див. _match); непевна тривога пишеться окремо.
         Дуже старі відкидаються: WARNING за годину, CRITICAL за добу.
         surely_unwritten: копій у журналі бути не може, тож пишемо всі: схожа тривога поруч це інша ціль, а вік не важить."""
-        fresh = [a for a in self.pending if surely_unwritten or self._writable(a)]
+        fresh = sorted((a for a in self.pending if surely_unwritten or self._writable(a)), key=lambda a: a["ts"])
         if len(fresh) != len(self.pending):
             log.warning("HA: %d тривог без запису застарі, не дописую", len(self.pending) - len(fresh))
-        known = [] if surely_unwritten else self.db.execute("SELECT id, zone, level, ts FROM incidents WHERE ts >= ?",
-                                (min((a["ts"] for a in fresh), default=0.0) - DEDUP_WINDOW_S,)).fetchall()
+        found: dict[int, int] = {}
+        if fresh and not surely_unwritten:
+            taken = {a["id"] for a in self.alerts if not a.get("restored")}   # рядки інших наших тривог: ця серед них не може бути
+            known = [Known(*r) for r in self.db.execute(
+                "SELECT id, zone, level, ts, track_id, x, y, speed, model, COALESCE(status,'new'), reviewed_at FROM incidents "
+                "WHERE ts >= ?", (fresh[0]["ts"] - DEDUP_WINDOW_S,)).fetchall()]
+            found = _match(fresh, [r for r in known if r.id not in taken])
         ids: list[tuple[Alert, int]] = []
         written = 0
-        for a in sorted(fresh, key=lambda x: x["ts"]):
-            hit = next((r for r in known if r[1] == a["zone"] and r[2] == a["level"] and abs(r[3] - a["ts"]) <= DEDUP_WINDOW_S), None)
-            if hit is not None:
-                known.remove(hit)
-                ids.append((a, hit[0]))   # на екрані ця тривога звʼязується з уже наявним інцидентом
+        for i, a in enumerate(fresh):
+            if i in found:
+                ids.append((a, found[i]))   # на екрані ця тривога звʼязується з уже наявним інцидентом
             else:
                 ids.append((a, self._insert_incident(a, failover=not surely_unwritten)))
                 written += 1
