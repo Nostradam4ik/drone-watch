@@ -14,7 +14,7 @@ from dronewatch.service.ha import FencedError, NotActiveError
 from dronewatch.service.replay import ReplayOptions, ReplayRecorder
 from dronewatch.service.rf_changes import RFChange
 from dronewatch.service.schema import ensure_schema
-from dronewatch.service.store import Db, GuardedDb, SqliteStore, Store, StoreError
+from dronewatch.service.store import STORE_ERRORS, Db, GuardedDb, SqliteStore, Store, StoreError
 from dronewatch.service.zones import Level
 
 log = logging.getLogger("dronewatch.engine")   # та сама назва, що була: на неї можуть бути налаштовані фільтри логів
@@ -96,14 +96,33 @@ class Journal:
         self.epoch: int | None = None
         self.alerts: list[Alert] = []           # в памʼяті останні; повний журнал у SQLite
         self.pending: list[Alert] = []   # тривоги, підняті без чинної оренди: записуються при підвищенні (failover=1)
+        self.write_failures = 0   # невдалі спроби запису в SQLite; Engine переносить їх у stats.write_errors
+        self._sqlite_down = False   # останній запис тривог у SQLite не вдався (для PostgreSQL це знає GuardedDb)
         self.db = open_db(":memory:" if standby else db_path)
         self.replay = ReplayRecorder(self.db, replay) if replay is not None else None   # None: відтворення вимкнено
         self.audit = AuditLog(self.db, self.db_lock)   # той самий файл БД; append бере замок, тож під замком лише append_locked
 
     @property
     def healthy(self) -> bool:
-        """False, коли сховище (PostgreSQL) зараз недоступне; SQLite і пам'ять завжди True."""
-        return bool(getattr(self.db, "healthy", True))
+        """False, коли сховище зараз недоступне: PostgreSQL не відповідає або SQLite не прийняв останній запис тривог."""
+        return not self._sqlite_down and bool(getattr(self.db, "healthy", True))
+
+    def _write_failed(self, e: Exception) -> None:
+        """SQLite не пише (повний диск, файл тримає інша програма). Відкат: напівтранзакція не має лишитись на спільному
+        зʼєднанні. Один рядок у лозі на аварію. Для PostgreSQL відкат і лог уже зробив GuardedDb."""
+        if isinstance(e, StoreError):
+            return
+        with contextlib.suppress(sqlite3.Error):
+            self.db.rollback()
+        self.write_failures += 1
+        if not self._sqlite_down:
+            self._sqlite_down = True
+            log.error("журнал не пишеться (%s): тривоги лишаються в памʼяті й будуть дописані, щойно запис відновиться", e)
+
+    def _write_ok(self) -> None:
+        if self._sqlite_down:
+            self._sqlite_down = False
+            log.warning("журнал знову пишеться")
 
     # --- роль резерв/лідер
     def adopt(self, db: Db, epoch: int) -> None:
@@ -125,6 +144,7 @@ class Journal:
         if self.replay is not None:
             self.replay.rebind(self.db)
         self.active, self.epoch = False, None
+        self._sqlite_down = False   # тепер пишемо в памʼять
         old.close()
 
     def fence(self) -> None:
@@ -159,7 +179,7 @@ class Journal:
             return
         try:
             self.fence()
-        except (NotActiveError, FencedError, StoreError):
+        except (NotActiveError, FencedError, *STORE_ERRORS):
             log.warning("запис RF-подій недоступний", exc_info=True)
             return
         try:
@@ -180,63 +200,78 @@ class Journal:
 
     def record(self, new_alerts: list[Alert]) -> None:
         """Записує нові тривоги (кожній ставить id); якщо писати не можна, лишає їх у pending."""
+        if self._sqlite_down and self.pending:   # дописати попередні в цьому ж скані щойно не вдалося: удруге не чекаємо
+            self.stash(new_alerts)
+            return
         try:
             self.fence()   # без HA це no-op; з HA: чинна ли ще наша оренда (інакше тривога йде в pending)
-        except (NotActiveError, FencedError, StoreError):   # StoreError: сховище недоступне, тривога лишається в памʼяті й pending
+        except (NotActiveError, FencedError):
+            self.stash(new_alerts)
+        except STORE_ERRORS as e:   # сховище недоступне, тривога лишається в памʼяті й pending
+            self._write_failed(e)
             self.stash(new_alerts)
         else:
             try:
                 ids = [self._insert_incident(a) for a in new_alerts]
                 self.db.commit()
-            except StoreError:   # відкат уже зробило зʼєднання; commit міг дійти без відповіді: дедуплікація при дописуванні
+            except STORE_ERRORS as e:   # PostgreSQL: commit міг дійти без відповіді, тому дедуплікація при дописуванні
+                self._write_failed(e)
                 self.stash(new_alerts)
             else:   # номер на екрані лише після commit: поки запис чекає, рішення по тривозі ще неможливе
                 for a, rid in zip(new_alerts, ids, strict=True):
                     a["id"] = rid
+                self._write_ok()
 
     def stash(self, alerts: list[Alert]) -> None:
         self.pending.extend(alerts)
         if len(self.pending) > MAX_PENDING:
-            log.error("HA: тривог без запису понад %d, найстаріші відкинуто з журналу (на екрані вони є)", MAX_PENDING)
+            log.error("тривог без запису понад %d, найстаріші відкинуто з журналу (на екрані вони є)", MAX_PENDING)
             del self.pending[:-MAX_PENDING]
 
     def retry_pending(self) -> None:
-        """Лідер із чинною орендою, чиї тривоги не записались (сховище лежало): дописуємо, щойно воно відповідає."""
+        """Лідер із чинною орендою, чиї тривоги не записались (сховище лежало): дописуємо, щойно воно відповідає.
+        Поки ми активні, у pending лише наші власні невдачі. Помилка SQLite точна: незаписане не записане;
+        StoreError ні: відповідь на commit могла загубитись, тож тоді звіряємо з журналом."""
         if not self.pending or not self.active:
             return
         try:
             self.fence()
-            self._flush_pending()
+            self._flush_pending(surely_unwritten=self._sqlite_down)
         except (NotActiveError, FencedError):
             pass   # нас відсікли: pending допишеться при наступному підвищенні
-        except StoreError:
-            pass   # досі лежить; відкат і лог зробило зʼєднання
+        except STORE_ERRORS as e:
+            self._write_failed(e)   # досі лежить
 
-    def _flush_pending(self) -> None:
+    def _flush_pending(self, *, surely_unwritten: bool = False) -> None:
         """self.db уже справжня. Дописує тривоги, підняті без оренди, але не ті, що попередній лідер уже записав
         (резерв бачив ті самі події, тож його pending повний копій): тривога збігається з рядком журналу, якщо зона, рівень і час
-        (±DEDUP_WINDOW_S) ті самі; кожен рядок журналу «гасить» не більше однієї тривоги. Дуже старі відкидаються."""
+        (±DEDUP_WINDOW_S) ті самі; кожен рядок журналу «гасить» не більше однієї тривоги. Дуже старі відкидаються.
+        surely_unwritten: копій у журналі бути не може, тож пишемо всі: схожа тривога поруч це інша ціль, а вік не важить."""
         now = self._clock()
-        fresh = [a for a in self.pending if now - a["ts"] <= MAX_PENDING_AGE_S]
+        fresh = [a for a in self.pending if surely_unwritten or now - a["ts"] <= MAX_PENDING_AGE_S]
         if len(fresh) != len(self.pending):
             log.warning("HA: %d тривог без запису старші за %.0f с, не дописую", len(self.pending) - len(fresh), MAX_PENDING_AGE_S)
-        known = self.db.execute("SELECT id, zone, level, ts FROM incidents WHERE ts >= ?",
+        known = [] if surely_unwritten else self.db.execute("SELECT id, zone, level, ts FROM incidents WHERE ts >= ?",
                                 (min((a["ts"] for a in fresh), default=0.0) - DEDUP_WINDOW_S,)).fetchall()
+        ids: list[tuple[Alert, int]] = []
         written = 0
         for a in sorted(fresh, key=lambda x: x["ts"]):
             hit = next((r for r in known if r[1] == a["zone"] and r[2] == a["level"] and abs(r[3] - a["ts"]) <= DEDUP_WINDOW_S), None)
             if hit is not None:
                 known.remove(hit)
-                a["id"] = hit[0]   # на екрані ця тривога звʼязується з уже наявним інцидентом
+                ids.append((a, hit[0]))   # на екрані ця тривога звʼязується з уже наявним інцидентом
             else:
-                a["id"] = self._insert_incident(a, failover=True)
+                ids.append((a, self._insert_incident(a, failover=not surely_unwritten)))
                 written += 1
         if written:
             self.db.commit()
-            log.warning("HA: дописано %d тривог, піднятих без чинної оренди", written)
+            log.warning("дописано %d тривог, піднятих без чинної оренди або під час збою сховища", written)
         else:
             self._end_txn()
+        for a, rid in ids:   # лише після commit: номер невдалої транзакції міг би дістатись іншій тривозі
+            a["id"] = rid
         self.pending.clear()
+        self._write_ok()
 
     def _insert_incident(self, a: Alert, *, failover: bool = False) -> int:
         return self.db.insert_id("INSERT INTO incidents (ts, track_id, level, zone, x, y, z, speed, sensors,"
@@ -263,7 +298,7 @@ class Journal:
                     self.db.execute("UPDATE incidents SET model=?, model_name=?, side=? WHERE id=? AND model IS NULL",
                                     (i["model"], i["model_name"], i["side"], a["id"]))
                 self.db.commit()
-            except (NotActiveError, FencedError, StoreError):
+            except (NotActiveError, FencedError, *STORE_ERRORS):
                 with contextlib.suppress(sqlite3.Error, StoreError):
                     self.db.rollback()
                 found = [(a, i) for a, i in found if a["id"] == 0]
@@ -293,10 +328,10 @@ class Journal:
                     self.audit.append_locked(audit)
                 self.db.commit()
             except Exception as e:   # не лише sqlite: збій запису журналу не має лишити напівтранзакцію на спільному зʼєднанні
-                if audit is None:
-                    raise
                 with contextlib.suppress(sqlite3.Error, StoreError):
                     self.db.rollback()
+                if audit is None:
+                    raise
                 raise AuditError(f"рішення не записано, журнал дій недоступний: {e}") from e
             for a in self.alerts:
                 if a["id"] == incident_id:

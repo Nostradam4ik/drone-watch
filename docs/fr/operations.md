@@ -471,6 +471,12 @@ Le tampon est borné : `max_events_per_sensor_scan` événements par capteur et 
 `bearings_truncated`), et le tableau de bord affiche un badge de surcharge. Un échec d'écriture d'un scan dans la base est compté dans
 `stats.write_errors` et journalisé.
 
+**Disque SQLite plein ou verrouillé.** Le balayage continue et l'écran reste à jour. Les nouvelles alertes restent à l'écran sans
+numéro et attendent en mémoire (les 200 plus récentes), puis sont écrites dès que la base accepte de nouveau les écritures ;
+`/api/health` indique `storage.ok: false` jusque-là : à surveiller. Entre-temps, les décisions sur les incidents et les autres
+actions journalisées sont refusées (503). Les alertes en attente sont perdues si le service redémarre avant que le disque soit
+libéré : **libérez d'abord le disque, redémarrez ensuite**. Les alertes écrites en retard n'ont pas d'enregistrement à rejouer.
+
 Sans ces plafonds, 300 événements aléatoires par capteur faisaient durer un balayage 27 s pour un `scan_dt` de 0,5 s ; avec eux, le pire
 balayage mesuré était d'environ 1,1 à 1,5 s. Après optimisation du fenêtrage (jacobienne analytique ; `S`, `S⁻¹` et `ln det S`
 calculés une fois par couple piste-capteur, et toute la ligne de coûts en une seule opération matricielle), il est d'environ
