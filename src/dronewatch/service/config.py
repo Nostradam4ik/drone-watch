@@ -300,15 +300,17 @@ class Config(Strict):
 class _Loader(yaml.SafeLoader):
     """Ключ, повторений в одному блоці, це помилка: YAML мовчки лишив би останній, і, наприклад, перші зони зникли б."""
 
-    def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict[Any, Any]:
+    def compose_mapping_node(self, anchor: Any) -> yaml.MappingNode:
+        # саме тут, поки «<<» ще не розгорнуто: далі повторне «<<» не відрізнити, а явний ключ поверх «<<» схожий на повтор
+        node: yaml.MappingNode = super().compose_mapping_node(anchor)
         seen: set[str] = set()
         for key, _ in node.value:
-            if isinstance(key, yaml.ScalarNode) and key.tag != "tag:yaml.org,2002:merge":
+            if isinstance(key, yaml.ScalarNode):
                 if key.value in seen:
                     # не ConstructorError: він друкує сам рядок файлу, а там може бути пароль
                     raise ValueError(f"«{key.value}» задано двічі (рядок {key.start_mark.line + 1})")
                 seen.add(key.value)
-        return super().construct_mapping(node, deep)
+        return node
 
 
 def _fields_at(loc: tuple[int | str, ...]) -> list[str]:

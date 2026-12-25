@@ -25,8 +25,8 @@ simulator provides the sensors), while zones and alert settings are read from th
 
 The configuration is validated at start-up: an unknown sensor type, duplicate ids, a negative range, missing zones, or no radar
 (when there are not two bearing sensors either) produce a clear error instead of a silent failure. So do an unknown field (a typo; the
-message suggests the closest name), a key given twice in one block, NaN or infinity, and a zone `center` that is not exactly two
-numbers. A file with leftover unknown fields that older versions ignored must be cleaned up before the upgrade.
+message suggests the closest name), a key (or a YAML merge `<<`) given twice in one block, NaN or infinity, and a zone `center`
+that is not exactly two numbers. A file with leftover unknown fields that older versions ignored must be cleaned up before the upgrade.
 
 ## Interface languages
 

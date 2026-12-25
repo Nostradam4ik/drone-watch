@@ -83,6 +83,22 @@ def test_yaml_anchors_and_merge_still_work(tmp_path):
     assert [(z.name, z.radius_m) for z in zones] == [("a", 9), ("b", 9)]
 
 
+def test_repeated_merge_is_refused(tmp_path):
+    """Другий «<<» в одному блоці мовчки замінив би перший: зони з нього зникли б."""
+    text = yaml.safe_dump({k: v for k, v in GOOD.items() if k != "zones"}) + (
+        "<<: {zones: [{name: a, radius_m: 9, level: WARNING}]}\n"
+        "<<: {zones: [{name: b, radius_m: 9, level: WARNING}]}\n")
+    with pytest.raises(SystemExit, match="«<<» задано двічі"):
+        load(tmp_path, text)
+
+
+def test_override_of_a_merged_key_is_not_a_repeat(tmp_path):
+    """Явний ключ поверх «<<» це звичайний YAML, навіть коли такий блок сам іде в інший «<<» і будується вдруге."""
+    text = yaml.safe_dump({k: v for k, v in GOOD.items() if k != "zones"}) + (
+        "zones:\n- &a {name: a, radius_m: 9, level: WARNING}\n- &b {<<: *a, name: b}\n- {<<: *b, name: c, radius_m: 7}\n- {<<: [*b, *a], name: d}\n")
+    assert [(z.name, z.radius_m) for z in load(tmp_path, text).zones] == [("a", 9), ("b", 9), ("c", 7), ("d", 9)]
+
+
 @pytest.mark.parametrize("text", ["- 1\n- 2\n", "просто текст\n", "5: x\n", "[a]: 1\n", "? [a, b]\n: 1\n"])
 def test_not_a_config_at_all_is_a_clear_error(tmp_path, text):
     with pytest.raises(SystemExit):
