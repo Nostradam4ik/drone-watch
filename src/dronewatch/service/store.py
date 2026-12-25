@@ -24,6 +24,9 @@ class StoreError(Exception):
         self.sqlstate = sqlstate
 
 
+STORE_ERRORS = (StoreError, sqlite3.Error)   # збій сховища будь-якого виду: SQLite (повний диск, чужий замок) піднімає свої винятки
+
+
 class Db(Protocol):
     dialect: Literal["sqlite", "postgres"]
 
