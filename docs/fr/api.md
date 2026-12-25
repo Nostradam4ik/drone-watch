@@ -25,7 +25,9 @@ En `mode: live`, il n'y a pas de simulateur ; les événements arrivent sur `POS
 
 La configuration est validée au démarrage : un type de capteur inconnu, des identifiants en double, une portée négative, des
 zones manquantes ou l'absence de radar (sans deux capteurs de relèvement) produisent une erreur claire plutôt qu'une panne
-silencieuse.
+silencieuse. Il en va de même pour un champ inconnu (faute de frappe ; le message propose le nom le plus proche), une clé répétée
+dans un même bloc, NaN ou l'infini, et un `center` de zone qui n'a pas exactement deux nombres. Un fichier contenant des champs
+inconnus, que les versions précédentes ignoraient, doit être nettoyé avant la mise à jour.
 
 ## Langues de l'interface
 
