@@ -7,6 +7,7 @@ import { initLayout, initTabs, listenPanels } from "./layout.js";
 import { initMap, toLL } from "./map.js";
 import { render, renderCatalog } from "./panels.js";
 import { startReplay } from "./replay.js";
+import { soundStale } from "./sound.js";
 
 // ---------- історія AI-чату: переживає перезавантаження (зміну мови, F5) до закриття вкладки ----------
 // Лежить у sessionStorage з імʼям користувача: чужу не показуємо, а вихід і сторінка входу (туди веде й прострочена сесія)
@@ -55,11 +56,22 @@ function restoreChat() {
   }
 }
 
+// Сервіс ще стартує чи мережі немає: пробуємо, доки не вийде, інакше сторінка лишилась би порожньою назавжди
+async function load(path, field) {
+  for (;;) {
+    try {
+      const data = await api(path);
+      if (data && data[field] !== undefined) return data;
+    } catch (err) { if (err instanceof LoginRequired) throw err; }
+    await new Promise(done => setTimeout(done, 2000));
+  }
+}
+
 async function start() {
-  S.cfg = await api("/api/config");
+  S.cfg = await load("/api/config", "sensors");
   const mode = document.getElementById("mode");
   mode.textContent = S.cfg.demo ? t("mode.demo") : t("mode.live"); mode.className = "chip " + (S.cfg.demo ? "" : "live");
-  S.me = await api("/api/me");
+  S.me = await load("/api/me", "role");
   if (S.me.auth) {   // без автентифікації (демо) ні імені, ні кнопки виходу
     document.getElementById("who-name").textContent = S.me.user + " (" + (ROLE_TEXT[S.me.role] || S.me.role) + ")";
     document.getElementById("who").hidden = document.getElementById("logout").hidden = false;
@@ -122,16 +134,48 @@ document.getElementById("ai-form").addEventListener("submit", async e => {
   }
 });
 
+// ---------- звʼязок із сервером ----------
+// Відкритий WebSocket ще не означає живих даних: мережа може зникнути без закриття зʼєднання, а цикл сканів зупинитись.
+// Тому свіжість міряємо за останнім показаним кадром. Немає кадрів довше за межу: червоний банер і нове зʼєднання.
+const STALE_MIN_MS = 3000, STALE_SCANS = 6, RETRY_MS = 10000;
+let socket = null, lastTry = 0, lastFrame = performance.now(), stale = false;
+
+function showConnection() {
+  const conn = document.getElementById("conn"), idle = performance.now() - lastFrame;
+  const now = idle > Math.max(STALE_MIN_MS, STALE_SCANS * 1000 * ((S.cfg && S.cfg.scan_dt) || 0));
+  if (now !== stale) {
+    stale = now;
+    document.getElementById("stale").hidden = !stale;
+    document.body.classList.toggle("stale", stale);
+    if (stale && !PANEL) soundStale();
+  }
+  const open = socket !== null && socket.readyState === WebSocket.OPEN;
+  conn.textContent = stale ? t("conn.stale", { n: Math.round(idle / 1000) }) : open ? t("conn.on") : t("conn.off");
+  conn.className = "chip " + (open && !stale ? "live" : "off");
+}
+
 function connect() {
-  const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
-  const conn = document.getElementById("conn");
-  ws.onopen = () => { conn.textContent = t("conn.on"); conn.className = "chip live"; ws.send("hi"); };
-  ws.onmessage = e => render(JSON.parse(e.data));
+  const old = socket;
+  const ws = socket = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
+  lastTry = performance.now();
+  if (old) old.close();   // його події далі не слухаємо: зʼєднання, що зависло, може закриватись хвилинами
+  ws.onopen = () => { if (ws === socket) { showConnection(); ws.send("hi"); } };
+  ws.onmessage = e => {
+    if (ws !== socket) return;
+    render(JSON.parse(e.data));
+    lastFrame = performance.now();   // після render: кадр, який не вдалося показати, свіжим не вважаємо
+    if (stale) showConnection();
+  };
   ws.onclose = async () => {
-    conn.textContent = t("conn.off"); conn.className = "chip off";
+    if (ws !== socket) return;
+    showConnection();
     // Сервер закриває WebSocket і коли сесія скінчилась: тоді перепідключатись марно, потрібно знову увійти
     try { await api("/api/me"); } catch (e) { if (e instanceof LoginRequired) return; }   // мережева помилка: пробуємо знову
-    setTimeout(connect, 2000);
+    setTimeout(() => { if (ws === socket) connect(); }, 2000);
   };
 }
+setInterval(() => {
+  showConnection();
+  if (stale && socket && performance.now() - lastTry > RETRY_MS) connect();
+}, 500);
 start();

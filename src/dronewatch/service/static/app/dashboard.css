@@ -180,10 +180,12 @@ h2.hd-sensors .linkbtn.on { background: var(--sensor); color: #04100d; border-co
 .sensor .del { margin-left: 8px; width: 20px; height: 20px; padding: 0; line-height: 1; background: none; color: var(--muted);
                border: 1px solid var(--line); border-radius: 3px; cursor: pointer; flex: none; }
 .sensor .del:hover { color: var(--crit); border-color: var(--crit); }
+header #stale { background: var(--crit); color: #fff; font-weight: 700; }
+body.stale #map, body.stale #tracks { filter: grayscale(1) opacity(.45); }   /* застигла картина не має виглядати живою */
 #noradar { flex: 1 0 100%; background: #ffb86b14; border: 1px solid var(--warn); border-radius: 3px; color: var(--warn);
            padding: 7px 12px; font: 12px var(--face-data); }
 #noradar[hidden] { display: none; }
-#degraded, #terrain-warn { flex: 1 0 100%; background: #ff386318; border: 1px solid var(--crit); border-radius: 3px; color: var(--crit);
+#stale, #degraded, #terrain-warn { flex: 1 0 100%; background: #ff386318; border: 1px solid var(--crit); border-radius: 3px; color: var(--crit);
             padding: 7px 12px; font: 12px var(--face-data); }
 
 #tracks { max-height: 36vh; overflow-y: auto; border-top: 1px solid var(--line); }
@@ -266,7 +268,7 @@ h2 .detach { padding: 2px 8px; font-size: 13px; line-height: 1; }
 /* Відкріплене вікно (/panel/alerts, /panel/tracks): лише одна панель на весь екран. Решта розмітки лишається в DOM,
    бо render() пише в неї за id, тож код малювання один на обидва вікна. */
 body.panel { grid-template-rows: auto 1fr; }
-body.panel #mapwrap, body.panel #splitter, body.panel .detach, body.panel header > :not(.brand):not(#conn):not(.spacer) { display: none; }
+body.panel #mapwrap, body.panel #splitter, body.panel .detach, body.panel header > :not(.brand):not(#conn):not(#stale):not(.spacer) { display: none; }
 body.panel main { grid-template-columns: 1fr; }
 body.panel main { min-height: 0; }
 body.panel aside { display: block; border: 0; overflow-y: auto; height: 100%; }

@@ -94,6 +94,17 @@ replay:
   retention_days: 30
 ```
 
+## Alarm sounds and a frozen screen
+
+Browsers allow sound only after a click on the page; the header button shows the state. Each new alert sounds once, and a repeated
+`CRITICAL` alert sounds again. A dive sounds too. Friendly targets are silent. A target with **unknown** affiliation sounds in a
+`CRITICAL` zone and in a dive, but not in a `WARNING` zone: there it is usually a bird, so only the card and the notification
+appear. A hostile target also sounds as soon as its track is in a zone, before the alert. At most one signal plays per second; a
+signal that falls into that second plays with the next frame.
+
+If no frame arrives for 3 seconds (or 6 scans, if that is longer), a red banner says that there is no live data, the map turns
+grey, one soft signal plays and the page opens a new connection. An open connection alone does not count as live.
+
 ## Impact prediction
 
 While a target is diving, its card names the zone of the predicted impact point (or says it is outside the zones), with a

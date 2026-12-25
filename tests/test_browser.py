@@ -13,6 +13,7 @@
 import itertools
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -108,6 +109,15 @@ def browser() -> Iterator[Any]:
         b.close()
 
 
+# Кадри шле тест, і між ними минає скільки завгодно часу. Сторож свіжості (setInterval раз на 500 мс у main.js) тут вважав би
+# це обривом: показав би банер, подав сигнал і змінив зʼєднання. Його перевіряють окремі тести, з watch=True.
+NO_STALE_WATCH = """(() => {
+    const real = window.setInterval;
+    window.setInterval = (fn, ms, ...args) => ms === 500 ? 0 : real(fn, ms, ...args);
+})()"""
+OPENED = re.compile("на звʼязку|даних немає")   # друге: сторінка відкривалась довше за межу свіжості, а кадрів ще не було
+
+
 class Dashboard:
     """Відкрита сторінка дашборда з підміненим WebSocket. push() шле кадр стану так, ніби його надіслав сервер."""
 
@@ -129,6 +139,13 @@ class Dashboard:
         return {"type": "state", "t": 12.0, "tracks": tracks or [], "stats": stats,
                 "calibration": {"done": True, "note": "тест"}, "sensors": sensors, "layout_rev": self.cfg.get("layout_rev", 0),
                 "tentative": 1, "alerts": alerts or [], "mqtt": None, **extra}
+
+
+def wait_for_socket(d: Dashboard) -> None:
+    deadline = time.time() + 15
+    while d.ws is None and time.time() < deadline:
+        d.page.wait_for_timeout(50)
+    assert d.ws is not None, "сторінка не відкрила WebSocket"
 
 
 def track(tid: int, level: str = "NONE", side: str = "unknown", **kw: Any) -> dict[str, Any]:
@@ -177,9 +194,11 @@ def dash_as(server: dict[str, Any], browser: Any) -> Iterator[Any]:
     """dash_as(role) відкриває дашборд користувачем із цією роллю, WebSocket підмінено (кадри шле тест)."""
     ctxs: list[Any] = []
 
-    def make(role: str) -> Dashboard:
+    def make(role: str, watch: bool = False) -> Dashboard:
         ctx = browser.new_context(reduced_motion="reduce", viewport={"width": 1400, "height": 900}, locale=UK)
         ctxs.append(ctx)
+        if not watch:
+            ctx.add_init_script(NO_STALE_WATCH)
         page = ctx.new_page()
         errors = watch_errors(page)
         assert sign_in(page, server["base"], role) == 200
@@ -190,7 +209,8 @@ def dash_as(server: dict[str, Any], browser: Any) -> Iterator[Any]:
             d.ws = ws
         page.route_web_socket("**/ws", on_ws)
         page.goto(server["base"] + "/")
-        expect(page.locator("#conn")).to_have_text("на звʼязку")
+        expect(page.locator("#conn")).to_have_text(OPENED)
+        wait_for_socket(d)
         return d
     yield make
     for c in ctxs:
@@ -750,7 +770,7 @@ def open_panel(dash: Dashboard, name: str) -> Dashboard:
         panel.ws = ws
     page.route_web_socket("**/ws", on_ws)
     page.goto(dash.page.url.split("/")[0] + "//" + dash.page.url.split("/")[2] + "/panel/" + name)
-    expect(page.locator("#conn")).to_have_text("на звʼязку")
+    wait_for_socket(panel)
     return panel
 
 
@@ -912,6 +932,7 @@ ALL_TEXT = """() => {
 def open_in(server: dict[str, Any], browser: Any, locale: str, role: str = "operator") -> tuple[Any, Dashboard]:
     """Дашборд у браузері з такою мовою; WebSocket підмінено, кадри шле тест."""
     ctx = browser.new_context(reduced_motion="reduce", viewport={"width": 1400, "height": 900}, locale=locale)
+    ctx.add_init_script(NO_STALE_WATCH)
     page = ctx.new_page()
     errors = watch_errors(page)
     assert sign_in(page, server["base"], role) == 200
@@ -922,7 +943,7 @@ def open_in(server: dict[str, Any], browser: Any, locale: str, role: str = "oper
         d.ws = ws
     ctx.route_web_socket("**/ws", on_ws)
     page.goto(server["base"] + "/")
-    expect(page.locator("#conn")).to_have_class("chip live")
+    wait_for_socket(d)
     return ctx, d
 
 
@@ -1357,3 +1378,117 @@ def test_a_lost_radar_uses_the_failure_banner_not_the_no_radar_one(dash):
     dash.push(dash.state(sensors=sensor_frame(radar1="LOST", rf1="OK")))
     expect(dash.page.locator("#degraded")).to_contain_text("без радара")
     expect(dash.page.locator("#noradar")).to_be_hidden()
+
+
+# ---------- звук і застиглий екран ----------
+CRITICAL_TONES, DIVE_TONES, SOFT_TONE = [880, 660, 880, 660], [1400, 1150, 950, 780], [620]
+
+
+def listen(dash: Dashboard) -> Any:
+    """Дозволяє звук справжнім кліком і повертає функцію: які тони пролунали від минулого виклику."""
+    dash.page.evaluate("""() => {
+        window.tones = [];
+        const set = AudioParam.prototype.setValueAtTime;
+        AudioParam.prototype.setValueAtTime = function(value, time) {
+            if (value > 1) window.tones.push(value);
+            return set.call(this, value, time);
+        };
+    }""")
+    dash.push(dash.state(tracks=[track(99)]))   # перший кадр завжди мовчить
+    dash.page.locator("#tbody tr").first.click()
+    expect(dash.page.locator("#sound")).to_contain_text("увімк")
+
+    clock = itertools.count(1000)
+
+    def tones(*frames: dict[str, Any]) -> list[float]:
+        dash.page.wait_for_timeout(1100)   # сигнали йдуть не частіше одного за секунду
+        dash.page.evaluate("window.tones = []")
+        for frame in frames:
+            shown = next(clock)
+            dash.push({**frame, "t": float(shown)})
+        expect(dash.page.locator("#s-t")).to_have_text(str(shown))   # останній кадр уже показано, отже й озвучено
+        return list(dash.page.evaluate("window.tones"))
+    return tones
+
+
+def test_an_unidentified_target_sounds_in_the_critical_zone_but_not_in_the_buffer(dash):
+    tones = listen(dash)
+    buffer, critical = alert(1, 5, "WARNING"), alert(2, 5)
+    assert tones(dash.state([track(5, "WARNING")], [buffer])) == []
+    assert tones(dash.state([track(5, "CRITICAL")], [critical, buffer])) == CRITICAL_TONES
+    assert tones(dash.state([track(5, "CRITICAL")], [critical, buffer])) == [], "та сама тривога звучить один раз"
+    assert tones(dash.state([track(5, "CRITICAL", diving=True)], [critical, buffer])) == DIVE_TONES
+
+
+def test_a_friendly_target_makes_no_sound(dash):
+    tones = listen(dash)
+    assert tones(dash.state([track(6, "CRITICAL", "friend", diving=True)], [alert(3, 6, side="friend")])) == []
+
+
+@pytest.mark.parametrize("side", ["enemy", "unknown"])
+def test_a_repeated_critical_alert_sounds_again(dash, side):
+    tones = listen(dash)
+    first, again = alert(4, 7, side=side), alert(5, 7, side=side)
+    assert tones(dash.state([track(7, "CRITICAL", side)], [first])) == CRITICAL_TONES
+    assert tones(dash.state([track(7, "NONE", side)], [first])) == []
+    assert tones(dash.state([track(7, "CRITICAL", side)], [again, first])) == CRITICAL_TONES
+
+
+def test_an_enemy_heard_before_its_alert_is_not_announced_twice(dash):
+    tones = listen(dash)
+    assert tones(dash.state([track(8, "CRITICAL", "enemy")])) == CRITICAL_TONES
+    assert tones(dash.state([track(8, "CRITICAL", "enemy")], [alert(6, 8, side="enemy")])) == []
+
+
+def test_an_alarm_right_after_another_one_is_delayed_not_lost(dash):
+    tones = listen(dash)
+    enemy, critical = track(9, "WARNING", "enemy"), alert(7, 10)
+    frame = dash.state([enemy, track(10, "CRITICAL")], [critical])
+    assert tones(dash.state([enemy]), frame) == SOFT_TONE, "ще триває секунда після попереднього сигналу"
+    assert tones(frame) == CRITICAL_TONES
+
+
+def test_a_friendly_alert_sounds_once_the_target_stops_being_friendly(dash):
+    tones, old = listen(dash), alert(8, 11, side="friend")
+    assert tones(dash.state([track(11, "CRITICAL", "friend")], [old])) == []
+    assert tones(dash.state([track(11, "CRITICAL", "unknown")], [old])) == CRITICAL_TONES
+
+
+def test_a_frozen_screen_says_so_and_recovers_with_the_next_frame(dash_as):
+    dash = dash_as("operator", watch=True)
+    page, banner = dash.page, dash.page.locator("#stale")
+    dash.push(dash.state([track(1)]))
+    expect(page.locator("#tbody tr")).to_have_count(1)
+    first = dash.ws
+    expect(banner).to_be_visible(timeout=6_000)   # зʼєднання відкрите, але кадрів немає
+    expect(page.locator("#conn")).to_contain_text("даних немає")
+    expect(page.locator("#conn")).to_have_class("chip off")
+    deadline = time.time() + 12
+    while dash.ws is first and time.time() < deadline:
+        page.wait_for_timeout(200)
+    assert dash.ws is not first, "зʼєднання, що мовчить, має бути замінене новим"
+    dash.push(dash.state([track(1), track(2)]))
+    expect(banner).to_be_hidden()
+    expect(page.locator("#conn")).to_have_text("на звʼязку")
+    expect(page.locator("#tbody tr")).to_have_count(2)
+    assert not dash.errors, "\n".join(dash.errors)
+
+
+def test_a_detached_panel_also_shows_the_frozen_banner(dash_as):
+    dash = dash_as("operator", watch=True)
+    panel = open_panel(dash, "alerts")
+    expect(panel.page.locator("#stale")).to_be_visible(timeout=6_000)
+
+
+def test_the_page_starts_by_itself_when_the_service_comes_up_later(server, browser):
+    ctx = browser.new_context(locale=UK)
+    page = ctx.new_page()
+    assert sign_in(page, server["base"], "operator") == 200
+    down = [True]
+    page.route("**/api/config", lambda r: r.fulfill(status=503, json={"detail": "недоступно"}) if down[0] else r.continue_())
+    page.goto(server["base"] + "/")
+    expect(page.locator("#stale")).to_be_visible(timeout=6_000)
+    down[0] = False
+    expect(page.locator("#conn")).to_have_text("на звʼязку", timeout=10_000)
+    expect(page.locator("#stale")).to_be_hidden(timeout=10_000)
+    ctx.close()
