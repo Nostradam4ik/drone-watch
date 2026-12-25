@@ -156,7 +156,7 @@ class RedisEventRelay:
     def _decode(data: Any) -> list[dict[str, Any]]:
         try:
             parsed = json.loads(data)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, RecursionError):
             return []
         if not isinstance(parsed, list) or len(parsed) > MAX_RELAY_EVENTS:
             return []

@@ -143,6 +143,10 @@ instead of 28. Two close tracks are kept apart only while one sensor gives both 
 sent twice does not count, but two reports of one target that differ slightly would), so one track can still stand for
 two targets: do not count drones from the picture without a radar. The figures in the paragraph above were measured before this change.
 
+**Range without a radar.** Two crossing bearings start a track as far as the `max_range` of both sensors, so set `max_range` to what
+the sensor really hears. Earlier versions stopped at 2500 m whatever the sensor. The position of a far target is rough: with sensors
+1 km apart, hundreds of metres at 5 km.
+
 **Heartbeat.** Without it, "the sky is empty" and "the sensor is dead" look the same. So every sensor should send
 `{"sensor_id": "radar1", "heartbeat": true}` on every scan (HTTP or MQTT), even when it sees nothing. A sensor without a
 heartbeat also works, but may appear `LOST` in a quiet period, and a scan in which the radar said nothing at all does not count

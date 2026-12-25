@@ -8,7 +8,7 @@ import pytest
 from dronewatch.service import config
 from dronewatch.service.app import build_engine
 from dronewatch.service.audit import AuditEntry
-from dronewatch.service.engine import PG_WRITE_WAIT_S, Engine, Zone
+from dronewatch.service.engine import WRITE_WAIT_S, Engine, Zone
 from dronewatch.service.replay import ReplayOptions
 from test_ha_engine import rows, run_until_alert
 from test_identification import Clock, make_engine
@@ -87,7 +87,7 @@ def test_stuck_audit_append_does_not_stop_scans(tmp_path):
 
 
 def test_healthy_db_returns_ids_from_tick(tmp_path):
-    eng = build(tmp_path, write_wait_s=None)   # SQLite на одному вузлі: tick чекає запис до кінця, як і раніше
+    eng = build(tmp_path, write_wait_s=None)   # без обмеження tick чекає запис до кінця
     seen: list[int] = []
     real_tick = eng.tick
 
@@ -152,12 +152,12 @@ def test_review_of_unsaved_alert_finds_nothing(tmp_path):
     eng.close()
 
 
-@pytest.mark.parametrize(("backend", "expected"), [("sqlite", None), ("postgres", PG_WRITE_WAIT_S)])
-def test_service_bounds_the_wait_only_for_postgres(backend, expected):
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+def test_service_bounds_the_wait(backend):
     cfg = config.Config(mode="demo")
     cfg = cfg.model_copy(update={"storage": cfg.storage.model_copy(update={"backend": backend})})
     eng = build_engine(cfg, list(make_engine(Clock()).sensors.values()), ":memory:")
-    assert eng.write_wait_s == expected
+    assert eng.write_wait_s == WRITE_WAIT_S
 
 
 def test_write_error_is_counted_even_when_the_scan_did_not_wait(tmp_path):
