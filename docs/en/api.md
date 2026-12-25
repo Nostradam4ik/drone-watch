@@ -24,7 +24,9 @@ In `mode: live` there is no simulator; events arrive at `POST /api/events`. In `
 simulator provides the sensors), while zones and alert settings are read from the file.
 
 The configuration is validated at start-up: an unknown sensor type, duplicate ids, a negative range, missing zones, or no radar
-(when there are not two bearing sensors either) produce a clear error instead of a silent failure.
+(when there are not two bearing sensors either) produce a clear error instead of a silent failure. So do an unknown field (a typo; the
+message suggests the closest name), a key (or a YAML merge `<<`) given twice in one block, NaN or infinity, and a zone `center`
+that is not exactly two numbers. A file with leftover unknown fields that older versions ignored must be cleaned up before the upgrade.
 
 ## Interface languages
 
@@ -151,6 +153,10 @@ This does not make the picture trustworthy. In another simulation (three RF dete
 instead of 28. Two close tracks are kept apart only while one sensor gives both of them different bearings in the same scan (the same bearing
 sent twice does not count, but two reports of one target that differ slightly would), so one track can still stand for
 two targets: do not count drones from the picture without a radar. The figures in the paragraph above were measured before this change.
+
+**Range without a radar.** Two crossing bearings start a track as far as the `max_range` of both sensors, so set `max_range` to what
+the sensor really hears. Earlier versions stopped at 2500 m whatever the sensor. The position of a far target is rough: with sensors
+1 km apart, hundreds of metres at 5 km.
 
 **Heartbeat.** Without it, "the sky is empty" and "the sensor is dead" look the same. So every sensor should send
 `{"sensor_id": "radar1", "heartbeat": true}` on every scan (HTTP or MQTT), even when it sees nothing. A sensor without a

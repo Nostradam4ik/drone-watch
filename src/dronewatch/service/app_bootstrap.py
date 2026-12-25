@@ -21,7 +21,7 @@ from dronewatch.service.dashboard_auth import (
 )
 from dronewatch.service.dashboard_web import DashboardAccess
 from dronewatch.service.demo import DemoSource, make_sensors
-from dronewatch.service.engine import PG_WRITE_WAIT_S, Engine, Zone
+from dronewatch.service.engine import WRITE_WAIT_S, Engine, Zone
 from dronewatch.service.mqtt_in import MqttIngest
 from dronewatch.service.occlusion import Buildings, LineOfSight, load_trees
 from dronewatch.service.pg_lease import PgLeaseStore
@@ -46,7 +46,7 @@ def build_engine(cfg: config.Config, sensors: list[Sensor], db_path: str, zones:
                   origin=(cfg.origin.lat, cfg.origin.lon),
                   replay=ReplayOptions(cfg.replay.before_s, cfg.replay.after_s, cfg.replay.step_s, cfg.replay.retention_days)
                   if cfg.replay.enabled else None, standby=standby, terrain=terrain, terrain_error=terrain_error,
-                  write_wait_s=PG_WRITE_WAIT_S if cfg.storage.backend == "postgres" else None)
+                  write_wait_s=WRITE_WAIT_S)
 
 
 def build_mqtt(cfg: config.Config, engine: Engine) -> MqttIngest | None:

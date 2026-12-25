@@ -273,9 +273,9 @@ class Tracker:
         if abs(np.linalg.det(A)) < 0.15:  # майже паралельні промені: геометрія погана
             return None
         k = np.linalg.solve(A, s2.pos[:2] - s1.pos[:2])
-        if k[0] < 0 or k[1] < 0 or k[0] > 2500 or k[1] > 2500:
-            return None
-        if k[0] > s1.max_range or k[1] > s2.max_range:
+        # Далі межа одна: дальність самого датчика. Менша стала шкодить: пеленги далекої цілі, не маючи свого треку, сходяться
+        # в хибні цілі ближче (замір на RF 6 км: удвічі більше хибних тривог).
+        if k[0] < 0 or k[1] < 0 or k[0] > s1.max_range or k[1] > s2.max_range:
             return None
         xy = s1.pos[:2] + k[0] * d1
         P = np.diag([60 ** 2, 60 ** 2, ALT_SIGMA ** 2] + [15 ** 2] * 3)
