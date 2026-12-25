@@ -57,6 +57,7 @@ function newAlarms(msg) {
     current.add(key);
     if (heard.has(key) || side === "friend") continue;   // «свій» лишається неврахованим: якщо мітка зміниться, тривога прозвучить
     heard.add(key);
+    if (a.restored || a.quiet) continue;   // стара тривога повернулась у список: це не нова подія
     if (!kind || (side !== "enemy" && kind === "warning")) continue;
     if (sounded[kind].get(a.track_id) !== false) loudest = louder(loudest, kind);
     sounded[kind].set(a.track_id, true);

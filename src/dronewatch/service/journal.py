@@ -7,7 +7,7 @@ import logging
 import sqlite3
 import threading
 from collections.abc import Callable, Container, Mapping
-from typing import Any, TypedDict
+from typing import Any, NotRequired, TypedDict
 
 from dronewatch.service.audit import AuditEntry, AuditError, AuditLog
 from dronewatch.service.ha import FencedError, NotActiveError
@@ -23,6 +23,12 @@ VALID_REVIEW_STATUSES: tuple[str, ...] = ("new", "confirmed", "dismissed")
 MAX_REVIEW_NOTE = 500
 MAX_PENDING_AGE_S = 3600.0   # тривога без запису старша за це при підвищенні не дописується (на екрані вона давно була)
 DEDUP_WINDOW_S = 10.0   # той самий інцидент у лідера й резерву: та сама зона й рівень, час у межах стільки секунд
+KEEP_RECENT, KEEP_OPEN = 200, 200   # тривог у памʼяті: найновіші + старіші нерозглянуті CRITICAL
+SHOW_RECENT, SHOW_OPEN = 30, 50     # те саме в кадрі для екрана; решту нерозглянутих рахує alerts_hidden
+RESTORE_S = 86400.0   # після старту на екран вертаються тривоги за добу; старіші лишаються в журналі
+NO_NUMBER_S = 60.0   # тривогу без номера, старшу за це, при підвищенні замінюють рядки журналу
+_CARD = ("id, ts, track_id, level, zone, x, y, z, speed, sensors, model, model_name, COALESCE(side,'unknown'), "
+         "COALESCE(status,'new'), reviewed_by, reviewed_at, review_note")
 MAX_PENDING = 200   # тривог, піднятих без чинної оренди, що чекають запису (найновіші)
 
 
@@ -42,6 +48,13 @@ class Alert(TypedDict):
     reviewed_by: str | None
     reviewed_at: float | None
     review_note: str | None
+    restored: NotRequired[bool]   # прочитана з журналу: номер треку з іншого сеансу, з живими цілями не повʼязана
+    quiet: NotRequired[bool]      # лише в кадрі: стара, ще не розглянута; екран показує її без сигналу
+
+
+def _keep(alerts: list[Alert], recent: int) -> tuple[list[Alert], list[Alert]]:
+    """(найновіші, старіші за них нерозглянуті CRITICAL). Нові тривоги не мають виштовхувати загрозу, якої ніхто не розглянув."""
+    return alerts[:recent], [a for a in alerts[recent:] if a["level"] == "CRITICAL" and a["status"] == "new"]
 
 
 def open_db(target: "str | Store") -> Db:
@@ -94,13 +107,16 @@ class Journal:
         # HA: резерв працює на :memory:, тож його побічні ефекти нешкідливі; справжній файл відкриває activate()
         self.active = not standby
         self.epoch: int | None = None
-        self.alerts: list[Alert] = []           # в памʼяті останні; повний журнал у SQLite
+        self.alerts: list[Alert] = []           # в памʼяті останні й нерозглянуті; повний журнал у SQLite
+        self._alerts_lock = threading.Lock()    # на підміну списку: show() іде зі скану, restore() з потоку підвищення
         self.pending: list[Alert] = []   # тривоги, підняті без чинної оренди: записуються при підвищенні (failover=1)
         self.write_failures = 0   # невдалі спроби запису в SQLite; Engine переносить їх у stats.write_errors
         self._sqlite_down = False   # останній запис тривог у SQLite не вдався (для PostgreSQL це знає GuardedDb)
         self.db = open_db(":memory:" if standby else db_path)
         self.replay = ReplayRecorder(self.db, replay) if replay is not None else None   # None: відтворення вимкнено
         self.audit = AuditLog(self.db, self.db_lock)   # той самий файл БД; append бере замок, тож під замком лише append_locked
+        if not standby:
+            self.restore()
 
     @property
     def healthy(self) -> bool:
@@ -134,6 +150,7 @@ class Journal:
         self._flush_pending()
         self.active, self.epoch = True, epoch
         old.close()
+        self.restore()
 
     def deactivate(self) -> None:
         if not self.active and self.epoch is None:
@@ -196,7 +213,55 @@ class Journal:
 
     def show(self, new_alerts: list[Alert]) -> None:
         """Тривоги в памʼяті (їх бачить дашборд) ще до запису: екран не чекає на сховище."""
-        self.alerts = (new_alerts[::-1] + self.alerts)[:200]
+        with self._alerts_lock:
+            recent, still_open = _keep(new_alerts[::-1] + self.alerts, KEEP_RECENT)
+            self.alerts = recent + still_open[:KEEP_OPEN]
+
+    def frame(self) -> dict[str, Any]:
+        """Тривоги для екрана: найновіші, а за ними старіші нерозглянуті CRITICAL. Скільки їх не вмістилось, каже alerts_hidden."""
+        recent, still_open = _keep(self.alerts, SHOW_RECENT)
+        return {"alerts": recent + [{**a, "quiet": True} for a in still_open[:SHOW_OPEN]],
+                "alerts_hidden": max(0, len(still_open) - SHOW_OPEN)}
+
+    def restore(self) -> None:
+        """Після старту чи підвищення повертає на екран те, що є в журналі. Лише читає; збій читання роботі не заважає."""
+        try:
+            stored = self._stored_alerts()
+            decided = self._decisions([a["id"] for a in self.alerts if a["id"]])
+            self._end_txn()
+        except STORE_ERRORS as e:
+            with contextlib.suppress(*STORE_ERRORS):
+                self.db.rollback()
+            log.error("не вдалося повернути на екран тривоги з журналу (%s): вони лишаються в журналі", e)
+            return
+        now = self._clock()
+        with self._alerts_lock:
+            mine = [a for a in self.alerts if a["id"] or now - a["ts"] <= NO_NUMBER_S]
+            for a in mine:
+                if a["id"] in decided:   # рішення могли ухвалити на іншому вузлі
+                    a["status"], a["reviewed_by"], a["reviewed_at"], a["review_note"] = decided[a["id"]]
+            have = {a["id"] for a in mine}
+            merged = sorted(mine + [a for a in stored if a["id"] not in have], key=lambda a: a["ts"], reverse=True)
+            recent, still_open = _keep(merged, KEEP_RECENT)
+            self.alerts = recent + still_open[:KEEP_OPEN]
+
+    def _stored_alerts(self) -> list[Alert]:
+        since = self._clock() - RESTORE_S
+        rows = {}
+        for where, limit in (("", SHOW_RECENT), ("AND level = 'CRITICAL' AND COALESCE(status,'new') = 'new'", KEEP_OPEN)):
+            for r in self.db.execute(f"SELECT {_CARD} FROM incidents WHERE ts >= ? {where} ORDER BY id DESC LIMIT ?",
+                                     (since, limit)).fetchall():
+                rows[r[0]] = r
+        return [{"id": r[0], "ts": r[1], "track_id": r[2], "level": r[3], "zone": r[4], "pos": [r[5], r[6], r[7]], "speed": r[8],
+                 "sensors": r[9].split(",") if r[9] else [], "model": r[10], "model_name": r[11], "side": r[12], "status": r[13],
+                 "reviewed_by": r[14], "reviewed_at": r[15], "review_note": r[16], "restored": True} for r in rows.values()]
+
+    def _decisions(self, ids: list[int]) -> dict[int, tuple[Any, ...]]:
+        if not ids:
+            return {}
+        rows = self.db.execute("SELECT id, COALESCE(status,'new'), reviewed_by, reviewed_at, review_note FROM incidents "
+                               f"WHERE id IN ({','.join('?' * len(ids))})", ids).fetchall()
+        return {r[0]: tuple(r[1:]) for r in rows}
 
     def record(self, new_alerts: list[Alert]) -> None:
         """Записує нові тривоги (кожній ставить id); якщо писати не можна, лишає їх у pending."""
@@ -286,7 +351,8 @@ class Journal:
         Тривога без запису (pending) отримує модель лише в памʼяті й піде в журнал уже з нею. Якщо запис у журнал зараз
         неможливий (не лідер, інший epoch, сховище лежить), тривога лишається без моделі, спроба повториться в наступному скані.
         named: номери треків, про модель яких щось відомо; identity: що саме відомо."""
-        todo = {id(a): a for a in (*self.alerts, *self.pending) if a["model"] is None and a["track_id"] in named}
+        todo = {id(a): a for a in (*self.alerts, *self.pending)
+                if a["model"] is None and a["track_id"] in named and not a.get("restored")}
         found = [(a, ident) for a in todo.values() if (ident := identity(a["track_id"]))["model"] is not None]
         if not found:
             return

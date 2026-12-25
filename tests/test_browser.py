@@ -510,7 +510,7 @@ def test_alerts_unreviewed_first_with_counter(dash):
     cards = dash.page.locator("#alerts .alert")
     expect(cards).to_have_count(4)
     ids = [cards.nth(i).locator(".rv").get_attribute("data-id") for i in range(4)]
-    assert ids == ["11", "13", "10", "12"]   # без рішення вгорі, далі в порядку сервера
+    assert ids == ["13", "11", "10", "12"]   # нерозглянута загроза, решта без рішення, далі в порядку сервера
     expect(cards.nth(2)).to_have_class("alert CRITICAL reviewed")
     expect(cards.nth(2).locator(".rv .st")).to_have_text("✓ підтверджено")
     expect(dash.page.locator("#alerts-new")).to_have_text("· без рішення: 2")
@@ -1492,3 +1492,43 @@ def test_the_page_starts_by_itself_when_the_service_comes_up_later(server, brows
     expect(page.locator("#conn")).to_have_text("на звʼязку", timeout=10_000)
     expect(page.locator("#stale")).to_be_hidden(timeout=10_000)
     ctx.close()
+
+
+# ---------- нерозглянуті CRITICAL ----------
+def test_undecided_critical_comes_first_and_hidden_ones_are_counted(dash):
+    dash.push(dash.state(alerts=[alert(9, 9, level="WARNING"), alert(8, 8, status="dismissed", reviewed_by="op", reviewed_at=1.0),
+                                 alert(3, 3, quiet=True)], alerts_hidden=12))
+    cards = dash.page.locator("#alerts .alert")
+    expect(cards).to_have_count(3)
+    expect(cards.nth(0)).to_contain_text("#3")
+    expect(cards.nth(1)).to_contain_text("#9")
+    expect(dash.page.locator("#alerts-new")).to_have_text("· без рішення: 2 · ще 12 старіших загроз не вмістилось")
+
+
+def test_old_alerts_return_without_toast_and_sound(dash):
+    tones = listen(dash)
+    old = [alert(5, 5, quiet=True), alert(4, 4, restored=True)]
+    assert tones(dash.state(alerts=old)) == []
+    expect(dash.page.locator("#alerts .alert")).to_have_count(2)
+    expect(dash.page.locator("#toast .toast")).to_have_count(0)
+    assert tones(dash.state(alerts=[alert(6, 6), *old])) == CRITICAL_TONES   # а нова звучить
+    expect(dash.page.locator("#toast .toast")).to_have_count(1)
+
+
+def test_restored_alert_is_not_tied_to_a_live_track_with_the_same_number(dash):
+    dash.push(dash.state(tracks=[track(4, "CRITICAL", "enemy")], alerts=[alert(4, 4, restored=True, model=None, model_name=None)]))
+    card = dash.page.locator("#alerts .alert")
+    expect(card).to_have_count(1)
+    expect(card.locator(".tag")).to_have_count(0)
+    card.click(position={"x": 5, "y": 5})
+    expect(dash.page.locator(".toast")).to_have_count(1)   # «цілі вже немає», а не чужий дрон
+    expect(dash.page.locator("#tbody tr.sel")).to_have_count(0)
+
+
+def test_old_alert_shows_its_date(dash):
+    now = time.time()
+    dash.push(dash.state(alerts=[alert(2, 2, ts=now), alert(1, 1, ts=now - 86400)]))
+    today = dash.page.evaluate("ts => new Date(ts * 1000).toLocaleDateString('uk-UA')", now)
+    yesterday = dash.page.evaluate("ts => new Date(ts * 1000).toLocaleDateString('uk-UA')", now - 86400)
+    expect(dash.page.locator("#alerts .alert", has_text="#1")).to_contain_text(yesterday)
+    expect(dash.page.locator("#alerts .alert", has_text="#2")).not_to_contain_text(today)

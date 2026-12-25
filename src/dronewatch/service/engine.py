@@ -95,6 +95,8 @@ class Engine:
         self.calibration: dict[str, Any] = {"done": False, "note": "не виконано"}
         # Сховище, роль лідер/резерв і тривоги; має свій db_lock. Годинник читаємо через self.clock: його підміняють.
         self.journal = Journal(db_path, standby=standby, replay=replay, clock=lambda: self.clock())
+        # номери треків ідуть далі за відновлені тривоги: нова ціль не має зватися так само, як стара
+        self.tracker.next_id = max((a["track_id"] for a in self.journal.alerts), default=0) + 1
         self.write_wait_s = write_wait_s
         # те, що скан пише в сховище, виконує окремий потік; збій запису йде в stats.write_errors, навіть коли скан його не чекав
         self._writer = JournalWriter(self._persist, on_error=lambda _e: self.count("write_errors"))
@@ -115,6 +117,9 @@ class Engine:
     @alerts.setter
     def alerts(self, value: list[Alert]) -> None:
         self.journal.alerts = value
+
+    def alert_frame(self) -> dict[str, Any]:
+        return self.journal.frame()
 
     @property
     def pending(self) -> list[Alert]:
