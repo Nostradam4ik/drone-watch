@@ -141,34 +141,38 @@ def test_new_leader_shows_what_the_old_one_left(tmp_path, monkeypatch):
     run_until_alert(b)                        # а це бачив, і лідер теж
     seen = {**b.alerts[0], "id": 0}
     a.journal.record([seen])
-    a.review_incident(seen["id"], "dismissed", "op")
     b.activate(str(path), 2)
     alerts = {x["id"]: x for x in frame(b, monkeypatch)["alerts"]}
-    assert alerts[old["id"]]["restored"] is True
-    assert alerts[seen["id"]]["status"] == "dismissed" and "restored" not in alerts[seen["id"]]   # рішення з минулого лідера
-    assert len(alerts) == 2
+    assert alerts[old["id"]]["restored"] is True and "restored" not in alerts[seen["id"]] and len(alerts) == 2
+    assert b.review_incident(old["id"], "dismissed", "op")
+    b.deactivate()
+    a.activate(str(path), 3)   # лідер повернувся: рішення, ухвалене без нього, видно на його картці
+    assert old["status"] == "dismissed" and "restored" not in old
 
 
-def takeover(tmp_path, monkeypatch, theirs: list[tuple], ours: list[tuple], *, review_after: float | None = 1.0):
-    """Старий лідер A записав theirs, резерв B бачив ours: (секунда, трек, x, y, рішення). Повертає рядки журналу й картки B."""
+def takeover(tmp_path, monkeypatch, theirs: list[dict], ours: list[dict], decide: str | None = "dismissed"):
+    """Старий лідер A записав theirs і розглянув першу; резерв B бачив ours. Поля тривог, at це секунда. Повертає рядки журналу й картки B."""
     path = tmp_path / "ha.db"
     a, b = build(path, standby=True), build(path, standby=True)
     a.activate(str(path), 1)
     start = a.clock.now
     for eng, seen in ((a, theirs), (b, ours)):
-        for at, trk, x, y, *_ in seen:
-            eng.clock.now = start + at
-            card = {**ALERT, "ts": eng.clock.now, "track_id": trk, "pos": [x, y, 50.0]}
+        for fields in seen:
+            eng.clock.now = start + fields["at"]
+            card = {**ALERT, "ts": eng.clock.now, **{k: v for k, v in fields.items() if k != "at"}}
             eng.journal.show([card])
             eng.journal.record([card])
-    for card, (*_, decision) in zip(reversed(a.alerts), theirs, strict=True):
-        if decision != "new":
-            a.clock.now = max(card["ts"], *(start + o[0] for o in ours)) + review_after if review_after else card["ts"]
-            assert a.review_incident(card["id"], decision, "op")
-    a.clock.now = b.clock.now = start + 7200
+    a.clock.now = b.clock.now = start + 12
+    if decide:
+        assert a.review_incident(1, decide, "op")
+    b.clock.now += 1
     b.activate(str(path), 2)
     return rows(path, "SELECT track_id, status FROM incidents ORDER BY id"), {
         x["track_id"]: x["status"] for x in frame(b, monkeypatch)["alerts"]}
+
+
+def seen(at: float, trk: int, *pos: float, **fields) -> dict:
+    return {"at": at, "track_id": trk, "pos": [*pos], **fields}
 
 
 ALERT = {"ts": 0.0, "track_id": 0, "level": "CRITICAL", "zone": "z", "pos": [0.0, 0.0, 50.0], "speed": 9.0, "sensors": ["radar"],
@@ -176,34 +180,64 @@ ALERT = {"ts": 0.0, "track_id": 0, "level": "CRITICAL", "zone": "z", "pos": [0.0
          "review_note": None}
 
 
-def test_takeover_keeps_a_threat_the_old_leader_never_saw(tmp_path, monkeypatch):
-    """Резерв бачив іншу ціль у тій самій зоні за 6 с: рішення по чужій тривозі не має її закрити."""
-    stored, cards = takeover(tmp_path, monkeypatch, [(0, 100, 1, 2, "dismissed")], [(6, 999, 500, 0)])
-    assert stored == [(100, "dismissed"), (999, "new")]
-    assert cards == {100: "dismissed", 999: "new"}
+@pytest.mark.parametrize(("theirs", "ours"), [
+    (seen(0, 100, 1, 2, 50), seen(6, 999, 500, 0, 50)),
+    (seen(0, 100, 0, 0, 20, speed=30.0, model="alpha"), seen(9, 999, 300, 0, 180, speed=30.0)),
+    (seen(0, 100, 0, 0, 20, model="alpha"), seen(0, 100, 0, 0, 180, model="bravo")),   # номери треків у кожного вузла свої
+    (seen(0, 100, 0, 0, 20), seen(0, 100, 0, 0, 20)),
+    (seen(0, 100, 0, 0, 20), seen(0.5, 999, 3, 0, 20)),
+], ids=["far", "reachable", "same-number-other-model", "identical", "close"])
+@pytest.mark.parametrize("decision", ["dismissed", "confirmed"])
+def test_a_decision_is_never_passed_on_by_similarity(tmp_path, monkeypatch, theirs, ours, decision):
+    """Схожість не доводить, що це та сама ціль: зайва картка краща за закриту загрозу."""
+    stored, _ = takeover(tmp_path, monkeypatch, [theirs], [ours], decision)
+    assert stored == [(100, decision), (ours["track_id"], "new")]
 
 
-def test_takeover_links_the_same_target_seen_slightly_differently(tmp_path, monkeypatch):
-    stored, cards = takeover(tmp_path, monkeypatch, [(0, 100, 1, 2, "dismissed")], [(1, 7, 10, 5)])
-    assert stored == [(100, "dismissed")] and cards == {7: "dismissed"}
+def test_takeover_does_not_repeat_an_undecided_alert(tmp_path, monkeypatch):
+    stored, cards = takeover(tmp_path, monkeypatch, [seen(0, 100, 1, 2, 50)], [seen(1, 7, 10, 5, 50)], None)
+    assert stored == [(100, "new")] and cards == {7: "new"}
 
 
-def test_takeover_does_not_guess_which_of_two_close_targets_was_dismissed(tmp_path, monkeypatch):
-    """Двоє поруч: лідер бачив обох і відхилив одного, резерв бачив одного або обох. Зайва картка краща за закриту загрозу."""
-    theirs = [(0, 100, 0, 0, "dismissed"), (0, 101, 30, 0, "new")]
-    stored, cards = takeover(tmp_path, monkeypatch, theirs, [(0.5, 7, 14, 0), (0.5, 8, 16, 0)])
-    assert cards[7] == cards[8] == "new"
-    assert stored[:2] == [(100, "dismissed"), (101, "new")] and len(stored) == 3
+@pytest.mark.parametrize("other", [
+    seen(1, 999, 80, 0, 50), seen(1, 999, 0, 0, 130), seen(0, 100, 0, 0, 50, model="bravo"), seen(11, 999, 0, 0, 50)],
+    ids=["place", "height", "model", "time"])
+def test_a_different_undecided_threat_gets_its_own_incident(tmp_path, monkeypatch, other):
+    stored, _ = takeover(tmp_path, monkeypatch, [seen(0, 100, 0, 0, 50, model="alpha")], [other], None)
+    assert stored == [(100, "new"), (other["track_id"], "new")]
 
 
-def test_takeover_two_close_targets_and_one_decided_row(tmp_path, monkeypatch):
-    stored, cards = takeover(tmp_path, monkeypatch, [(0, 100, 0, 0, "dismissed")], [(0.5, 7, 5, 0), (0.5, 8, 20, 0)])
-    assert cards[7] == cards[8] == "new" and len(stored) == 3
+def test_one_row_answers_for_one_alert_only(tmp_path, monkeypatch):
+    stored, cards = takeover(tmp_path, monkeypatch, [seen(0, 100, 0, 0, 50)], [seen(1, 7, 20, 0, 50), seen(1, 8, 5, 0, 50)], None)
+    assert stored == [(100, "new"), (7, "new")] and cards == {7: "new", 8: "new"}   # рядок дістався ближчій
 
 
-def test_a_decision_made_before_the_threat_appeared_does_not_cover_it(tmp_path, monkeypatch):
-    stored, cards = takeover(tmp_path, monkeypatch, [(0, 100, 1, 2, "dismissed")], [(4, 7, 10, 5)], review_after=None)
-    assert stored == [(100, "dismissed"), (7, "new")] and cards[7] == "new"
+def test_own_write_without_an_answer_keeps_its_decision(tmp_path, monkeypatch):
+    """Запис дійшов, відповідь загубилась, а рішення ухвалив уже інший лідер: це точно та сама тривога."""
+    path = tmp_path / "ha.db"
+    a, b = build(path, standby=True), build(path, standby=True)
+    a.activate(str(path), 1)
+    commit = a.journal.db.commit
+
+    class LostAnswer:
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+        def commit(self):
+            commit()
+            raise StoreError("OperationalError")
+
+    real, a.journal.db = a.journal.db, LostAnswer()
+    mine = raise_alerts(a, 1, "CRITICAL")[0]
+    assert mine["id"] == 0 and a.pending == [mine]
+    a.deactivate()
+    b.clock.now = a.clock.now
+    b.activate(str(path), 2)
+    assert b.review_incident(1, "dismissed", "op")
+    b.deactivate()
+    a.activate(str(path), 3)
+    assert rows(path, "SELECT id, status FROM incidents") == [(1, "dismissed")]
+    assert mine["id"] == 1 and mine["status"] == "dismissed"
 
 
 def test_a_retried_alert_is_not_taken_for_another_one_already_on_screen(tmp_path):

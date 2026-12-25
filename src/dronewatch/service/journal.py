@@ -7,7 +7,6 @@ import logging
 import math
 import sqlite3
 import threading
-from collections import Counter
 from collections.abc import Callable, Container, Mapping
 from typing import Any, NamedTuple, NotRequired, TypedDict
 
@@ -25,7 +24,7 @@ VALID_REVIEW_STATUSES: tuple[str, ...] = ("new", "confirmed", "dismissed")
 MAX_REVIEW_NOTE = 500
 MAX_PENDING_AGE_S = 3600.0   # тривога без запису старша за це при підвищенні не дописується (на екрані вона давно була)
 DEDUP_WINDOW_S = 10.0   # той самий інцидент у лідера й резерву: та сама зона й рівень, час у межах стільки секунд
-DEDUP_NEAR_M = 50.0   # і те саме місце: стільки метрів плюс шлях, який ціль пролетіла між двома тривогами
+DEDUP_NEAR_M = 50.0   # і те саме місце, з висотою; лише проти дублів у журналі, рішення оператора так не переходить
 KEEP_RECENT, KEEP_OPEN = 200, 200   # тривог у памʼяті: найновіші + старіші нерозглянуті CRITICAL
 SHOW_RECENT, SHOW_OPEN = 30, 50     # те саме в кадрі для екрана; решту нерозглянутих рахує alerts_hidden
 RESTORE_S = 86400.0   # після старту на екран вертаються тривоги за добу; старіші лишаються в журналі
@@ -46,10 +45,10 @@ class Known(NamedTuple):
     track_id: int
     x: float | None
     y: float | None
+    z: float | None
     speed: float | None
     model: str | None
     status: str
-    reviewed_at: float | None
 
 
 class Alert(TypedDict):
@@ -73,36 +72,33 @@ class Alert(TypedDict):
 
 
 def _distance(a: Alert, r: Known) -> float | None:
-    """Скільки метрів між тривогою і рядком журналу; None: це різні тривоги (або сказати не можна, що безпечно вважати тим самим)."""
-    gap = abs(r.ts - a["ts"])
-    if r.zone != a["zone"] or r.level != a["level"] or gap > DEDUP_WINDOW_S or r.x is None or r.y is None:
+    """Метри між тривогою і рядком журналу; None: різні тривоги або порівняти не можна."""
+    if r.zone != a["zone"] or r.level != a["level"] or abs(r.ts - a["ts"]) > DEDUP_WINDOW_S or r.x is None or r.y is None or r.z is None:
         return None
     if r.model and a["model"] and r.model != a["model"]:
         return None
-    if r.status != "new" and (r.reviewed_at is None or r.reviewed_at < a["ts"]):   # рішення старше за тривогу: воно не про неї
-        return None
-    apart = math.hypot(r.x - a["pos"][0], r.y - a["pos"][1])
-    return apart if apart <= DEDUP_NEAR_M + min(r.speed or 0.0, a["speed"]) * gap else None
+    apart = math.dist((r.x, r.y, r.z), a["pos"])
+    return apart if apart <= DEDUP_NEAR_M else None
 
 
-def _match(alerts: list[Alert], known: list[Known]) -> dict[int, int]:
+def _match(alerts: list[Alert], known: list[Known], tried: Container[int]) -> dict[int, int]:
     """Які тривоги вже є в журналі: номер у alerts -> id рядка; рядок дістається не більш як одній тривозі.
-    Сумнів тлумачимо на користь загрози: зайва картка краща за закриту. Рядок із рішенням оператора дістається тривозі, лише коли
-    вона єдина на нього схожа, а він єдиний схожий на неї. Нерозглянуті рядки діляться за відстанню: загроза й так лишається відкритою."""
+    Схожість не доводить, що це та сама ціль, тому рядок із рішенням оператора за схожістю не віддаємо ніколи: чуже рішення
+    закрило б загрозу. Нерозглянутий рядок віддаємо найближчій: вона лишається відкритою, а журнал без дублів.
+    tried: id() тривог, які цей вузол уже писав, не дочекавшись відповіді. Їхній рядок пізнаємо точно, з рішенням чи без."""
     found: dict[int, int] = {}
     rows = {r.id: r for r in known}
-    exact = {(r.ts, r.track_id, r.level, r.zone, r.x, r.y): r.id for r in known}   # власний запис, відповідь на який загубилась
     for i, a in enumerate(alerts):
-        rid = exact.pop((a["ts"], a["track_id"], a["level"], a["zone"], a["pos"][0], a["pos"][1]), None)
-        if rid is not None:
-            found[i] = rid
-            del rows[rid]
+        if id(a) in tried:
+            own = next((r.id for r in rows.values() if (r.ts, r.track_id, r.speed) == (a["ts"], a["track_id"], a["speed"])
+                        and _distance(a, r) == 0), None)
+            if own is not None:
+                found[i] = own
+                del rows[own]
     pairs = sorted((d, abs(r.ts - a["ts"]), i, r.id) for i, a in enumerate(alerts) if i not in found
-                   for r in rows.values() if (d := _distance(a, r)) is not None)
-    of_alert, of_row = Counter(p[2] for p in pairs), Counter(p[3] for p in pairs)
+                   for r in rows.values() if r.status == "new" and (d := _distance(a, r)) is not None)
     for _, _, i, rid in pairs:
-        sure = of_alert[i] == 1 and of_row[rid] == 1
-        if i not in found and rid in rows and (sure or rows[rid].status == "new"):
+        if i not in found and rid in rows:
             found[i] = rid
             del rows[rid]
     return found
@@ -167,6 +163,7 @@ class Journal:
         self._beyond = 0   # нерозглянутих CRITICAL, що не вмістились і в памʼять: вони лише в журналі
         self._alerts_lock = threading.Lock()    # на підміну списку: show() іде зі скану, restore() з потоку підвищення
         self.pending: list[Alert] = []   # тривоги, підняті без чинної оренди: записуються при підвищенні (failover=1)
+        self._tried: list[Alert] = []    # з них ті, що ми вже писали, але відповіді не дочекались: можливо, вони в журналі
         self.write_failures = 0   # невдалі спроби запису в SQLite; Engine переносить їх у stats.write_errors
         self._sqlite_down = False   # останній запис тривог у SQLite не вдався (для PostgreSQL це знає GuardedDb)
         self.db = open_db(":memory:" if standby else db_path)
@@ -347,6 +344,8 @@ class Journal:
                 self.db.commit()
             except STORE_ERRORS as e:   # PostgreSQL: commit міг дійти без відповіді, тому дедуплікація при дописуванні
                 self._write_failed(e)
+                if isinstance(e, StoreError):   # помилка SQLite точна: запису нема
+                    self._tried += new_alerts
                 self.stash(new_alerts)
             else:   # номер на екрані лише після commit: поки запис чекає, рішення по тривозі ще неможливе
                 for a, rid in zip(new_alerts, ids, strict=True):
@@ -362,6 +361,8 @@ class Journal:
             extra = len(self.pending) - MAX_PENDING
             drop = {id(a) for a in sorted(self.pending, key=lambda a: a["level"] == "CRITICAL")[:extra]}
             self.pending[:] = [a for a in self.pending if id(a) not in drop]
+        waiting = {id(a) for a in self.pending}
+        self._tried = [a for a in self._tried if id(a) in waiting]
 
     def _writable(self, a: Alert) -> bool:
         """Чи не застара тривога, щоб дописати її при підвищенні."""
@@ -394,9 +395,10 @@ class Journal:
         if fresh and not surely_unwritten:
             taken = {a["id"] for a in self.alerts if not a.get("restored")}   # рядки інших наших тривог: ця серед них не може бути
             known = [Known(*r) for r in self.db.execute(
-                "SELECT id, zone, level, ts, track_id, x, y, speed, model, COALESCE(status,'new'), reviewed_at FROM incidents "
+                "SELECT id, zone, level, ts, track_id, x, y, z, speed, model, COALESCE(status,'new') FROM incidents "
                 "WHERE ts >= ?", (fresh[0]["ts"] - DEDUP_WINDOW_S,)).fetchall()]
-            found = _match(fresh, [r for r in known if r.id not in taken])
+            found = _match(fresh, [r for r in known if r.id not in taken], {id(a) for a in self._tried})
+        self._tried = fresh   # якщо й на цей запис відповіді не буде
         ids: list[tuple[Alert, int]] = []
         written = 0
         for i, a in enumerate(fresh):
@@ -413,6 +415,7 @@ class Journal:
         for a, rid in ids:   # лише після commit: номер невдалої транзакції міг би дістатись іншій тривозі
             a["id"] = rid
         self.pending.clear()
+        self._tried = []
         self._write_ok()
 
     def _insert_incident(self, a: Alert, *, failover: bool = False) -> int:
