@@ -154,10 +154,47 @@ def test_takeover_drops_cards_that_never_got_a_number(tmp_path):
     path = tmp_path / "ha.db"
     b = build(path, standby=True)
     raise_alerts(b, 1, "CRITICAL")
-    b.clock.now += 2 * 3600   # дописувати вже запізно (MAX_PENDING_AGE_S)
+    b.clock.now += 23 * 3600
+    kept = raise_alerts(b, 1, "CRITICAL", first=200)[0]
+    raise_alerts(b, 1, "WARNING", first=250)
+    b.clock.now += 2 * 3600   # перша CRITICAL старша за добу, WARNING за годину: дописувати запізно
     fresh = raise_alerts(b, 1, "CRITICAL", first=300)[0]
     b.activate(str(path), 1)
-    assert [x["id"] for x in b.alerts] == [fresh["id"]] and fresh["id"] > 0
+    assert [x["id"] for x in b.alerts] == [fresh["id"], kept["id"]] and fresh["id"] and kept["id"]
+
+
+def test_overflowing_standby_gives_up_warnings_first(tmp_path):
+    b = build(tmp_path / "ha.db", standby=True)
+    critical = raise_alerts(b, 1, "CRITICAL")[0]
+    raise_alerts(b, 250)
+    assert len(b.pending) == 200 and b.pending[0] is critical
+
+
+def test_critical_from_a_big_wave_still_sounds(tmp_path, monkeypatch):
+    """Рій: одним сканом CRITICAL і ще 40 WARNING. Її одразу відсунуло вниз, але вона нова."""
+    eng = build(tmp_path / "i.db")
+    critical = raise_alerts(eng, 1, "CRITICAL")[0]
+    wave = [{**critical, "id": 0, "level": "WARNING", "track_id": 200 + i} for i in range(40)]
+    eng.journal.show(wave)
+    eng.journal.record(wave)
+    last = frame(eng, monkeypatch)["alerts"][-1]
+    assert last["id"] == critical["id"] and "quiet" not in last
+    eng.clock.now += 11
+    assert frame(eng, monkeypatch)["alerts"][-1]["quiet"] is True
+
+
+def test_more_than_memory_holds_is_counted_and_comes_back(tmp_path, monkeypatch):
+    path = tmp_path / "i.db"
+    eng = build(path)
+    critical = raise_alerts(eng, 410, "CRITICAL")   # памʼять тримає 200 + 200
+    for e in (eng, build(path, now=eng.clock.now)):   # і після перезапуску рахунок той самий
+        msg = frame(e, monkeypatch)
+        assert len(msg["alerts"]) + msg["alerts_hidden"] == 410
+    for a in critical[-405:]:
+        eng.review_incident(a["id"], "dismissed", "op")
+    msg = frame(eng, monkeypatch)
+    left = [a["id"] for a in msg["alerts"] if a["status"] == "new"]
+    assert sorted(left) == [a["id"] for a in critical[:5]] and msg["alerts_hidden"] == 0
 
 
 @pytest.mark.parametrize("error", [StoreError("OperationalError"), sqlite3.OperationalError("database is locked")])

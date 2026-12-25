@@ -109,7 +109,8 @@ grey, one soft signal plays and the page opens a new connection. An open connect
 
 The panel shows the 30 newest alerts. An older `CRITICAL` alert stays on screen until an operator confirms or dismisses it, and
 undecided `CRITICAL` alerts come first. Up to 50 older ones are shown; the header counts the rest (`alerts_hidden` in `/ws`), and the
-next one appears as soon as a decision frees a place. The service keeps at most 200 of them in memory; all alerts stay in the log
+next one appears as soon as a decision frees a place. The service keeps at most 200 of them in memory and reads the
+rest back from the log as places free up; all alerts stay there
 (`GET /api/incidents?status=new`).
 
 After a restart or a change of leader the alerts of the last 24 hours come back from the log, without sound or notification. In

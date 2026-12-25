@@ -26,9 +26,11 @@ DEDUP_WINDOW_S = 10.0   # той самий інцидент у лідера й 
 KEEP_RECENT, KEEP_OPEN = 200, 200   # тривог у памʼяті: найновіші + старіші нерозглянуті CRITICAL
 SHOW_RECENT, SHOW_OPEN = 30, 50     # те саме в кадрі для екрана; решту нерозглянутих рахує alerts_hidden
 RESTORE_S = 86400.0   # після старту на екран вертаються тривоги за добу; старіші лишаються в журналі
+QUIET_AFTER_S = 10.0   # молодша тривога звучить, навіть коли десятки інших того ж скану одразу відсунули її вниз
 NO_NUMBER_S = 60.0   # тривогу без номера, старшу за це, при підвищенні замінюють рядки журналу
 _CARD = ("id, ts, track_id, level, zone, x, y, z, speed, sensors, model, model_name, COALESCE(side,'unknown'), "
          "COALESCE(status,'new'), reviewed_by, reviewed_at, review_note")
+_OPEN = "level = 'CRITICAL' AND COALESCE(status,'new') = 'new'"
 MAX_PENDING = 200   # тривог, піднятих без чинної оренди, що чекають запису (найновіші)
 
 
@@ -108,6 +110,7 @@ class Journal:
         self.active = not standby
         self.epoch: int | None = None
         self.alerts: list[Alert] = []           # в памʼяті останні й нерозглянуті; повний журнал у SQLite
+        self._beyond = 0   # нерозглянутих CRITICAL, що не вмістились і в памʼять: вони лише в журналі
         self._alerts_lock = threading.Lock()    # на підміну списку: show() іде зі скану, restore() з потоку підвищення
         self.pending: list[Alert] = []   # тривоги, підняті без чинної оренди: записуються при підвищенні (failover=1)
         self.write_failures = 0   # невдалі спроби запису в SQLite; Engine переносить їх у stats.write_errors
@@ -216,18 +219,22 @@ class Journal:
         with self._alerts_lock:
             recent, still_open = _keep(new_alerts[::-1] + self.alerts, KEEP_RECENT)
             self.alerts = recent + still_open[:KEEP_OPEN]
+            self._beyond += len(still_open[KEEP_OPEN:])
 
     def frame(self) -> dict[str, Any]:
         """Тривоги для екрана: найновіші, а за ними старіші нерозглянуті CRITICAL. Скільки їх не вмістилось, каже alerts_hidden."""
         recent, still_open = _keep(self.alerts, SHOW_RECENT)
-        return {"alerts": recent + [{**a, "quiet": True} for a in still_open[:SHOW_OPEN]],
-                "alerts_hidden": max(0, len(still_open) - SHOW_OPEN)}
+        now = self._clock()
+        older: list[Alert] = [{**a, "quiet": True} if now - a["ts"] > QUIET_AFTER_S else a for a in still_open[:SHOW_OPEN]]
+        return {"alerts": recent + older, "alerts_hidden": max(0, len(still_open) - SHOW_OPEN) + self._beyond}
 
     def restore(self) -> None:
         """Після старту чи підвищення повертає на екран те, що є в журналі. Лише читає; збій читання роботі не заважає."""
         try:
             stored = self._stored_alerts()
             decided = self._decisions([a["id"] for a in self.alerts if a["id"]])
+            since = self._clock() - RESTORE_S
+            total = int(self.db.execute(f"SELECT count(*) FROM incidents WHERE ts >= ? AND {_OPEN}", (since,)).fetchone()[0])
             self._end_txn()
         except STORE_ERRORS as e:
             with contextlib.suppress(*STORE_ERRORS):
@@ -237,6 +244,8 @@ class Journal:
         now = self._clock()
         with self._alerts_lock:
             mine = [a for a in self.alerts if a["id"] or now - a["ts"] <= NO_NUMBER_S]
+            if len(mine) != len(self.alerts):
+                log.warning("з екрана прибрано %d карток без номера: дописати їх у журнал уже не можна", len(self.alerts) - len(mine))
             for a in mine:
                 if a["id"] in decided:   # рішення могли ухвалити на іншому вузлі
                     a["status"], a["reviewed_by"], a["reviewed_at"], a["review_note"] = decided[a["id"]]
@@ -244,11 +253,13 @@ class Journal:
             merged = sorted(mine + [a for a in stored if a["id"] not in have], key=lambda a: a["ts"], reverse=True)
             recent, still_open = _keep(merged, KEEP_RECENT)
             self.alerts = recent + still_open[:KEEP_OPEN]
+            held = sum(1 for a in self.alerts if a["id"] and a["ts"] >= since and a["level"] == "CRITICAL" and a["status"] == "new")
+            self._beyond = max(0, total - held)
 
     def _stored_alerts(self) -> list[Alert]:
         since = self._clock() - RESTORE_S
         rows = {}
-        for where, limit in (("", SHOW_RECENT), ("AND level = 'CRITICAL' AND COALESCE(status,'new') = 'new'", KEEP_OPEN)):
+        for where, limit in (("", SHOW_RECENT), (f"AND {_OPEN}", KEEP_OPEN)):
             for r in self.db.execute(f"SELECT {_CARD} FROM incidents WHERE ts >= ? {where} ORDER BY id DESC LIMIT ?",
                                      (since, limit)).fetchall():
                 rows[r[0]] = r
@@ -290,8 +301,10 @@ class Journal:
     def stash(self, alerts: list[Alert]) -> None:
         self.pending.extend(alerts)
         if len(self.pending) > MAX_PENDING:
-            log.error("тривог без запису понад %d, найстаріші відкинуто з журналу (на екрані вони є)", MAX_PENDING)
-            del self.pending[:-MAX_PENDING]
+            log.error("тривог без запису понад %d, найстаріші відкинуто з журналу, спершу WARNING", MAX_PENDING)
+            extra = len(self.pending) - MAX_PENDING
+            drop = {id(a) for a in sorted(self.pending, key=lambda a: a["level"] == "CRITICAL")[:extra]}
+            self.pending[:] = [a for a in self.pending if id(a) not in drop]
 
     def retry_pending(self) -> None:
         """Лідер із чинною орендою, чиї тривоги не записались (сховище лежало): дописуємо, щойно воно відповідає.
@@ -310,12 +323,14 @@ class Journal:
     def _flush_pending(self, *, surely_unwritten: bool = False) -> None:
         """self.db уже справжня. Дописує тривоги, підняті без оренди, але не ті, що попередній лідер уже записав
         (резерв бачив ті самі події, тож його pending повний копій): тривога збігається з рядком журналу, якщо зона, рівень і час
-        (±DEDUP_WINDOW_S) ті самі; кожен рядок журналу «гасить» не більше однієї тривоги. Дуже старі відкидаються.
+        (±DEDUP_WINDOW_S) ті самі; кожен рядок журналу «гасить» не більше однієї тривоги.
+        Дуже старі відкидаються: WARNING за годину, CRITICAL за добу.
         surely_unwritten: копій у журналі бути не може, тож пишемо всі: схожа тривога поруч це інша ціль, а вік не важить."""
         now = self._clock()
-        fresh = [a for a in self.pending if surely_unwritten or now - a["ts"] <= MAX_PENDING_AGE_S]
+        fresh = [a for a in self.pending
+                 if surely_unwritten or now - a["ts"] <= (RESTORE_S if a["level"] == "CRITICAL" else MAX_PENDING_AGE_S)]
         if len(fresh) != len(self.pending):
-            log.warning("HA: %d тривог без запису старші за %.0f с, не дописую", len(self.pending) - len(fresh), MAX_PENDING_AGE_S)
+            log.warning("HA: %d тривог без запису застарі, не дописую", len(self.pending) - len(fresh))
         known = [] if surely_unwritten else self.db.execute("SELECT id, zone, level, ts FROM incidents WHERE ts >= ?",
                                 (min((a["ts"] for a in fresh), default=0.0) - DEDUP_WINDOW_S,)).fetchall()
         ids: list[tuple[Alert, int]] = []
@@ -402,6 +417,8 @@ class Journal:
             for a in self.alerts:
                 if a["id"] == incident_id:
                     a["status"], a["reviewed_by"], a["reviewed_at"], a["review_note"] = status, by, ts, clean
+            if self._beyond:   # рішення звільнило місце: добираємо з журналу те, що не вмістилось у памʼять
+                self.restore()
             cur = self.db.execute("SELECT * FROM incidents WHERE id=?", (incident_id,))
             cols = [c[0] for c in cur.description]
             return dict(zip(cols, cur.fetchone(), strict=True))

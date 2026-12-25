@@ -117,7 +117,7 @@ ne suffit pas à prouver que les données sont en direct.
 Le panneau affiche les 30 alertes les plus récentes. Une alerte `CRITICAL` plus ancienne reste à l'écran tant qu'un opérateur ne l'a
 pas confirmée ou écartée, et les alertes `CRITICAL` sans décision passent en premier. Jusqu'à 50 anciennes sont affichées ; l'en-tête
 compte les autres (`alerts_hidden` dans `/ws`), et la suivante apparaît dès qu'une décision libère une place. Le service en garde au
-plus 200 en mémoire ; toutes les alertes restent dans le journal (`GET /api/incidents?status=new`).
+plus 200 en mémoire et relit les autres dans le journal à mesure que des places se libèrent ; toutes les alertes y restent (`GET /api/incidents?status=new`).
 
 Après un redémarrage ou un changement de leader, les alertes des dernières 24 heures reviennent du journal, sans son ni notification.
 Dans `/ws`, une telle alerte porte `restored: true` : son numéro de piste vient d'une session précédente, elle n'est donc pas liée aux
