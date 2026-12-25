@@ -3,6 +3,8 @@ export const FR = {
  "ui": {
   "conn.off": "déconnecté",
   "conn.on": "connecté",
+  "conn.stale": "aucune donnée depuis {n} s",
+  "stale.banner": "AUCUNE DONNÉE EN DIRECT. L'écran montre la dernière image connue, pas la situation actuelle.",
   "mode.demo": "DÉMO (simulation)",
   "mode.live": "mode réel",
   "head.tracks": "Pistes :",

@@ -102,6 +102,18 @@ replay:
   retention_days: 30
 ```
 
+## Sons d'alarme et écran figé
+
+Le navigateur n'autorise le son qu'après un clic sur la page ; le bouton de l'en-tête en montre l'état. Chaque nouvelle alerte
+sonne une fois, et une alerte `CRITICAL` répétée sonne de nouveau. Un piqué sonne aussi. Les cibles amies restent muettes. Une
+cible d'appartenance **inconnue** sonne dans une zone `CRITICAL` et en piqué, mais pas dans une zone `WARNING` : c'est le plus
+souvent un oiseau, seules la carte d'alerte et la notification apparaissent. Une cible hostile sonne aussi dès que sa piste est
+dans une zone, avant l'alerte. Un seul signal par seconde au plus ; celui qui tombe dans cette seconde sonne à l'image suivante.
+
+Si aucune image n'arrive pendant 3 secondes (ou 6 balayages, si c'est plus long), une bannière rouge indique qu'il n'y a plus de
+données en direct, la carte devient grise, un signal doux retentit et la page ouvre une nouvelle connexion. Une connexion ouverte
+ne suffit pas à prouver que les données sont en direct.
+
 ## Prévision d'impact
 
 Tant qu'une cible est en piqué, sa fiche nomme la zone du point d'impact prévu (ou indique qu'il est hors des zones), avec un

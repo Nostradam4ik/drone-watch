@@ -3,6 +3,8 @@ export const EN = {
  "ui": {
   "conn.off": "disconnected",
   "conn.on": "connected",
+  "conn.stale": "no data for {n} s",
+  "stale.banner": "NO LIVE DATA. The screen shows the last known picture, not what is happening now.",
   "mode.demo": "DEMO (simulation)",
   "mode.live": "live mode",
   "head.tracks": "Tracks:",
