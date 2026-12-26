@@ -156,10 +156,10 @@ pas sur de vrais serveurs.
 Pour l'installation par défaut sur un seul serveur. Ne copiez pas `incidents.db` à la main pendant que le service tourne : le
 résultat peut être corrompu. `dronewatch-backup run --db` fait une copie cohérente **sans arrêter le service** :
 
-1. les alertes, les décisions et le journal d'audit sont lus comme un seul instant. Cela prend une fraction de seconde (environ
-   0,1 s pour 80 000 alertes sur le SSD d'un portable). Au bout de 2 secondes, l'outil lâche prise et réessaie, car un verrou plus
+1. les alertes, les décisions et le journal d'audit sont lus comme un seul instant. Une écriture du service
+   peut l'attendre (mesuré sur un portable : 1,4 s au pire avec une base de 1 Go et 80 000 alertes). Au bout de 2 secondes, l'outil lâche prise et réessaie, car un verrou plus
    long ferait perdre des écritures au service ;
-2. les enregistrements de rejeu, presque tout le fichier, sont lus par petits morceaux avec des pauses ;
+2. les enregistrements de rejeu, presque tout le fichier, sont lus par petits morceaux avec des pauses (1 Go : moins de 3 minutes) ;
 3. la copie est contrôlée : intégrité du fichier, chaîne de hachage du journal d'audit, et elle doit **prolonger** la dernière
    copie valide ;
 4. elle est chiffrée avec [age](https://github.com/FiloSottile/age).
