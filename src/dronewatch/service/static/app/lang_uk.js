@@ -157,6 +157,7 @@ export const UK = {
   "track.friend_tip": "мітка «свій» з RF, не автентифікована",
   "track.alt_tip": "висоту не виміряно: ціль бачать лише пеленгові датчики",
   "alerts.unreviewed": "· без рішення: {n}",
+  "alerts.hidden": "· ще {n} старіших загроз не вмістилось",
   "alert.show": "Показати ціль на карті",
   "alert.critical": "ЗАГРОЗА",
   "alert.warning": "УВАГА",

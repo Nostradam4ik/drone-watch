@@ -157,6 +157,7 @@ export const FR = {
   "track.friend_tip": "étiquette « ami » issue du RF, non authentifiée",
   "track.alt_tip": "altitude non mesurée : seuls des capteurs de relèvement voient la cible",
   "alerts.unreviewed": "· sans décision : {n}",
+  "alerts.hidden": "· {n} menaces plus anciennes non affichées",
   "alert.show": "Montrer la cible sur la carte",
   "alert.critical": "MENACE",
   "alert.warning": "ATTENTION",

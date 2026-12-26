@@ -86,7 +86,7 @@ async def scan_step(app: FastAPI, rt: Runtime) -> None:
                 rt.engine.reset()
                 rt.demo_src.restart()
         new_alerts = rt.engine.tick()
-        payload = {"type": "state", **rt.engine.state(truth), "alerts": rt.engine.alerts[:30],
+        payload = {"type": "state", **rt.engine.state(truth), **rt.engine.alert_frame(),
                    "mqtt": rt.mqtt.status() if rt.mqtt else None}
         await broadcast(rt, getattr(app.state, "access", None) or DashboardAccess(), payload)
         if rt.ai is not None:
