@@ -8,6 +8,7 @@ import pytest
 from dronewatch.service import scanning
 from dronewatch.service.app_runtime import Runtime
 from dronewatch.service.engine import Engine, Zone
+from dronewatch.service.journal import open_leader_db
 from dronewatch.service.store import SqliteDb, StoreError
 from test_ha_engine import rows, run_until_alert
 from test_identification import Clock, make_engine
@@ -201,7 +202,8 @@ def test_takeover_does_not_repeat_an_undecided_alert(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("other", [
     seen(1, 999, 80, 0, 50), seen(1, 999, 0, 0, 130), seen(0, 100, 0, 0, 50, model="bravo"), seen(11, 999, 0, 0, 50),
-    seen(0, 100, 0, 0, 50, side="enemy")], ids=["place", "height", "model", "time", "side"])
+    seen(0, 100, 0, 0, 50, side="enemy"), seen(0, 100, 0, 0, 50)],
+    ids=["place", "height", "model", "time", "side", "not-identified"])
 def test_a_different_undecided_threat_gets_its_own_incident(tmp_path, monkeypatch, other):
     stored, _ = takeover(tmp_path, monkeypatch, [seen(0, 100, 0, 0, 50, model="alpha", side="friend")], [other], None)
     assert stored == [(100, "new"), (other["track_id"], "new")]
@@ -249,6 +251,84 @@ def test_interrupted_takeover_does_not_pass_a_decision_on(tmp_path, monkeypatch,
     assert rows(path, "SELECT track_id, side, status FROM incidents ORDER BY id") == [
         (100, "friend", decision), (99, "enemy", "new"), (100, "enemy", "new")]   # і без дублів, коли commit таки дійшов
     assert [(x["id"], x["status"]) for x in ours] == [(2, "new"), (3, "new")]
+
+
+BRAVO = {"model": "bravo", "model_name": "Bravo", "side": "enemy"}
+
+
+def pair(tmp_path, theirs: dict, ours: dict):
+    """A веде й записав theirs, резерв B тримає ours; обидві в той самий час у тій самій зоні. Повертає шлях, A, B і обидві картки."""
+    path = tmp_path / "ha.db"
+    a, b = build(path, standby=True), build(path, standby=True)
+    a.activate(str(path), 1)
+    cards = [{**ALERT, "ts": a.clock.now, **fields} for fields in (theirs, ours)]
+    for eng, card in zip((a, b), cards, strict=True):
+        eng.journal.show([card])
+        eng.journal.record([card])
+    return path, a, b, *cards
+
+
+@pytest.mark.parametrize("decision", ["dismissed", "confirmed"])
+def test_a_card_identified_after_takeover_does_not_share_a_known_friend(tmp_path, decision):
+    """Лідер знав, що то свій; резерв бачив поруч невідому ціль, і вже після підвищення RF назвав її ворогом."""
+    friend = {"track_id": 100, "pos": [0.0, 0.0, 50.0], "side": "friend", "model": "alpha", "model_name": "Alpha"}
+    path, _, b, _, enemy = pair(tmp_path, friend, {"track_id": 999, "pos": [45.0, 0.0, 50.0]})
+    b.activate(str(path), 2)
+    b.journal.backfill_models({999}, lambda _tid: BRAVO)
+    assert b.review_incident(1, decision, "op")
+    assert enemy["id"] == 2 and enemy["status"] == "new"
+    assert rows(path, "SELECT id, track_id, model, status FROM incidents ORDER BY id") == [
+        (1, 100, "alpha", decision), (2, 999, "bravo", "new")]
+
+
+@pytest.mark.parametrize("decision", ["dismissed", "confirmed", None])
+def test_cards_that_turn_out_to_be_different_get_separate_incidents(tmp_path, monkeypatch, decision):
+    """Дві невідомі поруч злились в один інцидент; згодом кожен вузол упізнав свою. Далі це різні інциденти, і рішення спільного
+    номера на другу ціль не діє."""
+    path, a, b, mine, _ = pair(tmp_path, {"track_id": 100}, {"track_id": 999, "pos": [45.0, 0.0, 50.0]})
+    b.activate(str(path), 2)
+    b.journal.backfill_models({999}, lambda _tid: {"model": "alpha", "model_name": "Alpha", "side": "friend"})
+    if decision:
+        assert b.review_incident(1, decision, "op")
+    b.deactivate()
+    a.activate(str(path), 3)
+    a.journal.backfill_models({100}, lambda _tid: BRAVO)
+    assert (mine["id"], mine["status"], mine["reviewed_by"], mine["model"]) == (2, "new", None, "bravo")
+    assert rows(path, "SELECT id, model, status FROM incidents ORDER BY id") == [(1, "alpha", decision or "new"), (2, "bravo", "new")]
+    assert sorted(ids(frame(a, monkeypatch))) == [1, 2]   # інцидент, з яким розійшлись, теж на екрані
+    a.journal.backfill_models({100}, lambda _tid: BRAVO)
+    assert rows(path, "SELECT count(*) FROM incidents") == [(2,)]
+
+
+def test_failed_takeover_frees_the_store_even_if_going_back_fails(tmp_path, monkeypatch):
+    """Другий збій, уже під час повернення в резерв, не має лишити базу замкненою."""
+    path = tmp_path / "ha.db"
+    b = build(path, standby=True)
+    raise_alerts(b, 2, "CRITICAL")
+    waiting, insert, calls = list(b.pending), b.journal._insert_incident, []
+
+    def flaky(*args, **kw):
+        calls.append(1)
+        if len(calls) == 2:
+            raise StoreError("OperationalError")
+        return insert(*args, **kw)
+
+    def rebind(db):
+        if calls:
+            raise sqlite3.OperationalError("disk I/O error")
+
+    standby_db = b.journal.db
+    with monkeypatch.context() as m:
+        m.setattr(b.journal, "replay", types.SimpleNamespace(rebind=rebind))
+        m.setattr(b.journal, "_insert_incident", flaky)
+        candidate = open_leader_db(str(path), 2)
+        with pytest.raises(StoreError):
+            b.journal.adopt(candidate, 2)
+        with pytest.raises(sqlite3.ProgrammingError):   # закрита, хоч посилання на неї ще живе
+            candidate.execute("SELECT 1")
+    assert b.journal.db is standby_db and b.pending == waiting and not b.journal.active
+    b.activate(str(path), 3)
+    assert rows(path, "SELECT count(*) FROM incidents") == [(2,)]
 
 
 def lost_answer(commit, when):

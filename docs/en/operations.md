@@ -68,7 +68,8 @@ every acquisition and is stored in the database (`ha_epoch`): a leader that wake
 write. Alerts raised by a standby before takeover are added as incidents with `failover = 1`; those the old leader had already
 written are not duplicated: same zone, level and place (50 m), within 10 s. If it is not certain that both nodes saw the same target,
 the alert gets its own undecided incident. A decision made on the old leader is never passed on by similarity: an alert the
-new leader saw itself is shown again as undecided, next to the decided one. Two undecided alerts within 50 m share one incident.
+new leader saw itself is shown again as undecided, next to the decided one. Two undecided alerts within 50 m
+share one incident only while both are unidentified or carry the same model; once RF names them differently, they are split.
 
 | | leader | standby | leader without a lease (DEGRADED) |
 |---|---|---|---|

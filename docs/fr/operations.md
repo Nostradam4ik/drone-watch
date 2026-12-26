@@ -73,7 +73,8 @@ un epoch plus récent et ne peut plus écrire. Les alertes levées par un secour
 `failover = 1` ; celles que l'ancien leader avait déjà écrites ne sont pas dupliquées : même zone, même niveau, même endroit (50 m), à
 10 s près. S'il n'est pas certain que les deux nœuds ont vu la même cible, l'alerte reçoit son propre incident non traité. Une
 décision prise sur l'ancien leader n'est jamais transmise par ressemblance : une alerte que le nouveau leader a vue lui-même
-réapparaît comme non traitée, à côté de celle déjà traitée. Deux alertes non traitées à moins de 50 m partagent un incident.
+réapparaît comme non traitée, à côté de celle déjà traitée. Deux alertes non traitées à moins de 50 m ne partagent un
+incident que si aucune n'est identifiée ou si le modèle est le même ; dès que la RF les nomme différemment, elles sont séparées.
 
 | | leader | secours | leader sans bail (DEGRADED) |
 |---|---|---|---|

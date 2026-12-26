@@ -74,7 +74,7 @@ def _distance(a: Alert, r: Known) -> float | None:
     """Метри між тривогою і рядком журналу; None: різні тривоги або порівняти не можна."""
     if r.zone != a["zone"] or r.level != a["level"] or abs(r.ts - a["ts"]) > DEDUP_WINDOW_S or r.x is None or r.y is None or r.z is None:
         return None
-    if (r.model and a["model"] and r.model != a["model"]) or {r.side, a["side"]} == {"friend", "enemy"}:
+    if (r.model, r.side) != (a["model"], a["side"]):   # і «одна впізнана, друга ні»: оператор вирішує про те, що бачить на картці
         return None
     apart = math.dist((r.x, r.y, r.z), a["pos"])
     return apart if apart <= DEDUP_NEAR_M else None
@@ -190,11 +190,15 @@ class Journal:
         try:
             self._use(db)
             self._flush_pending()
-        except BaseException:   # лишаємось резервом; покинута транзакція тримала б сховище замкненим, і повтор не вдався б
-            self._use(old)
-            with contextlib.suppress(*STORE_ERRORS):
-                db.rollback()
-            db.close()
+        except BaseException:   # лишаємось резервом
+            # спершу звільняємо сховище: покинута транзакція тримала б його замкненим, і повтор не вдався б
+            for release in (db.rollback, db.close):
+                with contextlib.suppress(*STORE_ERRORS):
+                    release()
+            try:
+                self._use(old)
+            except STORE_ERRORS:
+                log.exception("повернення в резерв після невдалого підвищення пройшло не повністю")
             raise
         self.active, self.epoch = True, epoch
         old.close()
@@ -209,10 +213,12 @@ class Journal:
         if not self.active and self.epoch is None:
             return
         old = self.db
-        self._use(open_db(":memory:"))
         self.active, self.epoch = False, None
         self._sqlite_down = False   # тепер пишемо в памʼять
-        old.close()
+        try:
+            self._use(open_db(":memory:"))
+        finally:
+            old.close()
 
     def fence(self) -> None:
         """Перевірка в транзакції запису, що йде далі. NotActiveError, якщо ми не лідер; FencedError (і перехід у резерв),
@@ -420,6 +426,8 @@ class Journal:
         не мали б її взагалі. Дописуємо лише порожнє: назване раніше (і рішення оператора) не міняємо.
         Тривога без запису (pending) отримує модель лише в памʼяті й піде в журнал уже з нею. Якщо запис у журнал зараз
         неможливий (не лідер, інший epoch, сховище лежить), тривога лишається без моделі, спроба повториться в наступному скані.
+        Рядок журналу вже названий інакше: після зміни лідера дві невпізнані цілі поруч поділили один номер, а тепер видно, що вони
+        різні. Тоді тривога дістає власний, нерозглянутий інцидент: рішення по спільному номеру було б і про чужу ціль.
         named: номери треків, про модель яких щось відомо; identity: що саме відомо."""
         todo = {id(a): a for a in (*self.alerts, *self.pending)
                 if a["model"] is None and a["track_id"] in named and not a.get("restored")}
@@ -427,21 +435,32 @@ class Journal:
         if not found:
             return
         stored = [(a, i) for a, i in found if a["id"] > 0]
+        apart: list[tuple[Alert, int]] = []
         if stored:
             try:
                 self.fence()
                 for a, i in stored:
+                    row = self.db.execute("SELECT model FROM incidents WHERE id=?", (a["id"],)).fetchone()
+                    if row is not None and row[0] not in (None, i["model"]):
+                        own: Alert = {**a, "model": i["model"], "model_name": i["model_name"], "side": i["side"]}
+                        apart.append((a, self._insert_incident(own, failover=True)))
+                        continue
                     self.db.execute("UPDATE incidents SET model=?, model_name=?, side=? WHERE id=? AND model IS NULL",
                                     (i["model"], i["model_name"], i["side"], a["id"]))
                 self.db.commit()
             except (NotActiveError, FencedError, *STORE_ERRORS):
                 with contextlib.suppress(sqlite3.Error, StoreError):
                     self.db.rollback()
-                found = [(a, i) for a, i in found if a["id"] == 0]
+                found, apart = [(a, i) for a, i in found if a["id"] == 0], []
             finally:
                 self._end_txn()
         for a, i in found:
             a["model"], a["model_name"], a["side"] = i["model"], i["model_name"], i["side"]
+        for a, rid in apart:
+            log.warning("інцидент %d: ціль виявилась іншою, у неї тепер власний інцидент %d", a["id"], rid)
+            a["id"], a["status"], a["reviewed_by"], a["reviewed_at"], a["review_note"] = rid, "new", None, None, None
+        if apart:
+            self.restore()   # картки інцидентів, із якими розійшлись
 
     # --- рішення оператора
     def review(self, incident_id: int, status: str, by: str, note: str | None,
