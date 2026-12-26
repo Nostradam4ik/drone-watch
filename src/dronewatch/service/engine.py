@@ -152,6 +152,7 @@ class Engine:
         db = open_leader_db(target, epoch)   # без замка: чекати на сховище не мають ні сканування, ні прийом
         with self.journal.db_lock:
             self.journal.adopt(db, epoch)
+        self._skip_known_numbers()   # до першого скану лідера, а не після нього
 
     def deactivate(self) -> None:
         """Більше не лідер: назад на :memory:. Тривоги далі йдуть у pending і показуються, але нічого не пишеться у файл."""

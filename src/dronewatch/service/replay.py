@@ -48,7 +48,6 @@ class _Capture:
     frames: list[tuple[float, list[list[Any]]]]
     until: float
     target: dict[str, Any]
-    size: int = 0   # скільки байтів цього запису вже в базі
 
 
 class ReplayRecorder:
@@ -69,8 +68,6 @@ class ReplayRecorder:
         """Той самий кільцевий буфер, інша БД (HA: резерв пише в памʼять, лідер у файл). Буфер кадрів не губиться."""
         self.db = as_db(db)
         self._bytes, self._next_purge = None, float("-inf")
-        for cap in self._pending.values():
-            cap.size = 0   # у цій базі запису ще нема
         self._ensure_table()
 
     def on_scan(self, ts: float, frame: Callable[[], list[list[Any]]], new_alerts: list[Any],
@@ -121,12 +118,13 @@ class ReplayRecorder:
                    "frames": [[round(t - cap.ts, 2), tr] for t, tr in cap.frames]}
         blob = zlib.compress(json.dumps(payload, separators=(",", ":")).encode(), 6)
         known, self._bytes = self._bytes, None   # не вдасться записати: розмір порахуємо наново
+        # Перша частина цього запису вже може лежати в базі. Питаємо її саму: після зміни бази й повернення памʼять помилилась би
+        old = self.db.execute("SELECT length(data) FROM incident_replays WHERE incident_id = ?", (cap.incident_id,)).fetchone()
         self.db.execute("INSERT INTO incident_replays (incident_id, ts, complete, data) VALUES (?,?,?,?) "
                         "ON CONFLICT (incident_id) DO UPDATE SET ts = excluded.ts, complete = excluded.complete, data = excluded.data",
                         (cap.incident_id, cap.ts, int(complete), blob))
         self.db.commit()
-        self._bytes = None if known is None else known + len(blob) - cap.size
-        cap.size = len(blob)
+        self._bytes = None if known is None else known + len(blob) - (old[0] if old else 0)
 
     def _purge(self, now: float) -> None:
         """Прибирає найстаріші: за віком і понад стелю розміру. Не більше PURGE_BATCH за раз; записів, що ще тривають, не чіпає."""

@@ -548,3 +548,16 @@ def test_failed_reload_does_not_stop_the_takeover(tmp_path, monkeypatch, error):
     monkeypatch.setattr(eng.journal, "_stored_alerts", fail)
     eng.activate(str(tmp_path / "ha.db"), 1)
     assert eng.active
+
+
+def test_a_new_leader_skips_known_numbers_before_its_first_scan(tmp_path):
+    """Номер старої цілі не має дістатись новій уже в першому скані після того, як резерв став лідером."""
+    path = tmp_path / "i.db"
+    eng = build(path)
+    raise_alerts(eng, 1, "CRITICAL", first=7)
+    eng.close()
+    standby = build(tmp_path / "unused.db", standby=True, now=eng.clock.now + 5)
+    assert standby.tracker.next_id == 1
+    standby.activate(str(path), 1)
+    assert [a["track_id"] for a in standby.alerts] == [7]
+    assert standby.tracker.next_id == 8

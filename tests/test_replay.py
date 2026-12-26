@@ -152,6 +152,18 @@ def test_size_is_right_after_moving_to_another_database(tmp_path):
     assert r._bytes == r.db.execute("SELECT sum(length(data)) FROM incident_replays").fetchone()[0]
 
 
+def test_size_is_right_after_returning_to_the_same_database(tmp_path):
+    """HA: лідер віддав роль і повернув її, поки запис ще тривав. Його перша частина вже лежить у файлі."""
+    r, _ = rec(tmp_path, ReplayOptions(before_s=1.0, after_s=5.0))
+    r.on_scan(1.0, frame(1), [alert(1, 1.0)], SETUP)
+    file = r.db
+    r.rebind(sqlite3.connect(":memory:"))
+    r.rebind(file)
+    quiet(r, 2.0, 10)
+    assert stored(r) == [1]
+    assert r._bytes == r.db.execute("SELECT sum(length(data)) FROM incident_replays").fetchone()[0]
+
+
 def test_unknown_incident_has_no_replay(tmp_path):
     _, path = rec(tmp_path)
     assert read_replay(path, 99) is None
