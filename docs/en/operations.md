@@ -69,7 +69,8 @@ write. Alerts raised by a standby before takeover are added as incidents with `f
 written are not duplicated: same zone, level and place (50 m), within 10 s. If it is not certain that both nodes saw the same target,
 the alert gets its own undecided incident. A decision made on the old leader is never passed on by similarity: an alert the
 new leader saw itself is shown again as undecided, next to the decided one. Two undecided alerts within 50 m
-share one incident only while both are unidentified or carry the same model; once RF names them differently, they are split.
+share one incident only while both are unidentified or carry the same model. A card linked to another node's incident gets its own
+undecided incident as soon as RF identifies its target, or if that incident was identified or decided while another node led.
 
 | | leader | standby | leader without a lease (DEGRADED) |
 |---|---|---|---|

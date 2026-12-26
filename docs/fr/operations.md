@@ -74,7 +74,8 @@ un epoch plus récent et ne peut plus écrire. Les alertes levées par un secour
 10 s près. S'il n'est pas certain que les deux nœuds ont vu la même cible, l'alerte reçoit son propre incident non traité. Une
 décision prise sur l'ancien leader n'est jamais transmise par ressemblance : une alerte que le nouveau leader a vue lui-même
 réapparaît comme non traitée, à côté de celle déjà traitée. Deux alertes non traitées à moins de 50 m ne partagent un
-incident que si aucune n'est identifiée ou si le modèle est le même ; dès que la RF les nomme différemment, elles sont séparées.
+incident que si aucune n'est identifiée ou si le modèle est le même. Une carte liée à l'incident d'un autre nœud reçoit son
+propre incident non traité dès que la RF identifie sa cible, ou si cet incident a été identifié ou traité sous un autre leader.
 
 | | leader | secours | leader sans bail (DEGRADED) |
 |---|---|---|---|

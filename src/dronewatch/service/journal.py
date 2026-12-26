@@ -153,6 +153,9 @@ class Journal:
         self._beyond = 0   # нерозглянутих CRITICAL, що не вмістились і в памʼять: вони лише в журналі
         self._alerts_lock = threading.Lock()    # на підміну списку: show() іде зі скану, restore() з потоку підвищення
         self.pending: list[Alert] = []   # тривоги, підняті без чинної оренди: записуються при підвищенні (failover=1)
+        # Картки, чий рядок створив або розглянув інший вузол: схожа тривога, але чи та сама ціль, невідомо. Рядок уточнює лише
+        # та тривога, що його створила, тож упізнана картка дістає власний інцидент (backfill_models, _part)
+        self._linked: list[Alert] = []
         self.write_failures = 0   # невдалі спроби запису в SQLite; Engine переносить їх у stats.write_errors
         self._sqlite_down = False   # останній запис тривог у SQLite не вдався (для PostgreSQL це знає GuardedDb)
         self.db = open_db(":memory:" if standby else db_path)
@@ -189,6 +192,7 @@ class Journal:
         old = self.db
         try:
             self._use(db)
+            self._part()
             self._flush_pending()
         except BaseException:   # лишаємось резервом
             # спершу звільняємо сховище: покинута транзакція тримала б його замкненим, і повтор не вдався б
@@ -203,6 +207,21 @@ class Journal:
         self.active, self.epoch = True, epoch
         old.close()
         self.restore()
+
+    def _part(self) -> None:
+        """Поки ми були резервом, чужий рядок упізнали або розглянули без нас: це не про нашу картку. Вона знову чекає запису,
+        нерозглянута, і дістане власний інцидент."""
+        for a in list(self._linked):
+            row = self.db.execute("SELECT model, COALESCE(side,'unknown'), COALESCE(status,'new') FROM incidents WHERE id=?",
+                                  (a["id"],)).fetchone()
+            if row is None or (tuple(row[:2]) == (a["model"], a["side"]) and (row[2] == "new" or a["status"] != "new")):
+                continue
+            self._separate(a, 0)
+            self.pending.append(a)
+
+    def _separate(self, a: Alert, incident_id: int) -> None:
+        self._linked = [x for x in self._linked if x is not a]
+        a["id"], a["status"], a["reviewed_by"], a["reviewed_at"], a["review_note"] = incident_id, "new", None, None, None
 
     def _use(self, db: Db) -> None:
         self.db, self.audit = db, AuditLog(db, self.db_lock)
@@ -301,7 +320,9 @@ class Journal:
             if len(mine) != len(self.alerts):
                 log.warning("з екрана прибрано %d карток без номера: дописати їх у журнал уже не можна", len(self.alerts) - len(mine))
             for a in mine:
-                if a["id"] in decided:   # рішення могли ухвалити на іншому вузлі
+                if a["id"] in decided:   # рішення могли ухвалити на іншому вузлі, дивлячись на схожу ціль: див. _linked
+                    if a["status"] != decided[a["id"]][0] and not any(x is a for x in self._linked):
+                        self._linked.append(a)
                     a["status"], a["reviewed_by"], a["reviewed_at"], a["review_note"] = decided[a["id"]]
             have = {a["id"] for a in mine}
             merged = sorted(mine + [a for a in stored if a["id"] not in have], key=lambda a: a["ts"], reverse=True)
@@ -411,6 +432,8 @@ class Journal:
             self._end_txn()
         for a, rid in ids:   # лише після commit: номер невдалої транзакції міг би дістатись іншій тривозі
             a["id"] = rid
+        shown = {id(a) for a in self.alerts}
+        self._linked = [a for a in self._linked if id(a) in shown] + [fresh[i] for i in found]
         self.pending.clear()
         self._write_ok()
 
@@ -426,8 +449,7 @@ class Journal:
         не мали б її взагалі. Дописуємо лише порожнє: назване раніше (і рішення оператора) не міняємо.
         Тривога без запису (pending) отримує модель лише в памʼяті й піде в журнал уже з нею. Якщо запис у журнал зараз
         неможливий (не лідер, інший epoch, сховище лежить), тривога лишається без моделі, спроба повториться в наступному скані.
-        Рядок журналу вже названий інакше: після зміни лідера дві невпізнані цілі поруч поділили один номер, а тепер видно, що вони
-        різні. Тоді тривога дістає власний, нерозглянутий інцидент: рішення по спільному номеру було б і про чужу ціль.
+        Картка, привʼязана до чужого рядка (_linked), дістає власний, нерозглянутий інцидент: чужу ціль її моделлю не називаємо.
         named: номери треків, про модель яких щось відомо; identity: що саме відомо."""
         todo = {id(a): a for a in (*self.alerts, *self.pending)
                 if a["model"] is None and a["track_id"] in named and not a.get("restored")}
@@ -439,9 +461,9 @@ class Journal:
         if stored:
             try:
                 self.fence()
+                linked = {id(a) for a in self._linked}
                 for a, i in stored:
-                    row = self.db.execute("SELECT model FROM incidents WHERE id=?", (a["id"],)).fetchone()
-                    if row is not None and row[0] not in (None, i["model"]):
+                    if id(a) in linked:
                         own: Alert = {**a, "model": i["model"], "model_name": i["model_name"], "side": i["side"]}
                         apart.append((a, self._insert_incident(own, failover=True)))
                         continue
@@ -457,8 +479,8 @@ class Journal:
         for a, i in found:
             a["model"], a["model_name"], a["side"] = i["model"], i["model_name"], i["side"]
         for a, rid in apart:
-            log.warning("інцидент %d: ціль виявилась іншою, у неї тепер власний інцидент %d", a["id"], rid)
-            a["id"], a["status"], a["reviewed_by"], a["reviewed_at"], a["review_note"] = rid, "new", None, None, None
+            log.info("ціль упізнано: замість спільного інциденту %d у неї власний %d", a["id"], rid)
+            self._separate(a, rid)
         if apart:
             self.restore()   # картки інцидентів, із якими розійшлись
 

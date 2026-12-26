@@ -281,23 +281,88 @@ def test_a_card_identified_after_takeover_does_not_share_a_known_friend(tmp_path
         (1, 100, "alpha", decision), (2, 999, "bravo", "new")]
 
 
-@pytest.mark.parametrize("decision", ["dismissed", "confirmed", None])
-def test_cards_that_turn_out_to_be_different_get_separate_incidents(tmp_path, monkeypatch, decision):
-    """Дві невідомі поруч злились в один інцидент; згодом кожен вузол упізнав свою. Далі це різні інциденти, і рішення спільного
-    номера на другу ціль не діє."""
-    path, a, b, mine, _ = pair(tmp_path, {"track_id": 100}, {"track_id": 999, "pos": [45.0, 0.0, 50.0]})
+ALPHA = {"model": "alpha", "model_name": "Alpha", "side": "friend"}
+STORED = "SELECT id, track_id, x, model, COALESCE(status,'new') FROM incidents ORDER BY id"
+
+
+def shared(tmp_path):
+    """Дві невідомі поруч, кожну бачив лише один вузол: після підвищення B обидві картки мають номер 1. Рядок створив A."""
+    path, a, b, mine, theirs = pair(tmp_path, {"track_id": 100}, {"track_id": 999, "pos": [45.0, 0.0, 50.0]})
     b.activate(str(path), 2)
-    b.journal.backfill_models({999}, lambda _tid: {"model": "alpha", "model_name": "Alpha", "side": "friend"})
+    assert mine["id"] == theirs["id"] == 1
+    return path, a, b, mine, theirs
+
+
+def swap(old: Engine, new: Engine, path, epoch: int) -> None:
+    old.deactivate()
+    new.activate(str(path), epoch)
+
+
+@pytest.mark.parametrize("decision", ["dismissed", "confirmed", None])
+def test_an_identified_card_leaves_the_shared_incident(tmp_path, monkeypatch, decision):
+    """B упізнав свою ціль: у неї власний інцидент зі своїм місцем, а рядок A не змінено й рішення B його не торкається."""
+    path, a, b, mine, theirs = shared(tmp_path)
+    b.journal.backfill_models({999}, lambda _tid: ALPHA)
+    assert theirs["id"] == 2 and sorted(ids(frame(b, monkeypatch))) == [1, 2]   # інцидент A теж видно
     if decision:
-        assert b.review_incident(1, decision, "op")
-    b.deactivate()
-    a.activate(str(path), 3)
+        assert b.review_incident(theirs["id"], decision, "op")
+    swap(b, a, path, 3)
+    shown = {x["id"]: (x["track_id"], x["model"], x["status"]) for x in frame(a, monkeypatch)["alerts"]}   # ще до нового RF
+    assert shown == {1: (100, None, "new"), 2: (999, "alpha", decision or "new")}
     a.journal.backfill_models({100}, lambda _tid: BRAVO)
-    assert (mine["id"], mine["status"], mine["reviewed_by"], mine["model"]) == (2, "new", None, "bravo")
-    assert rows(path, "SELECT id, model, status FROM incidents ORDER BY id") == [(1, "alpha", decision or "new"), (2, "bravo", "new")]
-    assert sorted(ids(frame(a, monkeypatch))) == [1, 2]   # інцидент, з яким розійшлись, теж на екрані
+    assert rows(path, STORED) == [(1, 100, 0.0, "bravo", "new"), (2, 999, 45.0, "alpha", decision or "new")]
+    assert (mine["id"], mine["status"], mine["reviewed_by"]) == (1, "new", None)
+
+
+@pytest.mark.parametrize("decision", ["dismissed", "confirmed"])
+def test_a_card_identified_after_a_decision_is_open_again(tmp_path, decision):
+    path, _, b, _, theirs = shared(tmp_path)
+    assert b.review_incident(1, decision, "op")   # про невідому ціль
+    b.journal.backfill_models({999}, lambda _tid: BRAVO)
+    assert (theirs["id"], theirs["status"], theirs["reviewed_by"]) == (2, "new", None)
+    assert rows(path, STORED) == [(1, 100, 0.0, None, decision), (2, 999, 45.0, "bravo", "new")]
+
+
+@pytest.mark.parametrize("known", [True, False], ids=["identified", "unidentified"])
+@pytest.mark.parametrize("decision", ["dismissed", "confirmed", None])
+def test_a_returning_leader_does_not_take_what_happened_to_the_row_without_it(tmp_path, monkeypatch, decision, known):
+    """Навпаки: A повернувся, упізнав і розглянув свою ціль. Картка B на той самий рядок не має цього успадкувати."""
+    path, a, b, _, theirs = shared(tmp_path)
+    swap(b, a, path, 3)
+    if known:
+        a.journal.backfill_models({100}, lambda _tid: ALPHA)
+    if decision:
+        assert a.review_incident(1, decision, "op")
+    swap(a, b, path, 4)
+    model = "alpha" if known else None
+    apart = known or decision is not None
+    assert theirs["status"] == "new" and theirs["id"] == (2 if apart else 1)
+    want = [(1, 100, 0.0, model, decision or "new")] + ([(2, 999, 45.0, None, "new")] if apart else [])
+    assert rows(path, STORED) == want
+    assert sorted(ids(frame(b, monkeypatch))) == [r[0] for r in want]
+    swap(b, a, path, 5)
+    swap(a, b, path, 6)
+    assert rows(path, STORED) == want   # повторні зміни лідера нічого не множать
+
+
+@pytest.mark.parametrize("decision", ["dismissed", "confirmed"])
+def test_a_decision_from_another_node_ends_when_the_target_is_identified(tmp_path, decision):
+    """B вирішив про невідому ціль, а A потім упізнав свою. Чи про неї було те рішення, невідомо: вона знову нерозглянута."""
+    path, a, b, mine, _ = shared(tmp_path)
+    assert b.review_incident(1, decision, "op")
+    swap(b, a, path, 3)
+    assert mine["status"] == decision   # поки обидві невпізнані, це один інцидент
     a.journal.backfill_models({100}, lambda _tid: BRAVO)
-    assert rows(path, "SELECT count(*) FROM incidents") == [(2,)]
+    assert (mine["id"], mine["status"], mine["reviewed_by"]) == (2, "new", None)
+    assert rows(path, STORED) == [(1, 100, 0.0, None, decision), (2, 100, 0.0, "bravo", "new")]
+
+
+def test_own_decision_on_a_shared_card_stays(tmp_path):
+    path, a, b, _, theirs = shared(tmp_path)
+    assert b.review_incident(1, "dismissed", "op")
+    swap(b, a, path, 3)
+    swap(a, b, path, 4)
+    assert theirs["id"] == 1 and theirs["status"] == "dismissed" and len(rows(path, STORED)) == 1
 
 
 def test_failed_takeover_frees_the_store_even_if_going_back_fails(tmp_path, monkeypatch):
