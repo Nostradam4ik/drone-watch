@@ -184,7 +184,28 @@ def test_a_table_the_service_cannot_write_to_gives_no_copy(src):
     src.conn.commit()
     with pytest.raises(backup.BackupError, match="incidents"):
         src.run()
-    assert backup.read_manifests(src.out) == []
+    assert [m["suspect"] for m in backup.read_manifests(src.out)] == [True]   # стан лишається як доказ, але не як добра копія
+
+
+def test_a_broken_table_does_not_hide_a_forged_journal(src):
+    """Хто підробив журнал, міг би ще й зламати таблицю, щоб доказ не зберігся."""
+    src.run()
+    src.tamper("UPDATE audit_log SET target = 'sensors=0' WHERE id = 2")
+    src.conn.execute("ALTER TABLE incidents RENAME COLUMN ts TO bad_ts")
+    src.conn.commit()
+    with pytest.raises(backup.BackupError, match="ланцюжок"):
+        src.run()
+    assert len(list(src.out.glob("*-suspect.dump.age"))) == 1
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="посилання й власники POSIX")
+def test_cleanup_does_not_follow_a_planted_link(src, tmp_path):
+    victim = tmp_path / "victim"
+    left = src.work / (sqlite_backup.WORK_PREFIX + "x")
+    left.mkdir()
+    left.with_name(left.name + ".lock").symlink_to(victim)
+    src.run()
+    assert not victim.exists() and left.exists()
 
 
 def test_a_database_from_an_older_version_is_accepted(src):

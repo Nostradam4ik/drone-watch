@@ -13,9 +13,11 @@
 
 Далі як у PostgreSQL: перевірка копії, журнал продовжує попередній, шифрування age."""
 import contextlib
+import errno
 import os
 import shutil
 import sqlite3
+import stat
 import sys
 import tempfile
 import threading
@@ -80,14 +82,29 @@ def _try_lock(f: IO[bytes]) -> bool:
     return True
 
 
+def _open_own_lock(path: Path) -> IO[bytes]:
+    """У спільному /tmp замість замка могли підкласти посилання чи канал: відкриваємо лише свій звичайний файл."""
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0), 0o600)
+    f = os.fdopen(fd, "r+b")
+    if not stat.S_ISREG(os.fstat(fd).st_mode) or not _mine(os.fstat(fd)):
+        f.close()
+        raise PermissionError(errno.EPERM, "замок не наш")
+    return f
+
+
+def _mine(info: os.stat_result) -> bool:
+    return sys.platform == "win32" or info.st_uid == os.geteuid()
+
+
 def _remove_orphans(root: Path) -> None:
     """Незашифровані залишки вбитих запусків. Замок живого запуску зайнятий, тож його каталог лишається."""
     for left in root.glob(WORK_PREFIX + "*"):
-        if left.is_symlink() or not left.is_dir():
-            continue
         lock = left.with_name(left.name + ".lock")
         try:
-            with lock.open("ab") as f:
+            info = left.lstat()
+            if not stat.S_ISDIR(info.st_mode) or not _mine(info):
+                continue
+            with _open_own_lock(lock) as f:
                 if not _try_lock(f):
                     continue
                 shutil.rmtree(left)
@@ -234,7 +251,7 @@ def _check_usable(plain: sqlite3.Connection) -> None:
             try:
                 trial.execute(f"INSERT INTO {_q(table)} ({', '.join(map(_q, columns))}) VALUES ({', '.join('1' * len(columns))})")
             except sqlite3.Error as e:
-                raise BackupError(f"сервіс не зможе писати в таблицю {table} цієї бази: {e}") from e
+                raise BackupError(f"таблиця {table}: {e}") from e
 
 
 def _inspect(plain: Path, previous: Manifest | None, accept_history_change: bool) -> tuple[Manifest, str | None]:
@@ -244,11 +261,18 @@ def _inspect(plain: Path, previous: Manifest | None, accept_history_change: bool
         if found != "ok":
             raise BackupError(f"копія не пройшла перевірку цілісності: {found}")
         info, _ = backup.copy_facts(db, REQUIRED_TABLES)
-        with contextlib.closing(sqlite3.connect(f"{plain.as_uri()}?mode=ro", uri=True)) as conn:
-            _check_usable(conn)
-        if db.columns(BULK) and db.execute(f"SELECT 1 FROM {BULK} WHERE incident_id > ({LAST_INCIDENT}) LIMIT 1").fetchone():
-            raise BackupError("у копії є запис відтворення тривоги, якої ще не було")
-        return info, backup.copy_problem(db, info, previous, accept_history_change)
+        # Спершу журнал: зламана таблиця не має сховати підроблену історію. Будь-яка з цих бід лишає копію-доказ
+        problem = backup.copy_problem(db, info, previous, accept_history_change)
+        if problem is None:
+            with contextlib.closing(sqlite3.connect(f"{plain.as_uri()}?mode=ro", uri=True)) as conn:
+                try:
+                    _check_usable(conn)
+                except (BackupError, *STORE_ERRORS) as e:
+                    problem = f"сервіс не зможе працювати на цій базі: {e}"
+        if problem is None and db.columns(BULK) and db.execute(
+                f"SELECT 1 FROM {BULK} WHERE incident_id > ({LAST_INCIDENT}) LIMIT 1").fetchone():
+            problem = "у копії є запис відтворення тривоги, якої ще не було"
+        return info, problem
     finally:
         db.close()
 
