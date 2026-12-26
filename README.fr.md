@@ -32,7 +32,8 @@ et déclenche des alertes que l'opérateur confirme ou rejette.
 - Le tableau de bord et la page de connexion existent en anglais, français et ukrainien : la langue du navigateur est
   utilisée d'abord, un sélecteur figure dans l'en-tête, et l'assistant répond dans la même langue.
 - Décision de l'opérateur sur chaque alerte, rejeu des incidents (une minute avant et après), état des capteurs.
-- [Sauvegardes PostgreSQL](docs/fr/operations.md#sauvegardes-postgresql) chiffrées : chacune est restaurée à l'essai et
+- Sauvegardes chiffrées de [SQLite](docs/fr/operations.md#sauvegardes-sqlite) (service en marche) et de
+  [PostgreSQL](docs/fr/operations.md#sauvegardes-postgresql) : chaque copie est ouverte, contrôlée et
   comparée au journal d'audit précédent. Une seconde machine peut en récupérer sa propre copie,
   et les échecs peuvent envoyer un message.
 - Secours à chaud sur un nœud, ou deux nœuds de données plus un témoin avec PostgreSQL (Patroni) et Redis Sentinel.

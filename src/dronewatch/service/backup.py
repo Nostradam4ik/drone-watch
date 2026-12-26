@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""dronewatch-backup: зашифровані резервні копії PostgreSQL, кожна з пробним відновленням.
+"""dronewatch-backup: зашифровані резервні копії PostgreSQL або SQLite, кожна з пробним відновленням.
 
     dronewatch-backup run   --dsn ... --out КАТАЛОГ --recipient age1... --scratch-dsn ... [--keep 14]
+    dronewatch-backup run   --db ФАЙЛ --out КАТАЛОГ --recipient age1... [--keep 14] [--without-replays]   # SQLite, sqlite_backup.py
     dronewatch-backup check --out КАТАЛОГ [--max-age-hours 26] [--pulled]
     dronewatch-backup pull --from ДЖЕРЕЛО --out КАТАЛОГ [--ssh-key ФАЙЛ --known-hosts ФАЙЛ] [--keep-days 30]   # на ДРУГІЙ машині
 
@@ -112,17 +113,34 @@ def _scratch_database(scratch_dsn: str) -> Iterator[tuple[str, str]]:
                 admin.execute(f"DROP ROLE {name}")
 
 
-def _verify_restored(conninfo: str, password: str) -> tuple[Manifest, "AuditLog", Any]:
-    db = PostgresStore(conninfo, password, 10, STATEMENT_TIMEOUT_S).connect(readonly=True)
-    missing = [t for t in REQUIRED_TABLES if not db.columns(t)]
+def copy_facts(db: Any, required: tuple[str, ...]) -> tuple[Manifest, "AuditLog"]:
+    """Що є у відновленій копії: ланцюжок журналу дій і лічильники. Спільне для PostgreSQL і SQLite."""
+    missing = [t for t in required if not db.columns(t)]
     if missing:
-        db.close()
         raise BackupError(f"у відновленій копії немає таблиць: {', '.join(missing)}")
     log = AuditLog(db, threading.Lock(), create=False)
     chain = log.verify()
-    info: Manifest = {"audit_rows": chain.rows, "audit_head": chain.head, "chain_ok": chain.ok, "chain_broken_at": chain.broken_at,
-                      "rows": {t: int(db.execute(f"SELECT count(*) FROM {t}").fetchone()[0]) for t in COUNTED}}
+    return {"audit_rows": chain.rows, "audit_head": chain.head, "chain_ok": chain.ok, "chain_broken_at": chain.broken_at,
+            "rows": {t: int(db.execute(f"SELECT count(*) FROM {t}").fetchone()[0]) for t in COUNTED}}, log
+
+
+def _verify_restored(conninfo: str, password: str) -> tuple[Manifest, "AuditLog", Any]:
+    db = PostgresStore(conninfo, password, 10, STATEMENT_TIMEOUT_S).connect(readonly=True)
+    try:
+        info, log = copy_facts(db, REQUIRED_TABLES)
+    except BaseException:
+        db.close()
+        raise
     return info, log, db
+
+
+def copy_problem(db: Any, info: Manifest, previous: Manifest | None, accept_history_change: bool) -> str | None:
+    """Чому копія підозріла, або None. Зламаний ланцюжок прийняти не можна."""
+    if not info["chain_ok"]:
+        return f"ланцюжок журналу дій зламаний на записі {info['chain_broken_at']}"
+    if previous is not None and not accept_history_change:
+        return _history_problem(db, info, previous)
+    return None
 
 
 def _history_problem(db: Any, info: Manifest, previous: Manifest) -> str | None:
@@ -152,53 +170,65 @@ def prune(out: Path, keep: int) -> None:
         (out / (name + ".json")).unlink(missing_ok=True)
 
 
+def begin(out: Path, recipient: str, keep: int, engine: str) -> Manifest | None:
+    """Перевірки перед копією. Повертає попередню добру копію, яку має продовжити нова."""
+    check_recipient(recipient)
+    if keep < 2:
+        raise BackupError("keep: щонайменше 2 копії")
+    out.mkdir(parents=True, exist_ok=True)
+    manifests = read_manifests(out)
+    if any(m.get("engine", "postgres") != engine for m in manifests):   # описи без engine зробила версія, що знала лише PostgreSQL
+        raise BackupError("у цьому каталозі копії іншого виду бази: потрібен окремий каталог")
+    return next((m for m in reversed(manifests) if not m["suspect"]), None)
+
+
+def save_copy(plain: Path, out: Path, recipient: str, created: float, engine: str, info: Manifest,
+              problem: str | None) -> Manifest:
+    """Шифрує перевірену копію й кладе її в каталог разом з описом. З `problem` зберігає як доказ і кидає BackupError."""
+    stamp = datetime.fromtimestamp(created, UTC).strftime("%Y%m%dT%H%M%S%fZ")
+    name = f"dronewatch-{stamp}{'-suspect' if problem else ''}.dump.age"
+    partial = out / f".{name}.partial"
+    try:
+        _tool(["age", "--encrypt", "--recipient", recipient, f"--output={partial}", str(plain)])
+        partial.chmod(0o600)
+        manifest: Manifest = {"file": name, "created": created, "suspect": problem is not None, "problem": problem,
+                              "sha256": sha256_of(partial), "size": partial.stat().st_size, "recipient": recipient,
+                              "engine": engine, "audit_rows": info["audit_rows"], "audit_head": info["audit_head"], "rows": info["rows"]}
+        if "replays" in info:   # лише SQLite: чи є в копії записи відтворення
+            manifest["replays"] = info["replays"]
+        partial.replace(out / name)
+    finally:
+        partial.unlink(missing_ok=True)
+    meta = out / (name + ".json")
+    meta.with_suffix(".tmp").write_text(json.dumps(manifest, indent=1), encoding="utf-8")
+    meta.with_suffix(".tmp").replace(meta)
+    if problem:
+        raise BackupError(f"{problem}. Стан збережено як {name}; старі копії не видалено")
+    return manifest
+
+
 def run_backup(dsn: str, password: str | None, out: Path, recipient: str, scratch_dsn: str, *, keep: int = 14,
                accept_history_change: bool = False) -> Manifest:
     """Робить, перевіряє й зберігає одну копію. BackupError, якщо доброї копії не вийшло."""
     import psycopg
 
-    check_recipient(recipient)
-    if keep < 2:
-        raise BackupError("keep: щонайменше 2 копії")
-    out.mkdir(parents=True, exist_ok=True)
-    previous = next((m for m in reversed(read_manifests(out)) if not m["suspect"]), None)
+    previous = begin(out, recipient, keep, "postgres")
     created = time.time()
-    stamp = datetime.fromtimestamp(created, UTC).strftime("%Y%m%dT%H%M%S%fZ")
     with tempfile.TemporaryDirectory(prefix="dw-backup-") as tmp:
         plain = Path(tmp) / "db.dump"
         _tool(["pg_dump", "--format=custom", "--no-password", f"--file={plain}", f"--dbname={dsn}"], password)
-        problem: str | None = None
         try:
             with _scratch_database(scratch_dsn) as (conninfo, scratch_password):
                 _tool(["pg_restore", "--exit-on-error", "--no-owner", "--no-privileges", f"--dbname={conninfo}", str(plain)],
                       scratch_password)
                 info, _, db = _verify_restored(conninfo, scratch_password)
                 try:
-                    if not info["chain_ok"]:
-                        problem = f"ланцюжок журналу дій зламаний на записі {info['chain_broken_at']}"
-                    elif previous is not None and not accept_history_change:
-                        problem = _history_problem(db, info, previous)
+                    problem = copy_problem(db, info, previous, accept_history_change)
                 finally:
                     db.close()
         except (psycopg.Error, StoreError) as e:   # тексту драйвера не виводимо: у ньому адреси й імена
             raise BackupError(f"пробне відновлення не вдалося ({type(e).__name__})") from None
-
-        name = f"dronewatch-{stamp}{'-suspect' if problem else ''}.dump.age"
-        partial = out / f".{name}.partial"
-        try:
-            _tool(["age", "--encrypt", "--recipient", recipient, f"--output={partial}", str(plain)])
-            partial.chmod(0o600)
-            manifest: Manifest = {"file": name, "created": created, "suspect": problem is not None, "problem": problem,
-                                  "sha256": sha256_of(partial), "size": partial.stat().st_size, "recipient": recipient,
-                                  "audit_rows": info["audit_rows"], "audit_head": info["audit_head"], "rows": info["rows"]}
-            partial.replace(out / name)
-        finally:
-            partial.unlink(missing_ok=True)
-    meta = out / (name + ".json")
-    meta.with_suffix(".tmp").write_text(json.dumps(manifest, indent=1), encoding="utf-8")
-    meta.with_suffix(".tmp").replace(meta)
-    if problem:
-        raise BackupError(f"{problem}. Стан збережено як {name}; старі копії не видалено")
+        manifest = save_copy(plain, out, recipient, created, "postgres", info, problem)
     prune(out, keep)
     return manifest
 
@@ -221,12 +251,16 @@ def check_fresh(out: Path, max_age_hours: float, now: float | None = None) -> Ma
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(prog="dronewatch-backup", description="Зашифровані резервні копії PostgreSQL із пробним відновленням")
+    p = argparse.ArgumentParser(prog="dronewatch-backup", description="Зашифровані резервні копії PostgreSQL або SQLite, кожна перевірена")
     sub = p.add_subparsers(dest="command", required=True)
     run = sub.add_parser("run", help="зробити й перевірити одну копію")
-    run.add_argument("--dsn", required=True, help="DSN кластера під роллю dw_backup (пароль у DRONEWATCH_PG_PASSWORD)")
+    origin = run.add_mutually_exclusive_group(required=True)
+    origin.add_argument("--db", type=Path, help="файл бази SQLite; сервіс може працювати далі")
+    origin.add_argument("--dsn", help="DSN кластера під роллю dw_backup (пароль у DRONEWATCH_PG_PASSWORD)")
     run.add_argument("--recipient", required=True, help="відкритий ключ age (age1...)")
-    run.add_argument("--scratch-dsn", required=True, help="одноразовий локальний PostgreSQL для пробного відновлення (не кластер)")
+    run.add_argument("--scratch-dsn", help="для --dsn: одноразовий локальний PostgreSQL для пробного відновлення (не кластер)")
+    run.add_argument("--work-dir", type=Path, help="для --db: де на час роботи лежить НЕзашифрована копія (типово системний tmp)")
+    run.add_argument("--without-replays", action="store_true", help="для --db: без записів відтворення (майже весь обсяг бази)")
     run.add_argument("--keep", type=int, default=14, help="скільки добрих копій зберігати")
     run.add_argument("--accept-history-change", action="store_true",
                      help="одноразово: журнал законно не продовжує попередню копію (базу відновили зі старішої)")
@@ -426,20 +460,41 @@ def _pull(a: argparse.Namespace) -> int:
     return 0
 
 
+def _run_problem(a: argparse.Namespace) -> str | None:
+    if a.db is not None:
+        return "--scratch-dsn лише для --dsn" if a.scratch_dsn is not None else None
+    if a.scratch_dsn is None:
+        return "до --dsn потрібен --scratch-dsn"
+    if a.work_dir is not None or a.without_replays:
+        return "--work-dir і --without-replays лише для --db"
+    return None
+
+
 def _run(a: argparse.Namespace) -> int:
+    problem = _run_problem(a)
+    if problem:
+        print(f"Помилка налаштування: {problem}")
+        return 2
     try:
         try:
-            check_pg_dsn(a.dsn)
+            if a.dsn is not None:
+                check_pg_dsn(a.dsn)
             check_recipient(a.recipient)
         except (ValueError, BackupError) as e:
             print(f"Помилка налаштування: {e}")
             return 2
-        m = run_backup(a.dsn, os.environ.get("DRONEWATCH_PG_PASSWORD"), a.out, a.recipient, a.scratch_dsn, keep=a.keep,
-                       accept_history_change=a.accept_history_change)
+        if a.db is not None:
+            from dronewatch.service.sqlite_backup import run_sqlite_backup  # тут, бо sqlite_backup сам імпортує цей модуль
+
+            m = run_sqlite_backup(a.db, a.out, a.recipient, keep=a.keep, replays=not a.without_replays, work_dir=a.work_dir,
+                                  accept_history_change=a.accept_history_change)
+        else:
+            m = run_backup(a.dsn, os.environ.get("DRONEWATCH_PG_PASSWORD"), a.out, a.recipient, a.scratch_dsn, keep=a.keep,
+                           accept_history_change=a.accept_history_change)
     except BackupError as e:
         print(f"ЗБІЙ КОПІЇ: {e}", file=sys.stderr)
         return 1
-    print(f"OK: {m['file']} ({m['size']} байт), пробне відновлення пройшло, записів журналу дій {m['audit_rows']}")
+    print(f"OK: {m['file']} ({m['size']} байт), перевірку пройдено, записів журналу дій {m['audit_rows']}")
     return 0
 
 

@@ -1,0 +1,302 @@
+"""Резервні копії SQLite: копія живої бази не заважає сервісу, зараховується лише після перевірки, журнал продовжує попередній.
+
+Справжнє шифрування перевіряє останній тест (потрібні age й age-keygen, DW_REQUIRE_BACKUP=1 робить пропуск збоєм); решта бере
+підставну програму замість age, тож працює і на Windows."""
+import os
+import shutil
+import sqlite3
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+import pytest
+import yaml
+
+from dronewatch.service import backup, sqlite_backup
+from dronewatch.service.audit import AuditEntry, AuditLog
+from dronewatch.service.schema import ensure_replay_schema, ensure_schema
+from dronewatch.service.store import as_db
+
+E = AuditEntry(user="alice", role="admin", action="layout_save", target="sensors=3", result="ok", ip="127.0.0.1")
+RECIPIENT = "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p"   # приклад із документації age
+
+
+class Source:
+    def __init__(self, tmp_path: Path) -> None:
+        self.path, self.out, self.work = tmp_path / "incidents.db", tmp_path / "copies", tmp_path / "work"
+        self.work.mkdir()
+        self.conn = sqlite3.connect(self.path, check_same_thread=False)
+        self.db = as_db(self.conn)
+        ensure_schema(self.db)
+        ensure_replay_schema(self.db)
+        self.log = AuditLog(self.db, threading.Lock())
+        for _ in range(3):
+            self.log.append(E)
+        for _ in range(5):
+            self.alert()
+
+    def alert(self, size: int = 2000) -> int:
+        n = self.conn.execute("INSERT INTO incidents (ts, level, zone) VALUES (?, 'CRITICAL', 'z')", (time.time(),)).lastrowid
+        self.conn.execute("INSERT INTO incident_replays VALUES (?, ?, 1, ?)", (n, time.time(), os.urandom(size)))
+        self.conn.commit()
+        return int(n or 0)
+
+    def run(self, **kw):
+        kw = {"keep": 3, "work_dir": self.work, **kw}
+        return sqlite_backup.run_sqlite_backup(self.path, self.out, RECIPIENT, **kw)
+
+    def tamper(self, *statements: str) -> None:
+        """Зловмисник із доступом до файлу: знімає тригери, міняє журнал, вертає тригери."""
+        triggers = self.conn.execute("SELECT name, sql FROM sqlite_master WHERE type = 'trigger'").fetchall()
+        for name, _ in triggers:
+            self.conn.execute(f"DROP TRIGGER {name}")
+        for s in statements:
+            self.conn.execute(s)
+        for _, sql in triggers:
+            self.conn.execute(sql)
+        self.conn.commit()
+
+
+@pytest.fixture
+def src(tmp_path, monkeypatch):
+    def fake_tool(args, password=None):
+        assert args[0] == "age" and args[args.index("--recipient") + 1] == RECIPIENT
+        target = next(a for a in args if a.startswith("--output=")).removeprefix("--output=")
+        shutil.copyfile(args[-1], target)
+
+    monkeypatch.setattr(backup, "_tool", fake_tool)
+    source = Source(tmp_path)
+    yield source
+    source.conn.close()
+
+
+def dump(conn: sqlite3.Connection) -> list[str]:
+    return list(conn.iterdump())
+
+
+def opened(src: Source, manifest) -> sqlite3.Connection:
+    return sqlite3.connect(src.out / manifest["file"])
+
+
+def test_the_copy_holds_everything_the_database_holds(src):
+    src.conn.execute("CREATE INDEX extra ON incidents (ts)")
+    src.conn.execute("DELETE FROM incidents WHERE id = 5")   # лічильник AUTOINCREMENT памʼятає більше, ніж є рядків
+    src.conn.execute("PRAGMA user_version = 7")
+    src.conn.commit()
+    m = src.run()
+    copy = opened(src, m)
+    assert sorted(dump(copy)) == sorted(dump(src.conn))
+    everything = "SELECT type, name, sql FROM sqlite_master ORDER BY type, name"
+    assert copy.execute(everything).fetchall() == src.conn.execute(everything).fetchall()
+    assert copy.execute("SELECT * FROM sqlite_sequence ORDER BY name").fetchall() == \
+        src.conn.execute("SELECT * FROM sqlite_sequence ORDER BY name").fetchall()
+    assert copy.execute("PRAGMA user_version").fetchone()[0] == 7
+    with pytest.raises(sqlite3.Error):   # незмінність журналу є і в копії
+        copy.execute("DELETE FROM audit_log")
+    copy.close()
+    assert not m["suspect"] and m["engine"] == "sqlite" and m["audit_rows"] == 3 and m["rows"]["incidents"] == 4
+    assert backup.check_fresh(src.out, 1)["file"] == m["file"]
+
+
+def test_nothing_readable_is_left_behind(src):
+    src.run()
+    assert list(src.work.iterdir()) == []
+    assert sorted(p.suffix for p in src.out.iterdir()) == [".age", ".json"]
+
+
+def test_a_service_writing_all_the_time_is_never_blocked_for_long(src):
+    """Сервіс пише без упину: копія мусить і закінчитись, і не тримати його."""
+    for _ in range(400):
+        src.alert(12000)
+    waits, stop, failed = [], threading.Event(), []
+
+    def service() -> None:
+        conn = sqlite3.connect(src.path, timeout=5)
+        while not stop.is_set():
+            t = time.perf_counter()
+            try:
+                conn.execute("INSERT INTO incidents (ts, level, zone) VALUES (1, 'WARNING', 'live')")
+                conn.commit()
+            except sqlite3.Error as e:
+                failed.append(e)
+            waits.append(time.perf_counter() - t)
+            time.sleep(0.002)
+        conn.close()
+
+    t = threading.Thread(target=service)
+    t.start()
+    try:
+        m = src.run()
+    finally:
+        stop.set()
+        t.join()
+    assert not failed and max(waits) < 2.0 and not m["suspect"]
+    copy = opened(src, m)
+    assert copy.execute("SELECT count(*) FROM incident_replays").fetchone()[0] == 405
+    copy.close()
+
+
+def test_alerts_raised_during_the_copy_are_not_half_in_it(src, monkeypatch):
+    """Тривога, що зʼявилась після миті копії, не лишає в копії запису відтворення без самої тривоги."""
+    real = sqlite_backup._copy_bulk
+
+    def later(conn, table, last):
+        src.alert()
+        return real(conn, table, last)
+
+    monkeypatch.setattr(sqlite_backup, "_copy_bulk", later)
+    copy = opened(src, src.run())
+    assert copy.execute("SELECT count(*) FROM incidents").fetchone()[0] == 5
+    assert copy.execute("SELECT count(*) FROM incident_replays").fetchone()[0] == 5
+    copy.close()
+
+
+def test_the_lock_is_given_up_when_the_snapshot_takes_too_long(src, monkeypatch):
+    for _ in range(300):
+        src.conn.execute("INSERT INTO incidents (ts) SELECT ts FROM incidents LIMIT 100")
+    src.conn.commit()
+    monkeypatch.setattr(sqlite_backup, "SNAPSHOT_LIMIT_S", 0.0)
+    monkeypatch.setattr(sqlite_backup, "RETRY_PAUSE_S", 0.0)
+    with pytest.raises(backup.BackupError, match="замок"):
+        src.run()
+    assert list(src.work.iterdir()) == [] and backup.read_manifests(src.out) == []
+    src.alert()   # замка не лишилось
+
+
+def test_without_replays_keeps_the_table_but_not_its_rows(src):
+    m = src.run(replays=False)
+    copy = opened(src, m)
+    assert m["replays"] is False and copy.execute("SELECT count(*) FROM incident_replays").fetchone()[0] == 0
+    assert copy.execute("SELECT count(*) FROM incidents").fetchone()[0] == 5
+    copy.close()
+
+
+def test_a_broken_journal_chain_is_kept_as_evidence_and_old_copies_survive(src):
+    good = [src.run(keep=2), src.run(keep=2)]
+    src.tamper("UPDATE audit_log SET target = 'sensors=0' WHERE id = 2")
+    with pytest.raises(backup.BackupError, match="ланцюжок"):
+        src.run(keep=2)
+    with pytest.raises(backup.BackupError, match="ланцюжок"):   # зламаний ланцюжок прийняти не можна
+        src.run(keep=2, accept_history_change=True)
+    assert all((src.out / m["file"]).exists() for m in good)
+    assert len(list(src.out.glob("*-suspect.dump.age"))) == 2
+
+
+def test_a_journal_truncated_consistently_is_caught_against_the_previous_copy(src):
+    src.run()
+    src.tamper("DELETE FROM audit_log WHERE id = 3", "UPDATE sqlite_sequence SET seq = 2 WHERE name = 'audit_log'")
+    assert src.log.verify().ok
+    for _ in range(2):
+        with pytest.raises(backup.BackupError, match="попередньої копії"):
+            src.run()
+    with pytest.raises(backup.BackupError, match="підозріл"):
+        backup.check_fresh(src.out, 24)
+    assert not src.run(accept_history_change=True)["suspect"]
+
+
+def test_lost_alerts_are_caught_against_the_previous_copy(src):
+    src.run()
+    src.conn.execute("DELETE FROM incidents WHERE id > 2")
+    src.conn.commit()
+    with pytest.raises(backup.BackupError, match="incidents"):
+        src.run()
+
+
+def test_a_damaged_database_gives_no_copy(src):
+    for _ in range(50):
+        src.alert(9000)
+    good = src.run()
+    src.conn.close()
+    data = bytearray(src.path.read_bytes())
+    data[8192:len(data) // 2] = b"\xff" * (len(data) // 2 - 8192)
+    src.path.write_bytes(data)
+    with pytest.raises(backup.BackupError):
+        src.run()
+    assert [m["file"] for m in backup.read_manifests(src.out)] == [good["file"]] and list(src.work.iterdir()) == []
+
+
+def test_a_file_that_is_not_the_service_database_is_refused(src, tmp_path):
+    other = tmp_path / "other.db"
+    c = sqlite3.connect(other)
+    c.execute("CREATE TABLE t (x)")
+    c.close()
+    with pytest.raises(backup.BackupError, match="немає таблиць"):
+        sqlite_backup.run_sqlite_backup(other, src.out, RECIPIENT, work_dir=src.work)
+    with pytest.raises(backup.BackupError, match="немає"):
+        sqlite_backup.run_sqlite_backup(tmp_path / "absent.db", src.out, RECIPIENT, work_dir=src.work)
+    assert not (tmp_path / "absent.db").exists()
+
+
+def test_a_nearly_full_disk_stops_the_copy_before_the_service_runs_out(src, monkeypatch):
+    monkeypatch.setattr(sqlite_backup, "_free", lambda path: sqlite_backup.RESERVE_BYTES)
+    with pytest.raises(backup.BackupError, match="місця"):
+        src.run()
+    assert list(src.work.iterdir()) == []
+
+
+def test_copies_of_two_kinds_do_not_share_a_folder(src):
+    m = src.run()
+    meta = src.out / (m["file"] + ".json")
+    meta.write_text(meta.read_text(encoding="utf-8").replace('"sqlite"', '"postgres"'), encoding="utf-8")
+    with pytest.raises(backup.BackupError, match="окремий каталог"):
+        src.run()
+
+
+def test_failed_encryption_leaves_no_copy(src, monkeypatch):
+    def broken(args, password=None):
+        raise backup.BackupError("age завершився з кодом 1")
+
+    monkeypatch.setattr(backup, "_tool", broken)
+    with pytest.raises(backup.BackupError, match="age"):
+        src.run()
+    assert list(src.out.iterdir()) == [] and list(src.work.iterdir()) == []
+
+
+def test_command_line(src, capsys, monkeypatch):
+    common = ["--out", str(src.out), "--recipient", RECIPIENT]
+    assert backup.main(["run", "--db", str(src.path), "--work-dir", str(src.work), *common]) == 0
+    assert "OK" in capsys.readouterr().out
+    assert backup.main(["check", "--out", str(src.out)]) == 0
+    assert backup.main(["run", "--db", str(src.path) + ".no", *common]) == 1
+    capsys.readouterr()
+    for wrong in (["--db", str(src.path), "--scratch-dsn", "postgresql:///x"],              # опція іншого виду копій
+                  ["--dsn", "postgresql://u@h/d?sslmode=verify-full"],                      # без --scratch-dsn
+                  ["--dsn", "postgresql://u@h/d?sslmode=verify-full", "--scratch-dsn", "x", "--without-replays"]):
+        assert backup.main(["run", *wrong, *common]) == 2
+        assert "Помилка налаштування" in capsys.readouterr().out
+    assert backup.main(["run", "--db", str(src.path), "--out", str(src.out), "--recipient", "AGE-SECRET-KEY-1ABC"]) == 2
+    assert "SECRET" not in capsys.readouterr().out
+
+
+def test_the_backup_container_cannot_touch_the_live_database():
+    root = Path(__file__).resolve().parent.parent
+    services = yaml.safe_load((root / "docker-compose.yml").read_text(encoding="utf-8"))["services"]
+    box = services["db-backup"]
+    assert box["profiles"] == ["backup"] and box["build"]["target"] == "backup" and "ports" not in box
+    assert "incidents:/data:ro" in box["volumes"] and box["cap_drop"] == ["ALL"] and box["read_only"] is True
+    stages = [line for line in (root / "docker" / "service.Dockerfile").read_text(encoding="utf-8").splitlines() if line.startswith("FROM")]
+    assert stages[-1] == "FROM service", "без --target має збиратись сервіс, а не контейнер копій"
+
+
+def test_a_real_encrypted_copy_restores(tmp_path):
+    if missing := [t for t in ("age", "age-keygen") if not shutil.which(t)]:
+        if os.environ.get("DW_REQUIRE_BACKUP") == "1":
+            pytest.fail(f"немає програм: {missing}")
+        pytest.skip(f"немає програм: {missing}")
+    src = Source(tmp_path)
+    key = tmp_path / "key"
+    subprocess.run(["age-keygen", "-o", str(key)], check=True, capture_output=True)
+    public = subprocess.run(["age-keygen", "-y", str(key)], check=True, capture_output=True, text=True).stdout.strip()
+    m = sqlite_backup.run_sqlite_backup(src.path, src.out, public, work_dir=src.work)
+    copy = src.out / m["file"]
+    assert copy.read_bytes().startswith(b"age-encryption.org/") and b"layout_save" not in copy.read_bytes()
+    plain = tmp_path / "restored.db"
+    subprocess.run(["age", "-d", "-i", str(key), "-o", str(plain), str(copy)], check=True, capture_output=True)
+    db = sqlite3.connect(plain)
+    log = AuditLog(db, threading.Lock())
+    assert log.verify().ok and log.verify().head == m["audit_head"]
+    log.append(E)   # сервіс веде журнал далі з того самого місця
+    assert log.verify().ok and log.verify().rows == 4
+    db.close()
+    src.conn.close()

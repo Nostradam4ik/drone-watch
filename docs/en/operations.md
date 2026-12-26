@@ -4,6 +4,7 @@
 
 - [Audit log](#audit-log)
 - [High availability](#high-availability)
+- [SQLite backups](#sqlite-backups)
 - [PostgreSQL backups](#postgresql-backups)
 - [Evaluating tracking quality](#evaluating-tracking-quality)
 - [Event floods and thread safety](#event-floods-and-thread-safety)
@@ -141,6 +142,84 @@ emulator processes would produce different noise under one `sensor_id` and canno
 
 Full deployment steps: [HA cluster guide](../../deploy/ha-cluster/README.md). It has been rehearsed on one
 machine, not on real servers.
+
+## SQLite backups
+
+For the default single-server setup. Do not copy `incidents.db` by hand while the service runs: the result can be corrupt.
+`dronewatch-backup run --db` makes a consistent copy **without stopping the service**:
+
+1. alerts, decisions and the audit log are read as one moment in time. This takes a fraction of a second (about 0.1 s for
+   80,000 alerts on a laptop SSD). After 2 seconds the tool lets go and tries again, because a longer lock would make the service
+   lose writes;
+2. replay recordings, nearly all of the file, are read in small pieces with pauses;
+3. the copy is checked: file integrity, the hash chain of the audit log, and that it **continues** the last good copy;
+4. it is encrypted with [age](https://github.com/FiloSottile/age).
+
+The rules for suspect copies, `--accept-history-change`, `check` and `pull` are the same as for [PostgreSQL](#postgresql-backups)
+below.
+
+**Setup with docker compose**
+
+1. On a trusted machine: `age-keygen -o dw-backup.key`. Keep this private key offline, in two places: **without it the copies
+   cannot be restored.** The server only gets the public key (`age1...`).
+2. In `.env` next to `docker-compose.yml`:
+   ```
+   BACKUP_RECIPIENT=age1...
+   BACKUP_DIR=/mnt/other-disk/dronewatch
+   ```
+   On Linux the folder must belong to uid 10001 (`chown 10001:10001`, mode 0700). Without `BACKUP_DIR` the copies go to a Docker
+   volume **on the same disk**, which does not help if that disk dies, and `docker compose down -v` deletes them.
+3. `docker compose --profile backup up -d --build db-backup`. One copy now, then one a day.
+
+The container becomes **unhealthy** when there is no fresh good copy. It sees the live database read-only. One copy by hand:
+`docker compose --profile backup run --rm db-backup once`.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `BACKUP_INTERVAL_S` | 86400 | seconds between copies |
+| `BACKUP_KEEP` | 14 | good copies to keep (at least 2) |
+| `BACKUP_REPLAYS` | 1 | 0 = leave out replay recordings: far smaller copies, but no replay of old alerts after a restore |
+| `BACKUP_MAX_AGE_H` | 26 | age in hours after which the container is unhealthy |
+| `BACKUP_NOTIFY_URL`, `BACKUP_HEARTBEAT_URL` | empty | notifications, as described for PostgreSQL |
+
+**Without docker:** install `age`, then
+`dronewatch-backup run --db data/incidents.db --out /mnt/other-disk/dronewatch --recipient age1...` from a scheduler.
+
+**Restore**
+
+Decrypt on the machine that has the private key, and put `restored.db` next to `docker-compose.yml`:
+
+```
+age -d -i dw-backup.key -o restored.db dronewatch-<time>.dump.age
+```
+
+Then swap the files while the service is stopped (with the `ha` profile, stop and start `ha-a` and `ha-b` instead). The old
+database is moved to a `before-restore-...` folder, not deleted. Its `incidents.db-journal` must move with it, and the commands
+do that: left behind, it would damage the restored file.
+
+```
+docker compose --profile backup stop service db-backup
+docker compose run --rm --no-deps -v "$PWD:/in:ro" --entrypoint sh data-owner -c '
+  set -e; cd /data; old=before-restore-$(date +%s); mkdir $old; mv incidents.db* $old/
+  cp /in/restored.db incidents.db; chown 10001:10001 incidents.db; chmod 600 incidents.db'
+docker compose up -d service
+docker compose exec service dronewatch-audit --verify
+```
+
+Delete `restored.db` afterwards: it is not encrypted. If the restored copy is not the newest one, the next backup reports that
+the log does not continue. Accept that once: `docker compose --profile backup run --rm db-backup once --accept-history-change`.
+
+**Limits**
+- Everything written after the last copy is lost. There is no restore to a chosen moment; use PostgreSQL for that.
+- Each copy is as large as the database, and there are 14 of them. The tool refuses to start without room for the copy plus
+  200 MB, so that it does not fill the disk the service writes to.
+- While it runs, an unencrypted copy lies in the working folder (`--work-dir`; the `backup-work` volume in docker), which is as
+  sensitive as the database. It is removed at the end, or at the next start if the container was killed.
+- A recording still being written at the time of the copy is saved as incomplete.
+- Damage inside a replay recording, or changed text in an alert row, is not noticed.
+
+**Rehearsal:** `sh scripts/sqlite_backup_drill.sh` (needs only Docker, runs in CI): copy under constant writes, decryption,
+restore, service start.
 
 ## PostgreSQL backups
 
