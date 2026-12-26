@@ -70,7 +70,12 @@ ha:
 lui-même la durée avec une horloge monotone : il cesse donc de se considérer leader avant que quiconque puisse prendre le bail.
 `epoch` augmente à chaque prise de bail et est inscrit dans la base (`ha_epoch`) : un leader qui se réveille après une pause voit
 un epoch plus récent et ne peut plus écrire. Les alertes levées par un secours avant la bascule sont ajoutées comme incidents avec
-`failover = 1` ; celles que l'ancien leader avait déjà écrites ne sont pas dupliquées.
+`failover = 1` ; celles que l'ancien leader avait déjà écrites ne sont pas dupliquées : même zone, même niveau, même endroit (50 m), à
+10 s près. S'il n'est pas certain que les deux nœuds ont vu la même cible, l'alerte reçoit son propre incident non traité. Une
+décision prise sur l'ancien leader n'est jamais transmise par ressemblance : une alerte que le nouveau leader a vue lui-même
+réapparaît comme non traitée, à côté de celle déjà traitée. Deux alertes non traitées à moins de 50 m ne partagent un
+incident que si aucune n'est identifiée ou si le modèle est le même. Une carte liée à l'incident d'un autre nœud reçoit son
+propre incident non traité dès que la RF identifie sa cible, ou si cet incident a été identifié ou traité sous un autre leader.
 
 | | leader | secours | leader sans bail (DEGRADED) |
 |---|---|---|---|

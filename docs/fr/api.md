@@ -114,6 +114,17 @@ Si aucune image n'arrive pendant 3 secondes (ou 6 balayages, si c'est plus long)
 données en direct, la carte devient grise, un signal doux retentit et la page ouvre une nouvelle connexion. Une connexion ouverte
 ne suffit pas à prouver que les données sont en direct.
 
+## Alertes sans décision
+
+Le panneau affiche les 30 alertes les plus récentes. Une alerte `CRITICAL` plus ancienne reste à l'écran tant qu'un opérateur ne l'a
+pas confirmée ou écartée, et les alertes `CRITICAL` sans décision passent en premier. Jusqu'à 50 anciennes sont affichées ; l'en-tête
+compte les autres (`alerts_hidden` dans `/ws`), et la suivante apparaît dès qu'une décision libère une place. Le service en garde au
+plus 200 en mémoire et relit les autres dans le journal à mesure que des places se libèrent ; toutes les alertes y restent (`GET /api/incidents?status=new`).
+
+Après un redémarrage ou un changement de leader, les alertes des dernières 24 heures reviennent du journal, sans son ni notification.
+Dans `/ws`, une telle alerte porte `restored: true` : son numéro de piste vient d'une session précédente, elle n'est donc pas liée aux
+cibles en direct. `quiet: true` marque une alerte plus ancienne sans décision, réaffichée sans signal.
+
 ## Prévision d'impact
 
 Tant qu'une cible est en piqué, sa fiche nomme la zone du point d'impact prévu (ou indique qu'il est hors des zones), avec un

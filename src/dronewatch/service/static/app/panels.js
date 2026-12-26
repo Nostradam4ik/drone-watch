@@ -62,23 +62,23 @@ export function render(msg) {
   const box = document.getElementById("alerts");
   const counter = document.getElementById("alerts-new");
   const unreviewed = msg.alerts.filter(a => a.status === "new").length;
-  counter.hidden = !unreviewed; counter.textContent = unreviewed ? t("alerts.unreviewed", { n: unreviewed }) : "";
+  counter.hidden = !unreviewed; counter.textContent = unreviewed ? t("alerts.unreviewed", { n: unreviewed }) + (msg.alerts_hidden ? " " + t("alerts.hidden", { n: msg.alerts_hidden }) : "") : "";
   if (msg.alerts.length) {
-    const ordered = msg.alerts.map((a, i) => [a, i]).sort((x, y) => ((x[0].status === "new" ? 0 : 1) - (y[0].status === "new" ? 0 : 1)) || x[1] - y[1]).map(x => x[0]);
+    const ordered = msg.alerts.map((a, i) => [a, i]).sort((x, y) => urgency(x[0]) - urgency(y[0]) || x[1] - y[1]).map(x => x[0]);
     const live = new Map(msg.tracks.map(track => [track.id, track]));
     const liveHint = a => {
-      const hint = radarHint(live.get(a.track_id));
+      const hint = a.restored ? null : radarHint(live.get(a.track_id));
       return hint ? `<span class="meta">${esc(t("radar_hint.label"))} · ${esc(hint)}</span>` : "";
     };
     const alertsHtml = ordered.map(a =>
-      `<div class="alert ${a.level}${a.side === "friend" ? " friend" : ""}${a.status !== "new" ? " reviewed" : ""}" data-track="${a.track_id}" title="${esc(t("alert.show"))}"><span><span class="lvl">${esc(a.level === "CRITICAL" ? t("alert.critical") : t("alert.warning"))}</span> <span class="id">#${a.track_id} · ${esc(serverText(a.zone))}</span>${alertTag(msg, a)}</span>` +
-      `<span class="meta"><span>${new Date(a.ts * 1000).toLocaleTimeString(LOCALE)}</span><span class="sep"></span><span>${a.speed} ${t("unit.ms")}</span><span class="sep"></span><span>${esc(evidenceText(a.sensors, a.model))}</span></span>` +
+      `<div class="alert ${a.level}${a.side === "friend" ? " friend" : ""}${a.status !== "new" ? " reviewed" : ""}" data-track="${a.track_id}"${a.restored ? " data-old" : ""} title="${esc(t("alert.show"))}"><span><span class="lvl">${esc(a.level === "CRITICAL" ? t("alert.critical") : t("alert.warning"))}</span> <span class="id">#${a.track_id} · ${esc(serverText(a.zone))}</span>${alertTag(msg, a)}</span>` +
+      `<span class="meta"><span>${whenText(a.ts)}</span><span class="sep"></span><span>${a.speed} ${t("unit.ms")}</span><span class="sep"></span><span>${esc(evidenceText(a.sensors, a.model))}</span></span>` +
       liveHint(a) + reviewHtml(a) + (a.id ? `<button type="button" class="rpbtn" data-replay="${a.id}" title="${esc(t("alert.replay_tip"))}">${esc(t("alert.replay"))}</button>` : "") + `</div>`).join("");
     if (alertsHtml !== lastAlerts) { lastAlerts = alertsHtml; rebuildAlerts(box, alertsHtml); }   // чернетка коментаря не входить у HTML: набір тексту не перебудовує список
     const current = new Set();
     msg.alerts.forEach(a => {
       const k = a.ts + ":" + a.track_id + ":" + a.level; current.add(k);
-      if (!seenAlerts.has(k) && !firstMsg) toast(a);
+      if (!seenAlerts.has(k) && !firstMsg && !a.restored && !a.quiet) toast(a);
     });
     seenAlerts = current;   // памʼятаємо лише тривоги, що ще в списку: множина не росте безмежно
   } else if (lastAlerts !== "") { lastAlerts = ""; seenAlerts = new Set(); box.innerHTML = `<div class="empty">${esc(t("alerts.empty"))}</div>`; }
@@ -114,6 +114,11 @@ export function invalidateTable() { lastTbody = null; }
 
 // Рішення оператора по тривозі. Усе від користувача (автор, коментар) іде через esc.
 let seenAlerts = new Set(), firstMsg = true, lastTbody = null, lastAlerts = null;
+const urgency = a => a.status !== "new" ? 2 : a.level === "CRITICAL" ? 0 : 1;   // нерозглянута загроза завжди зверху
+function whenText(ts) {   // нерозглянута тривога може бути вчорашня: тоді самого часу мало
+  const at = new Date(ts * 1000), day = at.toLocaleDateString(LOCALE);
+  return (day === new Date().toLocaleDateString(LOCALE) ? "" : day + " ") + at.toLocaleTimeString(LOCALE);
+}
 const REVIEW_TEXT = { confirmed: t("review.confirmed"), dismissed: t("review.dismissed") };
 const noteDraft = {};   // id тривоги -> незавершений коментар (переживає перебудову DOM між сканами)
 function reviewHtml(a) {
@@ -159,7 +164,7 @@ document.getElementById("alerts").addEventListener("click", e => {
 
 // Тип цілі в тривозі: беремо з поточного треку (тривога зберігає лише швидкість і зону)
 function alertTag(msg, a) {
-  const track = a.model_name ? a : msg.tracks.find(tt => tt.id === a.track_id);
+  const track = a.model_name ? a : a.restored ? null : msg.tracks.find(tt => tt.id === a.track_id);
   if (!track || !track.model_name) return "";
   const side = SIDE[track.side] || SIDE.unknown;
   return ` <span class="tag" data-fg="${side.color}">${esc(shortName(track))} · ${esc(side.label)}</span>`;
@@ -240,10 +245,10 @@ document.getElementById("alerts").addEventListener("click", e => {
   if (e.target.closest(".rv")) return;   // кнопки й коментар рішення не наводять карту на ціль
   const rp = e.target.closest("button[data-replay]");
   if (rp) { if (PANEL) sendToMain({ replay: +rp.dataset.replay }); else startReplay(+rp.dataset.replay); return; }
-  if (PANEL) { const c = e.target.closest(".alert[data-track]"); if (c) sendToMain({ select: +c.dataset.track }); return; }
+  if (PANEL) { const c = e.target.closest(".alert[data-track]"); if (c && !("old" in c.dataset)) sendToMain({ select: +c.dataset.track }); return; }
   const card = e.target.closest(".alert[data-track]"); if (!card || !S.map) return;
   const id = +card.dataset.track;
-  if (!S.state || !S.state.tracks.some(tr => tr.id === id)) { toast({ level: "WARNING", track_id: id, zone: t("alert.gone") }); return; }
+  if ("old" in card.dataset || !S.state || !S.state.tracks.some(tr => tr.id === id)) { toast({ level: "WARNING", track_id: id, zone: t("alert.gone") }); return; }
   if (S.popup) { const p = S.popup; S.popup = null; stopViewer(); p.remove(); }   // нове досьє відкриється біля цілі й карта зсунеться до неї
   S.selected = id;
   select();
