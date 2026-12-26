@@ -156,6 +156,7 @@ class Journal:
         # Картки, чий рядок створив або розглянув інший вузол: схожа тривога, але чи та сама ціль, невідомо. Рядок уточнює лише
         # та тривога, що його створила, тож упізнана картка дістає власний інцидент (backfill_models, _part)
         self._linked: list[Alert] = []
+        self._unread = False   # restore() не прочитав журналу: на картках може бракувати рішень, ухвалених без нас
         self.write_failures = 0   # невдалі спроби запису в SQLite; Engine переносить їх у stats.write_errors
         self._sqlite_down = False   # останній запис тривог у SQLite не вдався (для PostgreSQL це знає GuardedDb)
         self.db = open_db(":memory:" if standby else db_path)
@@ -233,7 +234,7 @@ class Journal:
             return
         old = self.db
         self.active, self.epoch = False, None
-        self._sqlite_down = False   # тепер пишемо в памʼять
+        self._sqlite_down = self._unread = False   # тепер пишемо в памʼять
         try:
             self._use(open_db(":memory:"))
         finally:
@@ -301,7 +302,8 @@ class Journal:
         return {"alerts": recent + older, "alerts_hidden": max(0, len(still_open) - SHOW_OPEN) + self._beyond}
 
     def restore(self) -> None:
-        """Після старту чи підвищення повертає на екран те, що є в журналі. Лише читає; збій читання роботі не заважає."""
+        """Після старту чи підвищення повертає на екран те, що є в журналі. Лише читає; збій читання роботі не заважає:
+        наступний скан спробує знову (retry_pending)."""
         try:
             stored = self._stored_alerts()
             decided = self._decisions([a["id"] for a in self.alerts if a["id"]])
@@ -311,8 +313,11 @@ class Journal:
         except STORE_ERRORS as e:
             with contextlib.suppress(*STORE_ERRORS):
                 self.db.rollback()
-            log.error("не вдалося повернути на екран тривоги з журналу (%s): вони лишаються в журналі", e)
+            if not self._unread:
+                log.error("не вдалося повернути на екран тривоги з журналу (%s): вони лишаються в журналі, спробую знову", e)
+            self._unread = True
             return
+        self._unread = False
         now = self._clock()
         with self._alerts_lock:
             waiting = {id(a) for a in self.pending}   # ще чекають запису й номер отримають
@@ -391,6 +396,8 @@ class Journal:
         """Лідер із чинною орендою, чиї тривоги не записались (сховище лежало): дописуємо, щойно воно відповідає.
         Поки ми активні, у pending лише наші власні невдачі. Помилка SQLite точна: незаписане не записане;
         StoreError ні: відповідь на commit могла загубитись, тож тоді звіряємо з журналом."""
+        if self._unread and self.active:
+            self.restore()
         if not self.pending or not self.active:
             return
         try:
@@ -450,6 +457,7 @@ class Journal:
         Тривога без запису (pending) отримує модель лише в памʼяті й піде в журнал уже з нею. Якщо запис у журнал зараз
         неможливий (не лідер, інший epoch, сховище лежить), тривога лишається без моделі, спроба повториться в наступному скані.
         Картка, привʼязана до чужого рядка (_linked), дістає власний, нерозглянутий інцидент: чужу ціль її моделлю не називаємо.
+        Так само, коли в журналі по рядку є рішення, якого картка не знає: журнал міг не прочитатись при підвищенні.
         named: номери треків, про модель яких щось відомо; identity: що саме відомо."""
         todo = {id(a): a for a in (*self.alerts, *self.pending)
                 if a["model"] is None and a["track_id"] in named and not a.get("restored")}
@@ -462,8 +470,10 @@ class Journal:
             try:
                 self.fence()
                 linked = {id(a) for a in self._linked}
+                decided = self._decisions([a["id"] for a, _ in stored])
                 for a, i in stored:
-                    if id(a) in linked:
+                    ours = (a["status"], a["reviewed_by"], a["reviewed_at"])
+                    if id(a) in linked or decided.get(a["id"], ours)[:3] != ours:
                         own: Alert = {**a, "model": i["model"], "model_name": i["model_name"], "side": i["side"]}
                         apart.append((a, self._insert_incident(own, failover=True)))
                         continue

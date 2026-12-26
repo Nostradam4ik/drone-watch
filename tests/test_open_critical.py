@@ -8,7 +8,7 @@ import pytest
 from dronewatch.service import scanning
 from dronewatch.service.app_runtime import Runtime
 from dronewatch.service.engine import Engine, Zone
-from dronewatch.service.journal import open_leader_db
+from dronewatch.service.journal import Journal, open_leader_db
 from dronewatch.service.store import SqliteDb, StoreError
 from test_ha_engine import rows, run_until_alert
 from test_identification import Clock, make_engine
@@ -355,6 +355,45 @@ def test_a_decision_from_another_node_ends_when_the_target_is_identified(tmp_pat
     a.journal.backfill_models({100}, lambda _tid: BRAVO)
     assert (mine["id"], mine["status"], mine["reviewed_by"]) == (2, "new", None)
     assert rows(path, STORED) == [(1, 100, 0.0, None, decision), (2, 100, 0.0, "bravo", "new")]
+
+
+@pytest.mark.parametrize("decision", ["dismissed", "confirmed"])
+@pytest.mark.parametrize("scan", [False, True], ids=["identified-at-once", "scan-in-between"])
+def test_a_failed_read_at_takeover_does_not_hide_a_remote_decision(tmp_path, monkeypatch, decision, scan):
+    """Журнал не прочитався саме при підвищенні. Це не доказ, що без нас нічого не вирішили."""
+    path, a, b, mine, _ = shared(tmp_path)
+    assert b.review_incident(1, decision, "op")   # дивлячись на 999
+    b.deactivate()
+    with monkeypatch.context() as m:
+        m.setattr(a.journal, "_stored_alerts", failing)
+        a.activate(str(path), 3)
+    assert mine["status"] == "new"
+    if scan:   # наступний скан читає знову
+        a.journal.retry_pending()
+        assert mine["status"] == decision
+    a.journal.backfill_models({100}, lambda _tid: BRAVO)
+    assert (mine["id"], mine["status"]) == (2, "new")
+    assert rows(path, STORED) == [(1, 100, 0.0, None, decision), (2, 100, 0.0, "bravo", "new")]
+    a.deactivate()
+    a.activate(str(path), 4)
+    assert {x["id"]: x["status"] for x in frame(a, monkeypatch)["alerts"]} == {1: decision, 2: "new"}
+
+
+def test_alerts_come_back_once_the_log_can_be_read(tmp_path, monkeypatch):
+    path = tmp_path / "i.db"
+    eng = build(path)
+    old = raise_alerts(eng, 1, "CRITICAL")[0]
+    eng.close()
+    with monkeypatch.context() as m:
+        m.setattr(Journal, "_stored_alerts", failing)
+        again = build(path, now=eng.clock.now + 60)
+    assert again.alerts == []
+    again.journal.retry_pending()
+    assert ids(frame(again, monkeypatch)) == [old["id"]]
+
+
+def failing(*_args):
+    raise StoreError("read failed")
 
 
 def test_own_decision_on_a_shared_card_stays(tmp_path):
