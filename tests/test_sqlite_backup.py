@@ -6,6 +6,7 @@ import os
 import shutil
 import sqlite3
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -137,19 +138,95 @@ def test_a_service_writing_all_the_time_is_never_blocked_for_long(src):
     copy.close()
 
 
-def test_alerts_raised_during_the_copy_are_not_half_in_it(src, monkeypatch):
-    """Тривога, що зʼявилась після миті копії, не лишає в копії запису відтворення без самої тривоги."""
+def between_phases(monkeypatch, action) -> None:
+    """Робить `action` після миті копії, але до копіювання записів відтворення."""
     real = sqlite_backup._copy_bulk
 
-    def later(conn, table, last):
-        src.alert()
-        return real(conn, table, last)
+    def later(*args, **kw):
+        action()
+        return real(*args, **kw)
 
     monkeypatch.setattr(sqlite_backup, "_copy_bulk", later)
+
+
+def test_alerts_raised_during_the_copy_are_not_half_in_it(src, monkeypatch):
+    """Тривога, що зʼявилась після миті копії, не лишає в копії запису відтворення без самої тривоги."""
+    between_phases(monkeypatch, src.alert)
     copy = opened(src, src.run())
     assert copy.execute("SELECT count(*) FROM incidents").fetchone()[0] == 5
     assert copy.execute("SELECT count(*) FROM incident_replays").fetchone()[0] == 5
     copy.close()
+
+
+def test_a_reused_row_number_does_not_bring_a_foreign_replay(src, monkeypatch):
+    """Застарілі записи стерто, і новий запис дістав звільнений rowid. Після відновлення номер його тривоги дістанеться іншій."""
+    def purge_then_alert() -> None:
+        src.conn.execute("DELETE FROM incident_replays")
+        src.conn.commit()
+        assert src.alert() == 6
+
+    between_phases(monkeypatch, purge_then_alert)
+    copy = opened(src, src.run())
+    assert copy.execute("SELECT count(*) FROM incident_replays").fetchone()[0] == 0
+    copy.close()
+
+
+def test_replays_of_deleted_alerts_stay_as_evidence(src):
+    src.conn.execute("DELETE FROM incidents WHERE id = 5")
+    src.conn.commit()
+    copy = opened(src, src.run())
+    assert copy.execute("SELECT count(*) FROM incident_replays").fetchone()[0] == 5
+    copy.close()
+
+
+def test_a_table_the_service_cannot_write_to_gives_no_copy(src):
+    src.conn.execute("ALTER TABLE incidents RENAME COLUMN ts TO bad_ts")
+    src.conn.commit()
+    with pytest.raises(backup.BackupError, match="incidents"):
+        src.run()
+    assert backup.read_manifests(src.out) == []
+
+
+def test_a_database_from_an_older_version_is_accepted(src):
+    """Нових колонок ще нема: сервіс додасть їх сам, коли стартує на відновленій базі."""
+    src.conn.execute("ALTER TABLE incidents DROP COLUMN failover")
+    src.conn.commit()
+    assert not src.run()["suspect"]
+
+
+def test_plaintext_of_a_killed_run_is_removed_but_a_running_one_is_kept(src):
+    code = ("import sys, time; from pathlib import Path; from dronewatch.service import sqlite_backup as b\n"
+            "with b._workspace(Path(sys.argv[1])) as d:\n"
+            "    (d / 'copy.db').write_text('secret'); print(d, flush=True); time.sleep(120)")
+    runs = [subprocess.Popen([sys.executable, "-c", code, str(src.work)], stdout=subprocess.PIPE, text=True) for _ in range(2)]
+    try:
+        killed, alive = [Path(p.stdout.readline().strip()) for p in runs]
+        runs[0].kill()
+        runs[0].wait()
+        assert (killed / "copy.db").exists()
+        src.run()
+        assert not killed.exists() and (alive / "copy.db").exists()
+    finally:
+        for p in runs:
+            p.kill()
+            p.wait()
+            p.stdout.close()
+
+
+def test_a_slow_backup_disk_does_not_keep_the_database_locked(src, monkeypatch):
+    """Поки копія пишеться на свій диск, база вже вільна: інакше повільний диск копій зупиняв би запис тривог."""
+    seen = []
+
+    def write_now(*_args) -> None:
+        conn = sqlite3.connect(src.path, timeout=0)
+        conn.execute("INSERT INTO incidents (ts, level, zone) VALUES (1, 'WARNING', 'live')")
+        conn.commit()
+        conn.close()
+        seen.append(1)
+
+    monkeypatch.setattr(sqlite_backup, "_before_write", write_now)
+    src.run()
+    assert len(seen) >= 2   # і мить копії, і шматки записів відтворення
 
 
 def test_the_lock_is_given_up_when_the_snapshot_takes_too_long(src, monkeypatch):
@@ -233,6 +310,24 @@ def test_a_nearly_full_disk_stops_the_copy_before_the_service_runs_out(src, monk
     with pytest.raises(backup.BackupError, match="місця"):
         src.run()
     assert list(src.work.iterdir()) == []
+
+
+def test_room_is_checked_without_replays_too(src, monkeypatch):
+    """Навіть малу копію не пишемо, якщо місця лишилось лише сервісу."""
+    written = []
+    monkeypatch.setattr(sqlite_backup, "_free", lambda path: sqlite_backup.RESERVE_BYTES + 1024)
+    monkeypatch.setattr(sqlite_backup, "_before_write", lambda *_: written.append(1))
+    with pytest.raises(backup.BackupError, match="місця"):
+        src.run(replays=False)
+    assert written == [] and list(src.work.iterdir()) == []
+
+
+def test_copying_stops_when_the_disk_fills_up_meanwhile(src, monkeypatch):
+    room = iter([10**12] * 3)
+    monkeypatch.setattr(sqlite_backup, "_free", lambda path: next(room, 0))
+    with pytest.raises(backup.BackupError, match="місця"):
+        src.run()
+    assert list(src.work.iterdir()) == [] and backup.read_manifests(src.out) == []
 
 
 def test_copies_of_two_kinds_do_not_share_a_folder(src):

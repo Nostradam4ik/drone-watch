@@ -157,11 +157,13 @@ Pour l'installation par défaut sur un seul serveur. Ne copiez pas `incidents.db
 résultat peut être corrompu. `dronewatch-backup run --db` fait une copie cohérente **sans arrêter le service** :
 
 1. les alertes, les décisions et le journal d'audit sont lus comme un seul instant. Une écriture du service
-   peut l'attendre (mesuré sur un portable : 1,4 s au pire avec une base de 1 Go et 80 000 alertes). Au bout de 2 secondes, l'outil lâche prise et réessaie, car un verrou plus
-   long ferait perdre des écritures au service ;
-2. les enregistrements de rejeu, presque tout le fichier, sont lus par petits morceaux avec des pauses (1 Go : moins de 3 minutes) ;
-3. la copie est contrôlée : intégrité du fichier, chaîne de hachage du journal d'audit, et elle doit **prolonger** la dernière
-   copie valide ;
+   peut l'attendre (mesuré sur un portable : 0,8 s au pire avec une base de 1 Go et 80 000 alertes). Au bout de 2 secondes de lecture, l'outil lâche prise et réessaie, car un verrou plus
+   long ferait perdre des écritures au service. Ce n'est pas une limite stricte : si le disque de la base elle-même se bloque
+   pendant une lecture, le verrou attend avec lui. Un disque de sauvegarde lent ne gêne pas, rien n'y est écrit pendant que la
+   base est verrouillée ;
+2. les enregistrements de rejeu, presque tout le fichier, sont lus par petits morceaux avec des pauses (1 Go : 15 secondes) ;
+3. la copie est contrôlée : intégrité du fichier, chaîne de hachage du journal d'audit, elle doit **prolonger** la dernière
+   copie valide, et le service doit pouvoir écrire dans chaque table ;
 4. elle est chiffrée avec [age](https://github.com/FiloSottile/age).
 
 Les règles sur les copies suspectes, `--accept-history-change`, `check` et `pull` sont les mêmes que pour
@@ -209,15 +211,27 @@ commandes le font : resté en place, il abîmerait le fichier restauré.
 ```
 docker compose --profile backup stop service db-backup
 docker compose run --rm --no-deps -v "$PWD:/in:ro" --entrypoint sh data-owner -c '
-  set -e; cd /data; old=before-restore-$(date +%s); mkdir $old; mv incidents.db* $old/
-  cp /in/restored.db incidents.db; chown 10001:10001 incidents.db; chmod 600 incidents.db'
+  set -e; cd /data; cp /in/restored.db new.db; chown 10001:10001 new.db; chmod 600 new.db
+  old=before-restore-$(date +%s); mkdir $old
+  for f in incidents.db incidents.db-journal; do [ ! -e $f ] || mv $f $old/; done
+  mv new.db incidents.db; echo "old database: /data/$old"'
 docker compose up -d service
 docker compose exec service dronewatch-audit --verify
+docker compose --profile backup up -d db-backup
 ```
 
-Supprimez ensuite `restored.db` : il n'est pas chiffré. Si la copie restaurée n'est pas la plus récente, la sauvegarde suivante
-signale que le journal ne se prolonge pas. Acceptez-le une fois :
+La dernière commande relance les copies quotidiennes ; ne l'oubliez pas. Si la copie restaurée n'est pas la plus récente, la
+sauvegarde suivante signale que le journal ne se prolonge pas. Acceptez-le une fois, **avant** la dernière commande :
 `docker compose --profile backup run --rm db-backup once --accept-history-change`.
+
+Supprimez ensuite `restored.db` : il n'est pas chiffré. Les commandes marchent aussi sur un volume neuf et vide. **Pour revenir**
+à l'ancienne base, arrêtez de nouveau les deux services et utilisez le nom de dossier affiché plus haut :
+
+```
+docker compose run --rm --no-deps --entrypoint sh data-owner -c '
+  set -e; cd /data; mkdir undone; for f in incidents.db incidents.db-journal; do [ ! -e $f ] || mv $f undone/; done
+  mv before-restore-<number>/incidents.db* .'
+```
 
 **Limites**
 - Tout ce qui a été écrit après la dernière copie est perdu. Pas de restauration à un instant choisi ; pour cela, utilisez
@@ -225,8 +239,11 @@ signale que le journal ne se prolonge pas. Acceptez-le une fois :
 - Chaque copie est aussi grande que la base, et il y en a 14. L'outil refuse de démarrer sans la place pour la copie plus
   200 Mo, afin de ne pas remplir le disque où écrit le service.
 - Pendant l'exécution, une copie non chiffrée se trouve dans le dossier de travail (`--work-dir` ; le volume `backup-work` avec
-  docker), aussi sensible que la base. Elle est supprimée à la fin, ou au démarrage suivant si le conteneur a été tué.
-- Un enregistrement encore en cours d'écriture au moment de la copie est sauvegardé comme incomplet.
+  docker), aussi sensible que la base. Elle est supprimée à la fin. Si une exécution a été tuée, la suivante
+  la supprime, sans toucher au dossier d'une exécution encore en cours.
+- Les alertes et le journal sont d'un même instant ; les rejeux de ces alertes peuvent être un peu plus récents, ou déjà expirés.
+  Un rejeu encore en cours d'écriture est sauvegardé comme incomplet.
+- Les alertes et le journal sont gardés en mémoire pendant la copie (environ 25 Mo pour 80 000 alertes).
 - Un dommage à l'intérieur d'un enregistrement de rejeu, ou un texte modifié dans une ligne d'alerte, n'est pas détecté.
 
 **Exercice :** `sh scripts/sqlite_backup_drill.sh` (Docker suffit, tourne en CI) : copie sous écritures constantes,

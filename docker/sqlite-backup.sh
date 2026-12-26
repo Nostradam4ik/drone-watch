@@ -8,7 +8,7 @@ set -eu
 : "${BACKUP_INTERVAL_S:=86400}" "${BACKUP_KEEP:=14}" "${BACKUP_REPLAYS:=1}" "${DB_PATH:=/data/incidents.db}"
 case "$BACKUP_REPLAYS" in 0|1) ;; *) echo "backup: BACKUP_REPLAYS має бути 0 або 1" >&2; exit 2 ;; esac
 
-backup() {   # кожен запуск має свій підкаталог: разова копія поруч із циклом не стирає його роботу
+backup() {   # незашифровані залишки вбитих запусків прибирає сама програма, і разова, і в циклі
     [ "$BACKUP_REPLAYS" = 1 ] || set -- --without-replays "$@"
     dronewatch-backup run --db "$DB_PATH" --recipient "$BACKUP_RECIPIENT" --out /backups --work-dir /work --keep "$BACKUP_KEEP" "$@"
 }
@@ -19,7 +19,6 @@ if [ "${1:-}" = once ]; then
     exit $?
 fi
 trap 'exit 0' INT TERM
-rm -rf /work/dw-backup-*   # незашифрований залишок, якщо минулого разу контейнер убили посеред копії
 while :; do
     backup &
     wait $! || echo "backup: копія не вдалась, наступна спроба через ${BACKUP_INTERVAL_S} с" >&2

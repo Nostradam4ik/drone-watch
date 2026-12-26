@@ -18,7 +18,7 @@ ok() { echo "ok: $*"; }
 cleanup() {
     docker rm -f "$svc" "$loop" >/dev/null 2>&1 || true
     dc down -v --rmi local --remove-orphans >/dev/null 2>&1 || true
-    docker volume rm "${p}-key" >/dev/null 2>&1 || true
+    docker volume rm "${p}-key" "${p}-empty" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 wait_healthy() {
@@ -84,24 +84,33 @@ ok "копію зроблено під час запису: рядків $before
 tool db-backup -c '[ -z "$(ls -A /work)" ] && ! touch /data/x 2>/dev/null' || fail "лишилась незашифрована копія, або контейнер копій може писати в /data"
 ok "незашифрованого не лишилось, база для контейнера копій лише для читання"
 
+tool db-backup -c 'mkdir /work/dw-sqlite-killed && echo secret > /work/dw-sqlite-killed/copy.db'   # залишок убитого запуску
 dc run -d --no-deps --name "$loop" -e BACKUP_INTERVAL_S=3600 db-backup >/dev/null
 tries=0
-until docker exec "$loop" sh -c '[ "$(ls /backups/*.json | wc -l)" = 2 ] && dronewatch-backup check --out /backups' 2>/dev/null; do
-    tries=$((tries + 1)); [ "$tries" -lt 60 ] || { docker logs "$loop" >&2; fail "цикл не зробив копії"; }
+until docker exec "$loop" sh -c '[ "$(ls /backups/*.json | wc -l)" = 2 ] && [ -z "$(ls -A /work)" ] && dronewatch-backup check --out /backups' 2>/dev/null; do
+    tries=$((tries + 1)); [ "$tries" -lt 60 ] || { docker logs "$loop" >&2; fail "цикл не зробив копії або не прибрав незашифрований залишок убитого запуску"; }
     sleep 1
 done
 docker rm -f "$loop" >/dev/null
-ok "копія за розкладом зроблена, check проходить"
+ok "копія за розкладом зроблена, check проходить, залишок убитого запуску прибрано"
 
 # --- відновлення: ті самі команди, що в документації ---
 docker rm -f "$svc" >/dev/null
 tool db-backup -c 'set -e; f=$(ls /backups/*.dump.age | tail -n 1); [ -n "$f" ]; age -d -i /key/k -o /key/restored.db "$f"' \
     || fail "копія не розшифровується"
-dc run --rm --no-deps -v "${p}-key:/in:ro" --entrypoint sh data-owner -c '
-  set -e; cd /data; old=before-restore-$(date +%s); mkdir $old; mv incidents.db* $old/
-  cp /in/restored.db incidents.db; chown 10001:10001 incidents.db; chmod 600 incidents.db'
+swap() {   # swap [ТОМ]: без аргументу в базу стенда
+    set -- "${1:-${p}_incidents}"
+    docker run --rm -v "${p}-key:/in:ro" -v "$1:/data" alpine sh -c '
+  set -e; cd /data; cp /in/restored.db new.db; chown 10001:10001 new.db; chmod 600 new.db
+  old=before-restore-$(date +%s); mkdir $old
+  for f in incidents.db incidents.db-journal; do [ ! -e $f ] || mv $f $old/; done
+  mv new.db incidents.db; echo "old database: /data/$old"'
+}
+swap "${p}-empty" >/dev/null || fail "на новому порожньому томі відновлення не працює"
+swap
 start_service
-docker exec "$svc" dronewatch-audit --verify | tee /dev/stderr | grep -q "^OK: [5-9] записів" || fail "журнал дій відновленої бази не сходиться"
+verified="$(docker exec "$svc" dronewatch-audit --verify)" || fail "журнал дій відновленої бази не сходиться"
+case "$verified" in "OK: 5 записів"*) ;; *) fail "у журналі дій не ті записи: $verified" ;; esac
 [ "$(count)" = "$after" ] || fail "у відновленій базі $(count) тривог, а було $after"
 dc run --rm --no-deps -T db-backup once || fail "наступна копія після відновлення не продовжує попередню"
 ok "відновлено: сервіс працює, тривог $after, наступна копія добра"
