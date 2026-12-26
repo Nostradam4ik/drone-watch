@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from dronewatch.fusion.sim import default_sensors
 from dronewatch.service import app, config
 from dronewatch.service.engine import Engine, Zone
-from dronewatch.service.replay import ReplayOptions, ReplayRecorder, read_replay
+from dronewatch.service.replay import PURGE_BATCH, ReplayOptions, ReplayRecorder, read_replay
 from helpers_auth import login_as
 from test_dashboard import FAST  # noqa: F401  (щоб fixture-імпорти збігались з іншими API-тестами)
 from test_review import _real_alert_engine
@@ -78,6 +78,78 @@ def test_frame_cap_and_retention(tmp_path):
     r.on_scan(0.0, frame(1), [alert(1, 0.0)], SETUP)
     r.on_scan(10.0 * 86400, frame(1), [alert(2, 10.0 * 86400)], SETUP)   # через 10 діб: перший запис старший за retention
     assert read_replay(path, 1) is None and read_replay(path, 2) is not None
+
+
+def stored(r):
+    return [i for (i,) in r.db.execute("SELECT incident_id FROM incident_replays ORDER BY incident_id").fetchall()]
+
+
+def fill(r, n, size=1000, ts=0.0):
+    """n готових записів по size байтів, від найстарішого."""
+    for i in range(1, n + 1):
+        r.db.execute("INSERT INTO incident_replays (incident_id, ts, complete, data) VALUES (?,?,1,?)", (i, ts + i, b"x" * size))
+    r.db.commit()
+
+
+def quiet(r, start, seconds):
+    for i in range(seconds):
+        r.on_scan(start + i, frame(1), [], SETUP)
+
+
+def test_a_long_backlog_is_removed_in_small_batches(tmp_path):
+    """Після довгої паузи застарілих записів тисячі: одним махом вони тримали б базу, поки чекають тривоги."""
+    r, _ = rec(tmp_path, ReplayOptions(retention_days=1))
+    fill(r, 3 * PURGE_BATCH)
+    now = 10 * 86400.0
+    r.on_scan(now, frame(1), [], SETUP)
+    assert len(stored(r)) == 2 * PURGE_BATCH and stored(r)[0] == PURGE_BATCH + 1
+    quiet(r, now + 1, 30)   # тривог нема, а черга однаково розходиться
+    assert stored(r) == []
+
+
+def test_size_limit_removes_the_oldest_first(tmp_path, caplog):
+    r, _ = rec(tmp_path, ReplayOptions(before_s=1.0, after_s=1.0, max_mb=0.01))
+    fill(r, 15)   # 15 кБ за стелі 10 кБ; за віком ще свіжі
+    r.on_scan(100.0, frame(1), [], SETUP)
+    assert stored(r) == list(range(6, 16))
+    assert "max_mb" in caplog.text
+    r.on_scan(101.0, frame(1), [alert(99, 101.0)], SETUP)
+    quiet(r, 102.0, 70)
+    assert stored(r) == [*range(7, 16), 99]   # новий запис витіснив один найстаріший
+
+
+def test_size_limit_never_removes_a_recording_in_progress(tmp_path):
+    r, _ = rec(tmp_path, ReplayOptions(before_s=1.0, after_s=200.0, max_mb=0.00001))
+    r.on_scan(1.0, frame(1), [alert(1, 1.0)], SETUP)
+    quiet(r, 2.0, 150)
+    assert stored(r) == [1]
+    quiet(r, 152.0, 150)
+    assert stored(r) == []
+
+
+def test_size_is_counted_again_after_a_failed_write(tmp_path):
+    r, _ = rec(tmp_path, ReplayOptions(before_s=1.0, after_s=1.0, max_mb=0.01))
+    fill(r, 5)
+    r.on_scan(100.0, frame(1), [], SETUP)
+    good, r.db = r.db, Mock(execute=Mock(side_effect=sqlite3.OperationalError("disk full")))
+    with pytest.raises(sqlite3.OperationalError):
+        r.on_scan(101.0, frame(1), [alert(99, 101.0)], SETUP)
+    r.db = good
+    for i in range(20, 30):
+        r.db.execute("INSERT INTO incident_replays (incident_id, ts, complete, data) VALUES (?,?,1,?)", (i, float(i), b"x" * 1000))
+    r.db.commit()
+    quiet(r, 102.0, 130)
+    assert sum(n for (n,) in r.db.execute("SELECT length(data) FROM incident_replays").fetchall()) <= 10_000
+
+
+def test_size_is_right_after_moving_to_another_database(tmp_path):
+    """HA: запис почався в одній базі, а завершується в іншій, де його ще нема."""
+    r, _ = rec(tmp_path, ReplayOptions(before_s=1.0, after_s=5.0))
+    r.on_scan(1.0, frame(1), [alert(1, 1.0)], SETUP)
+    r.rebind(sqlite3.connect(str(tmp_path / "other.db")))
+    quiet(r, 2.0, 10)
+    assert stored(r) == [1]
+    assert r._bytes == r.db.execute("SELECT sum(length(data)) FROM incident_replays").fetchone()[0]
 
 
 def test_unknown_incident_has_no_replay(tmp_path):

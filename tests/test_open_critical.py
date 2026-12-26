@@ -388,8 +388,9 @@ def test_alerts_come_back_once_the_log_can_be_read(tmp_path, monkeypatch):
         m.setattr(Journal, "_stored_alerts", failing)
         again = build(path, now=eng.clock.now + 60)
     assert again.alerts == []
-    again.journal.retry_pending()
-    assert ids(frame(again, monkeypatch)) == [old["id"]]
+    assert again.tracker.next_id == 1
+    assert ids(frame(again, monkeypatch)) == [old["id"]]   # перший же скан читає журнал знову
+    assert again.tracker.next_id == old["track_id"] + 1    # і нова ціль не візьме номера старої
 
 
 def failing(*_args):

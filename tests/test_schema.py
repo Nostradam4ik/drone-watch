@@ -1,4 +1,5 @@
 """Схема таблиць рушія: створення, ідемпотентність, міграція старого журналу (обидва бекенди)."""
+from dronewatch.service.db_migrate import init_schema
 from dronewatch.service.schema import ensure_replay_schema, ensure_schema
 
 NEW_COLS = {"model", "model_name", "side", "status", "reviewed_by", "reviewed_at", "review_note", "failover"}
@@ -21,6 +22,29 @@ def test_replay_table_separate_and_idempotent(db_backend):
     ensure_replay_schema(db)
     ensure_replay_schema(db)
     assert db.columns("incident_replays") == {"incident_id", "ts", "complete", "data"}
+    db.close()
+
+
+def indexes(db):
+    sql = ("SELECT name FROM sqlite_master WHERE type = 'index'" if db.dialect == "sqlite"
+           else "SELECT indexname FROM pg_indexes WHERE schemaname = current_schema()")
+    return {r[0] for r in db.execute(sql).fetchall()}
+
+
+def test_time_indexes_are_added_to_an_existing_database(db_backend):
+    """У PostgreSQL їх додає лише власник схеми (dronewatch-db-migrate --init): робоча роль не має на це права й працює без них."""
+    db = db_backend.connect()
+    init_schema(db)
+    want = {"incidents_ts", "incident_replays_ts"}
+    assert want <= indexes(db)
+    for name in want:
+        db.execute(f"DROP INDEX {name}")
+    db.commit()
+    ensure_schema(db)
+    ensure_replay_schema(db)
+    assert (want <= indexes(db)) is (db.dialect == "sqlite")
+    init_schema(db)
+    assert want <= indexes(db)
     db.close()
 
 

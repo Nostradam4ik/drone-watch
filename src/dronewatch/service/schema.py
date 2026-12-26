@@ -20,8 +20,10 @@ def _pg_ready(db: Db) -> bool:
     return all(db.columns(t) for t in _PG_TABLES) and "failover" in db.columns("incidents")
 
 
-def ensure_schema(db: Db) -> None:
-    if db.dialect == "postgres" and _pg_ready(db):
+def ensure_schema(db: Db, *, owner: bool = False) -> None:
+    """owner: викликає власник схеми (dronewatch-db-migrate). Лише він додає до наявної бази PostgreSQL нове: без індексу робоча
+    роль працює, тільки повільніше."""
+    if db.dialect == "postgres" and not owner and _pg_ready(db):
         return
     pk, real, _ = _t(db)
     db.execute(f"""CREATE TABLE IF NOT EXISTS incidents (
@@ -32,6 +34,7 @@ def ensure_schema(db: Db) -> None:
                      ("reviewed_by", "TEXT"), ("reviewed_at", real), ("review_note", "TEXT"), ("failover", "INTEGER")):
         if col not in have:   # міграція старих журналів: нові колонки лишаються NULL у старих рядках (NULL status = new)
             db.execute(f"ALTER TABLE incidents ADD COLUMN {col} {typ}")
+    db.execute("CREATE INDEX IF NOT EXISTS incidents_ts ON incidents (ts)")   # останні тривоги: старт, зміна лідера, статистика
     db.execute(f"""CREATE TABLE IF NOT EXISTS incident_reviews (
         id {pk}, incident_id BIGINT, status TEXT, by TEXT, ts {real}, note TEXT)""")
     db.execute("CREATE TABLE IF NOT EXISTS ha_epoch (id INTEGER PRIMARY KEY CHECK (id = 1), epoch BIGINT NOT NULL)")
@@ -41,10 +44,11 @@ def ensure_schema(db: Db) -> None:
     db.commit()
 
 
-def ensure_replay_schema(db: Db) -> None:
-    if db.dialect == "postgres" and db.columns("incident_replays"):
+def ensure_replay_schema(db: Db, *, owner: bool = False) -> None:
+    if db.dialect == "postgres" and not owner and db.columns("incident_replays"):
         return
     _, real, blob = _t(db)
     db.execute(f"""CREATE TABLE IF NOT EXISTS incident_replays (
         incident_id BIGINT PRIMARY KEY, ts {real}, complete INTEGER, data {blob})""")
+    db.execute("CREATE INDEX IF NOT EXISTS incident_replays_ts ON incident_replays (ts)")   # прибирання найстаріших
     db.commit()

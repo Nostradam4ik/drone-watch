@@ -131,7 +131,8 @@ Packages: `pip install 'dronewatch[postgres,redis]'`. If PostgreSQL is unreachab
 operator actions get 503, and `/api/health` reports `storage.ok`. The schema is created as `dw_owner`
 (`dronewatch-db-migrate --dsn ... --init`; rights for `dw_app`: `deploy/ha-cluster/postgres-roles.sql`). To move a log from a
 file: `dronewatch-db-migrate --dsn ... --from incidents.db` (the source is not modified, the target must be empty, the hash chain
-is verified before and after).
+is verified before and after). After an upgrade run `--init` again as `dw_owner`: it adds new indexes to an existing database. The
+service also works without them, only slower.
 
 **Sensors publish to both brokers** (one per node), so the death of a node with its broker does not cut off input, and the
 standby sees the stream directly. The engine accepts every event twice without harm (duplicates create no extra tracks or alerts,

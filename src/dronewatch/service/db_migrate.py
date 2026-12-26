@@ -24,8 +24,8 @@ TABLES = (("incidents", "id", True), ("incident_reviews", "id", True), ("inciden
 
 def init_schema(db: Db) -> None:
     """Усі таблиці, тригери й службові рядки. Ідемпотентно."""
-    ensure_schema(db)
-    ensure_replay_schema(db)
+    ensure_schema(db, owner=True)
+    ensure_replay_schema(db, owner=True)
     AuditLog(db, threading.Lock())   # створює audit_log, audit_head і тригери (create=True за замовчуванням)
 
 

@@ -316,8 +316,16 @@ class Engine:
             if work.rf_changes and self.active:
                 self.journal.record_rf_changes(work.rf_changes)
             failed = self.journal.write_failures - failures
+        self._skip_known_numbers()
         if failed:   # уже без db_lock: лічильник бере замок рушія
             self.count("write_errors", failed)
+
+    def _skip_known_numbers(self) -> None:
+        """Журнал міг прочитатись не при старті, а пізніше, або прийти від іншого лідера: нова ціль не має взяти номера старої."""
+        top = max((a["track_id"] for a in self.journal.alerts), default=0)
+        if top >= self.tracker.next_id:
+            with self.lock:
+                self.tracker.next_id = max(self.tracker.next_id, top + 1)
 
     def _record_replay(self, work: ScanWork) -> None:
         """Кадр для відтворення інцидентів (у потоці запису). Збій запису лише в лог: трекінг від нього не залежить."""
