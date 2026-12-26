@@ -13,8 +13,9 @@
 
 Далі як у PostgreSQL: перевірка копії, журнал продовжує попередній, шифрування age."""
 import contextlib
-import errno
 import os
+import re
+import secrets
 import shutil
 import sqlite3
 import stat
@@ -27,7 +28,7 @@ from pathlib import Path
 from typing import IO
 
 from dronewatch.service import backup
-from dronewatch.service.audit import AuditLog
+from dronewatch.service.audit import AuditEntry, AuditLog
 from dronewatch.service.backup import BackupError, Manifest
 from dronewatch.service.schema import ensure_replay_schema, ensure_schema
 from dronewatch.service.store import STORE_ERRORS, SqliteStore, as_db
@@ -39,7 +40,11 @@ SNAPSHOT_TRIES = 5       # перша спроба прогріває кеш д�
 RETRY_PAUSE_S = 2.0
 CHUNK_S = 0.05           # бажана тривалість читання шматка записів відтворення
 CHUNK_ROWS = 200
-WORK_PREFIX = "dw-sqlite-"
+PAGE_LIMIT = 4096          # сторінка бази в памʼяті (типова для SQLite)
+WORK_AREA = "dronewatch-sqlite-backup"
+RUN_NAME = re.compile(r"run-[0-9a-f]{16}")
+LOCK_MARK = b"dronewatch-backup run --db\n"
+COPY_NAME = "copy.db"
 # Найбільший номер тривоги, виданий до миті копії. Номери не повторюються (AUTOINCREMENT), тож більший номер = новіша тривога
 LAST_INCIDENT = ("SELECT max(COALESCE((SELECT seq FROM main.sqlite_sequence WHERE name = 'incidents'), 0), "
                  "COALESCE((SELECT max(id) FROM main.incidents), 0))")
@@ -72,6 +77,7 @@ def _try_lock(f: IO[bytes]) -> bool:
         if sys.platform == "win32":
             import msvcrt
 
+            f.seek(1024)   # байт поза міткою: замкнений байт у Windows не прочитати
             msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
         else:
             import fcntl
@@ -82,53 +88,69 @@ def _try_lock(f: IO[bytes]) -> bool:
     return True
 
 
-def _open_own_lock(path: Path) -> IO[bytes]:
-    """У спільному /tmp замість замка могли підкласти посилання чи канал: відкриваємо лише свій звичайний файл."""
-    fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0), 0o600)
-    f = os.fdopen(fd, "r+b")
-    if not stat.S_ISREG(os.fstat(fd).st_mode) or not _mine(os.fstat(fd)):
-        f.close()
-        raise PermissionError(errno.EPERM, "замок не наш")
-    return f
-
-
 def _mine(info: os.stat_result) -> bool:
     return sys.platform == "win32" or info.st_uid == os.geteuid()
 
 
-def _remove_orphans(root: Path) -> None:
-    """Незашифровані залишки вбитих запусків. Замок живого запуску зайнятий, тож його каталог лишається."""
-    for left in root.glob(WORK_PREFIX + "*"):
+def _work_area(root: Path | None) -> Path:
+    """Каталог лише для наших запусків, 0700. У спільному /tmp під цією назвою могли підкласти посилання чи чужий каталог."""
+    area = (Path(tempfile.gettempdir()) if root is None else root).resolve() / WORK_AREA
+    with contextlib.suppress(FileExistsError):
+        area.mkdir(mode=0o700)
+    info = area.lstat()
+    if not stat.S_ISDIR(info.st_mode) or not _mine(info):
+        raise BackupError(f"робочий каталог {area} не наш: приберіть його або задайте інший --work-dir")
+    return area
+
+
+def _open_lock(path: Path) -> IO[bytes]:
+    """Наявний замок, без переходу за посиланням. Нового не створює: сам лише вільний замок ще не доказ покинутого запуску."""
+    return os.fdopen(os.open(path, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+                             | getattr(os, "O_BINARY", 0)), "r+b")
+
+
+def _remove_orphans(area: Path) -> None:
+    """Незашифровані копії вбитих запусків. Покинутий запуск = каталог з нашою назвою, поруч замок із нашою міткою, і його ніхто
+    не тримає. Стирається лише файл копії й порожній каталог, нічого рекурсивно: помилка тут не має коштувати чужих даних."""
+    for left in area.iterdir():
+        if not RUN_NAME.fullmatch(left.name) or not stat.S_ISDIR(left.lstat().st_mode):
+            continue
         lock = left.with_name(left.name + ".lock")
         try:
-            info = left.lstat()
-            if not stat.S_ISDIR(info.st_mode) or not _mine(info):
-                continue
-            with _open_own_lock(lock) as f:
+            with _open_lock(lock) as f:
                 if not _try_lock(f):
                     continue
-                shutil.rmtree(left)
+                f.seek(0)
+                if f.read(len(LOCK_MARK) + 1) != LOCK_MARK:
+                    continue
+                (left / COPY_NAME).unlink(missing_ok=True)
+                left.rmdir()
             lock.unlink(missing_ok=True)
-        except OSError as e:   # напр. чужий каталог у спільному /tmp: копію це не спиняє
-            print(f"увага: не вдалося прибрати незашифрований залишок {left}: {e.strerror}", file=sys.stderr)
+        except FileNotFoundError:   # замка нема: це не покинутий запуск, або той щойно закінчився сам
+            continue
+        except OSError as e:
+            print(f"увага: не вдалося прибрати залишок {left}: {e.strerror}", file=sys.stderr)
 
 
 @contextlib.contextmanager
 def _workspace(root: Path | None) -> Iterator[Path]:
-    """Свій каталог 0700 на один запуск. Замок лежить поруч і береться ДО створення каталогу: інший запуск не сплутає їх із залишком."""
-    root = (Path(tempfile.gettempdir()) if root is None else root).resolve()
-    _remove_orphans(root)
-    fd, name = tempfile.mkstemp(prefix=WORK_PREFIX, suffix=".lock", dir=root)
-    lock, work = Path(name), Path(name.removesuffix(".lock"))
+    """Свій каталог 0700 на один запуск. Замок лежить поруч і береться ДО створення каталогу, а зникає після нього."""
+    area = _work_area(root)
+    _remove_orphans(area)
+    work = area / f"run-{secrets.token_hex(8)}"
+    lock = work.with_name(work.name + ".lock")
     try:
-        with os.fdopen(fd, "ab") as f:
+        with lock.open("xb") as f:
+            f.write(LOCK_MARK)
+            f.flush()
             if not _try_lock(f):
                 raise BackupError(f"не вдалося взяти замок {lock}")
             work.mkdir(mode=0o700)
             try:
                 yield work
             finally:
-                shutil.rmtree(work)
+                (work / COPY_NAME).unlink(missing_ok=True)
+                work.rmdir()
     finally:
         lock.unlink(missing_ok=True)
 
@@ -188,7 +210,8 @@ def _copy_bulk(conn: sqlite3.Connection, last: int, folder: Path) -> None:
                      f"AND incident_id <= {newest}")
         done, took = upto, time.monotonic() - started
         _before_write()
-        _need_room(folder, 0)
+        # шматок у памʼяті займає не менше, ніж займе на диску (плюс індекс): місце перевіряємо до запису, а не після
+        _need_room(folder, int(conn.execute("PRAGMA temp.page_count").fetchone()[0]) * PAGE_LIMIT + 2**16)
         conn.execute(f"INSERT INTO main.{name} SELECT * FROM temp.chunk")
         conn.execute("DELETE FROM temp.chunk")
         size = max(1, size // 2) if took > CHUNK_S else min(CHUNK_ROWS, size * 2) if took < CHUNK_S / 4 else size
@@ -230,28 +253,50 @@ def copy_live(source: Path, target: Path, *, replays: bool = True) -> None:
             _attach(conn, source)
             _copy_bulk(conn, last, target.parent)
             conn.execute("DETACH src")
+        _need_room(target.parent, pages * page)   # індекси не більші за самі таблиці
         for sql in later:   # після даних: так швидше, і тригери журналу не заважають його заповнити
             conn.execute(sql)
     _need_room(target.parent, 0)
 
 
+TRIAL_ROW = {"level": "CRITICAL", "zone": "z", "status": "new", "sensors": "radar", "by": "operator", "note": ""}
+
+
 def _check_usable(plain: sqlite3.Connection) -> None:
     """Чи зможе сервіс працювати на такій базі. На порожній базі з тією самою схемою робить те, що сервіс при старті (міграції теж),
-    і пише по рядку в кожну його таблицю."""
+    і пише в кожну його таблицю так, як він: номер рядка дає сама база."""
+    named = "name NOT LIKE 'sqlite\\_%' ESCAPE '\\'"
     with contextlib.closing(sqlite3.connect(":memory:")) as want, contextlib.closing(sqlite3.connect(":memory:")) as trial:
-        for (sql,) in plain.execute("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' "
-                                    "ORDER BY type <> 'table'"):
+        for (sql,) in plain.execute(f"SELECT sql FROM sqlite_master WHERE sql IS NOT NULL AND {named} ORDER BY type <> 'table'"):
             trial.execute(sql)
         for conn in (want, trial):
             ensure_schema(as_db(conn))
             ensure_replay_schema(as_db(conn))
-            AuditLog(conn, threading.Lock())
-        for (table,) in want.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'"):
-            columns = [row[1] for row in want.execute(f"PRAGMA table_info({_q(table)})")]
+        log = AuditLog(trial, threading.Lock())   # сама створює таблицю журналу, якщо її нема
+        for table, sql in want.execute(f"SELECT name, sql FROM sqlite_master WHERE type = 'table' AND {named}").fetchall():
+            info = want.execute(f"PRAGMA table_info({_q(table)})").fetchall()
+            numbered = "AUTOINCREMENT" in sql
+            columns = [c[1] for c in info if not (numbered and c[5])]
+            row = [TRIAL_ROW.get(c, 1) for c in columns]
             try:
-                trial.execute(f"INSERT INTO {_q(table)} ({', '.join(map(_q, columns))}) VALUES ({', '.join('1' * len(columns))})")
+                insert = f"INSERT INTO {_q(table)} ({', '.join(map(_q, columns))}) VALUES ({', '.join('?' * len(columns))})"
+                if not numbered:   # такі таблиці сервіс пише через ON CONFLICT: ключ мусить бути ключем
+                    key = next(c[1] for c in info if c[5])
+                    insert += f" ON CONFLICT ({_q(key)}) DO UPDATE SET {_q(columns[-1])} = excluded.{_q(columns[-1])}"
+                trial.execute(insert, row)
+                trial.execute(insert, row)
+                if numbered:
+                    ids = [r[0] for r in trial.execute(f"SELECT id FROM {_q(table)} ORDER BY id")]
+                    seq = trial.execute("SELECT seq FROM sqlite_sequence WHERE name = ?", (table,)).fetchone()
+                    if ids != [1, 2] or seq != (2,):
+                        raise BackupError(f"таблиця {table} не нумерує рядки сама")
             except sqlite3.Error as e:
                 raise BackupError(f"таблиця {table}: {e}") from e
+        for _ in range(2):
+            log.append(AuditEntry(user="u", role="admin", action="review", target="1", result="ok", ip="127.0.0.1"))
+        chain = log.verify()
+        if not chain.ok or chain.rows != 2:
+            raise BackupError("журнал дій не приймає нових записів")
 
 
 def _inspect(plain: Path, previous: Manifest | None, accept_history_change: bool) -> tuple[Manifest, str | None]:
@@ -289,10 +334,10 @@ def run_sqlite_backup(source: Path, out: Path, recipient: str, *, keep: int = 14
             size = source.stat().st_size if replays else 0
             _need_room(work, size)
             _need_room(out, size)
-            plain = work / "copy.db"
+            plain = work / COPY_NAME
             copy_live(source, plain, replays=replays)
             info, problem = _inspect(plain, previous, accept_history_change)
-            _need_room(out, plain.stat().st_size)
+            _need_room(out, plain.stat().st_size * 1001 // 1000 + 4096)   # age додає 16 байт на кожні 64 КБ
             manifest = backup.save_copy(plain, out, recipient, created, "sqlite", {**info, "replays": replays}, problem)
     except (sqlite3.Error, *STORE_ERRORS) as e:
         raise BackupError(f"не вдалося скопіювати базу: {e}") from e

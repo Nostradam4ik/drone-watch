@@ -72,6 +72,10 @@ def src(tmp_path, monkeypatch):
     source.conn.close()
 
 
+def leftovers(root: Path) -> list[Path]:
+    return [p for p in root.rglob("*") if not p.is_dir() or p.name.startswith("run-")]
+
+
 def dump(conn: sqlite3.Connection) -> list[str]:
     return list(conn.iterdump())
 
@@ -102,7 +106,7 @@ def test_the_copy_holds_everything_the_database_holds(src):
 
 def test_nothing_readable_is_left_behind(src):
     src.run()
-    assert list(src.work.iterdir()) == []
+    assert leftovers(src.work) == []
     assert sorted(p.suffix for p in src.out.iterdir()) == [".age", ".json"]
 
 
@@ -198,14 +202,84 @@ def test_a_broken_table_does_not_hide_a_forged_journal(src):
     assert len(list(src.out.glob("*-suspect.dump.age"))) == 1
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="посилання й власники POSIX")
-def test_cleanup_does_not_follow_a_planted_link(src, tmp_path):
-    victim = tmp_path / "victim"
-    left = src.work / (sqlite_backup.WORK_PREFIX + "x")
-    left.mkdir()
-    left.with_name(left.name + ".lock").symlink_to(victim)
+def test_cleanup_never_touches_what_is_not_an_abandoned_run(src):
+    """Каталог зі схожою назвою, без замка чи з чужим замком, може бути чиїмось: стирати його не можна."""
     src.run()
-    assert not victim.exists() and left.exists()
+    area = next(src.work.iterdir())
+    keep = []
+    for folder, lock in ((src.work / "dw-sqlite-exports", None), (src.work / "run-exports", None), (area / "run-exports", None),
+                         (area / "run-0123456789abcdef", None), (area / "run-fedcba9876543210", b"not ours")):
+        folder.mkdir()
+        (folder / "keep.txt").write_text("x")
+        (folder / "copy.db").write_text("x")
+        if lock is not None:
+            folder.with_name(folder.name + ".lock").write_bytes(lock)
+        keep += [folder / "keep.txt", folder / "copy.db"]
+    src.run()
+    assert all(f.exists() for f in keep)
+
+
+def test_an_abandoned_run_loses_only_its_copy(src):
+    src.run()
+    area = next(src.work.iterdir())
+    run = area / "run-0123456789abcdef"
+    run.mkdir()
+    run.with_name(run.name + ".lock").write_bytes(sqlite_backup.LOCK_MARK)
+    (run / "copy.db").write_text("secret")
+    (run / "keep.txt").write_text("x")   # хтось поклав сюди своє: копію стерти, чуже лишити
+    src.run()
+    assert not (run / "copy.db").exists() and (run / "keep.txt").exists()
+
+
+def test_copies_may_lie_next_to_the_work_folder(src):
+    src.out = src.work / "dw-sqlite-exports"
+    first = src.run()
+    src.run()
+    assert (src.out / first["file"]).exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="посилання POSIX")
+def test_a_planted_link_is_not_followed(src, tmp_path):
+    src.run()
+    area = next(src.work.iterdir())
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    (victim / "copy.db").write_text("x")
+    (area / "run-0123456789abcdef").symlink_to(victim)
+    (area / "run-0123456789abcdef.lock").write_bytes(sqlite_backup.LOCK_MARK)
+    (area / "run-fedcba9876543210").mkdir()
+    (area / "run-fedcba9876543210.lock").symlink_to(tmp_path / "absent")
+    src.run()
+    assert (victim / "copy.db").exists() and not (tmp_path / "absent").exists()
+    for f in area.iterdir():
+        f.rmdir() if f.is_dir() and not f.is_symlink() else f.unlink()
+    area.rmdir()
+    area.symlink_to(victim)
+    with pytest.raises(backup.BackupError, match="робочий каталог"):
+        src.run()
+
+
+@pytest.mark.parametrize("key", ["BIGINT PRIMARY KEY NOT NULL", "BIGINT PRIMARY KEY", "INTEGER PRIMARY KEY"])
+@pytest.mark.parametrize("table", ["incidents", "incident_reviews"])
+def test_a_table_that_does_not_number_its_rows_is_suspect(src, table, key):
+    """Сервіс номера не передає: його дає база, і номер стертої тривоги не має повернутись (AUTOINCREMENT)."""
+    sql = src.conn.execute("SELECT sql FROM sqlite_master WHERE name = ?", (table,)).fetchone()[0]
+    changed = sql.replace("INTEGER PRIMARY KEY AUTOINCREMENT", key).replace(f"TABLE {table}", "TABLE fresh")
+    assert changed.count(key) == 1
+    src.conn.execute(changed)
+    src.conn.execute(f"INSERT INTO fresh SELECT * FROM {table}")
+    src.conn.execute(f"DROP TABLE {table}")
+    src.conn.execute(f"ALTER TABLE fresh RENAME TO {table}")
+    src.conn.commit()
+    with pytest.raises(backup.BackupError, match=table):
+        src.run()
+
+
+def test_a_table_that_refuses_a_critical_alert_is_suspect(src):
+    src.conn.execute("CREATE TRIGGER mute BEFORE INSERT ON incidents WHEN NEW.level = 'CRITICAL' BEGIN SELECT RAISE(ABORT, 'no'); END")
+    src.conn.commit()
+    with pytest.raises(backup.BackupError, match="incidents"):
+        src.run()
 
 
 def test_a_database_from_an_older_version_is_accepted(src):
@@ -258,7 +332,7 @@ def test_the_lock_is_given_up_when_the_snapshot_takes_too_long(src, monkeypatch)
     monkeypatch.setattr(sqlite_backup, "RETRY_PAUSE_S", 0.0)
     with pytest.raises(backup.BackupError, match="замок"):
         src.run()
-    assert list(src.work.iterdir()) == [] and backup.read_manifests(src.out) == []
+    assert leftovers(src.work) == [] and backup.read_manifests(src.out) == []
     src.alert()   # замка не лишилось
 
 
@@ -311,7 +385,7 @@ def test_a_damaged_database_gives_no_copy(src):
     src.path.write_bytes(data)
     with pytest.raises(backup.BackupError):
         src.run()
-    assert [m["file"] for m in backup.read_manifests(src.out)] == [good["file"]] and list(src.work.iterdir()) == []
+    assert [m["file"] for m in backup.read_manifests(src.out)] == [good["file"]] and leftovers(src.work) == []
 
 
 def test_a_file_that_is_not_the_service_database_is_refused(src, tmp_path):
@@ -330,7 +404,7 @@ def test_a_nearly_full_disk_stops_the_copy_before_the_service_runs_out(src, monk
     monkeypatch.setattr(sqlite_backup, "_free", lambda path: sqlite_backup.RESERVE_BYTES)
     with pytest.raises(backup.BackupError, match="місця"):
         src.run()
-    assert list(src.work.iterdir()) == []
+    assert leftovers(src.work) == []
 
 
 def test_room_is_checked_without_replays_too(src, monkeypatch):
@@ -340,7 +414,7 @@ def test_room_is_checked_without_replays_too(src, monkeypatch):
     monkeypatch.setattr(sqlite_backup, "_before_write", lambda *_: written.append(1))
     with pytest.raises(backup.BackupError, match="місця"):
         src.run(replays=False)
-    assert written == [] and list(src.work.iterdir()) == []
+    assert written == [] and leftovers(src.work) == []
 
 
 def test_copying_stops_when_the_disk_fills_up_meanwhile(src, monkeypatch):
@@ -348,7 +422,30 @@ def test_copying_stops_when_the_disk_fills_up_meanwhile(src, monkeypatch):
     monkeypatch.setattr(sqlite_backup, "_free", lambda path: next(room, 0))
     with pytest.raises(backup.BackupError, match="місця"):
         src.run()
-    assert list(src.work.iterdir()) == [] and backup.read_manifests(src.out) == []
+    assert leftovers(src.work) == [] and backup.read_manifests(src.out) == []
+
+
+def test_a_big_chunk_does_not_eat_the_reserve(src, monkeypatch):
+    """Місце рахується разом зі шматком, який зараз запишемо, а не після нього."""
+    src.alert(2**20)
+    sizes = []
+    room = {"total": 10**12}
+
+    def written() -> int:
+        return sum(p.stat().st_size for p in src.work.rglob("copy.db"))
+
+    def free(path: Path) -> int:
+        sizes.append(written())
+        return room["total"] - written()
+
+    def squeeze() -> None:   # поки ми читали, диск зайняв хтось інший
+        room["total"] = sqlite_backup.RESERVE_BYTES + 65536 + written()
+
+    monkeypatch.setattr(sqlite_backup, "_free", free)
+    between_phases(monkeypatch, squeeze)
+    with pytest.raises(backup.BackupError, match="місця"):
+        src.run()
+    assert max(sizes) < 2**20 and leftovers(src.work) == []
 
 
 def test_copies_of_two_kinds_do_not_share_a_folder(src):
@@ -366,7 +463,7 @@ def test_failed_encryption_leaves_no_copy(src, monkeypatch):
     monkeypatch.setattr(backup, "_tool", broken)
     with pytest.raises(backup.BackupError, match="age"):
         src.run()
-    assert list(src.out.iterdir()) == [] and list(src.work.iterdir()) == []
+    assert list(src.out.iterdir()) == [] and leftovers(src.work) == []
 
 
 def test_command_line(src, capsys, monkeypatch):
