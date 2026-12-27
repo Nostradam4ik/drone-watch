@@ -563,8 +563,17 @@ not). `dronewatch-bench --sweep` prints scan time against the caps.
 A chat in the dashboard: the operator asks in natural language ("what is in zone A now?", "has this happened before?"), and an
 agent on Mistral AI decides which real data to look at, through four read-only tools (`get_state`, `get_sensors`,
 `get_incidents`, `search_similar_incidents`) over the same `Engine` as the HTTP API. `search_similar_incidents` is a semantic
-search for similar past alerts in Qdrant (`mistral-embed` embeddings), not a keyword search: each new alert is indexed as it
-appears.
+search for similar past alerts in Qdrant (`mistral-embed` embeddings), not a keyword search: new alerts are indexed within
+seconds of appearing, up to an hourly limit.
+
+**Indexing limit.** Every indexed alert costs a paid embedding and stays in Qdrant for good, so at most
+`ai.max_indexed_per_hour` alerts (200 by default) are indexed per hour. Half of that is reserved for CRITICAL alerts, so a
+flood of WARNING alerts cannot use it up. Alerts over the limit are missing from the similar-case search only: the alert log,
+the map and the sound are not affected. The service log says when the limit is reached and, once alerts resume in the next
+hour, how many were left out. `0` turns indexing off; the chat and the search over what is already indexed keep working. Alerts
+that arrive together share one embedding call. In a cluster only the leader indexes. The count is kept in memory: a restart or a
+new leader starts it again. Nothing is ever deleted from Qdrant automatically; allow about 5 kB per alert, so the default limit
+means at most about 1 MB per hour.
 
 **What the model receives.** Zone counts are computed by the server and handed to the model ready-made, with drone and zone
 names in the language of the answer; the model is told not to count lists itself. This reduces mistakes but cannot rule them
@@ -575,7 +584,7 @@ question was sent), so an old answer is not mistaken for the current situation.
 **A fully optional layer.** `ai.enabled: true` without `MISTRAL_API_KEY` does not stop the service from starting and tracking:
 the assistant is simply off, and `/api/ai/ask` answers 503 with an explanation. Likewise, Qdrant or Mistral being unavailable at
 run time (network, exhausted key) never counts as a scan error and does not affect `/api/state`, `/ws` or the alert log: the AI
-layer runs in separate background tasks, not in the scan loop.
+layer runs in the background, not in the scan loop. Alerts that could not be indexed because of such a failure are not retried.
 
 **Threats.** The agent has read tools only: it writes nothing (no alert confirmation, no configuration changes, no sensor
 control). Tool data (sensor state, incident text) always goes to the model as a separate `role: tool` message, and the system

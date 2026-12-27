@@ -601,7 +601,16 @@ Un chat dans le tableau de bord : l'opérateur pose des questions en langage nat
 arrivé ? »), et un agent sur Mistral AI choisit les données réelles à consulter via quatre outils en lecture seule (`get_state`,
 `get_sensors`, `get_incidents`, `search_similar_incidents`) sur le même `Engine` que l'API HTTP. `search_similar_incidents` est une
 recherche sémantique d'alertes passées similaires dans Qdrant (plongements `mistral-embed`), et non une recherche par mots-clés :
-chaque nouvelle alerte est indexée dès son apparition.
+les nouvelles alertes sont indexées quelques secondes après leur apparition, dans la limite d'un plafond horaire.
+
+**Plafond d'indexation.** Chaque alerte indexée coûte un plongement payant et reste définitivement dans Qdrant : au plus
+`ai.max_indexed_per_hour` alertes (200 par défaut) sont donc indexées par heure. La moitié est réservée aux alertes CRITICAL,
+qu'un afflux d'alertes WARNING ne peut pas épuiser. Les alertes au-delà du plafond manquent uniquement à la recherche de cas
+similaires : le journal des alertes, la carte et le son ne sont pas touchés. Le journal du service signale que le plafond est
+atteint puis, à la reprise des alertes l'heure suivante, combien ont été écartées. `0` désactive l'indexation ; le chat et la
+recherche dans ce qui est déjà indexé continuent de fonctionner. Les alertes qui arrivent ensemble partagent un seul appel. Dans
+un cluster, seul le leader indexe. Le compteur est en mémoire : un redémarrage ou un nouveau leader le remet à zéro. Rien n'est
+jamais supprimé automatiquement de Qdrant ; comptez environ 5 ko par alerte, soit au plus environ 1 Mo par heure par défaut.
 
 **Ce que reçoit le modèle.** Les décomptes par zone sont calculés par le serveur et fournis tout faits au modèle, avec les noms
 des drones et des zones dans la langue de la réponse ; il lui est demandé de ne pas compter les listes lui-même. Cela réduit les
@@ -612,7 +621,8 @@ la question), pour qu'une ancienne réponse ne soit pas prise pour la situation 
 **Une couche entièrement facultative.** `ai.enabled: true` sans `MISTRAL_API_KEY` n'empêche pas le service de démarrer et de
 pister : l'assistant est simplement désactivé et `/api/ai/ask` répond 503 avec une explication. De même, l'indisponibilité de
 Qdrant ou de Mistral en cours d'exécution (réseau, clé épuisée) ne compte jamais comme une erreur de balayage et n'affecte ni
-`/api/state`, ni `/ws`, ni le journal des alertes : la couche IA tourne dans des tâches de fond séparées.
+`/api/state`, ni `/ws`, ni le journal des alertes : la couche IA tourne en arrière-plan. Les alertes
+qui n'ont pas pu être indexées à cause d'une telle panne ne sont pas réessayées.
 
 **Menaces.** L'agent ne dispose que d'outils de lecture : il n'écrit rien (ni confirmation d'alerte, ni modification de
 configuration, ni pilotage de capteurs). Les données des outils (état des capteurs, texte des incidents) sont toujours transmises

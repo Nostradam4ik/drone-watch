@@ -3,16 +3,13 @@ import asyncio
 import contextlib
 import logging
 import time
-import uuid
 from typing import Any
 
 from fastapi import FastAPI, WebSocket
 
-from dronewatch.service.ai.rag import IncidentIndex
 from dronewatch.service.app_runtime import Runtime
 from dronewatch.service.dashboard_auth import SessionStoreError
 from dronewatch.service.dashboard_web import DashboardAccess
-from dronewatch.service.engine import Alert
 
 log = logging.getLogger("dronewatch")
 SCAN_ERRORS_BEFORE_RESET = 5   # стільки збоїв скану поспіль, і трекер скидається (стан міг зіпсуватися)
@@ -21,24 +18,6 @@ SCAN_ERRORS_BEFORE_RESET = 5   # стільки збоїв скану поспі
 def _scan_task_done(task: asyncio.Task[None]) -> None:
     if not task.cancelled():
         log.critical("цикл сканів завершився: %r. Трекінг не працює, /api/health повертає 503", task.exception())
-
-
-async def _index_alert_in_background(index: IncidentIndex, alert: Alert) -> None:
-    """Qdrant/ембединги — мережевий виклик; asyncio.to_thread не дає йому заблокувати event loop (WebSocket, HTTP)
-    на час запиту. Ловимо геть усе (не лише AiUnavailable): непередбачена помилка самого клієнта Qdrant не має
-    права дійти до scan_step і порахуватись помилкою скану чи спричинити скидання трекера."""
-    row = {**alert, "sensors": ",".join(alert["sensors"])}
-    try:
-        await asyncio.to_thread(index.index, str(uuid.uuid4()), row)
-    except Exception as e:
-        log.warning("AI: не вдалося проіндексувати інцидент у Qdrant: %s", e)
-
-
-def _schedule_ai_indexing(rt: Runtime, alert: Alert) -> None:
-    assert rt.ai is not None
-    task = asyncio.create_task(_index_alert_in_background(rt.ai.index, alert))
-    rt.ai_tasks.add(task)
-    task.add_done_callback(rt.ai_tasks.discard)
 
 
 SEND_TIMEOUT_S = 1.0   # клієнт, що не прийняв кадр за цей час, відстає надто: відключаємо, а не гальмуємо скани решти
@@ -89,9 +68,9 @@ async def scan_step(app: FastAPI, rt: Runtime) -> None:
         payload = {"type": "state", **rt.engine.state(truth), **rt.engine.alert_frame(),
                    "mqtt": rt.mqtt.status() if rt.mqtt else None}
         await broadcast(rt, getattr(app.state, "access", None) or DashboardAccess(), payload)
-        if rt.ai is not None:
+        if rt.ai is not None and rt.engine.active:   # резерв бачить ті самі тривоги: платить і пише лише лідер
             for alert in new_alerts:
-                _schedule_ai_indexing(rt, alert)
+                rt.ai.indexer.submit({**alert, "sensors": ",".join(alert["sensors"])})
     except Exception as e:  # CancelledError сюди не потрапляє (це BaseException), тож зупинка сервісу працює
         sh.errors += 1
         sh.consecutive += 1

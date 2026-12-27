@@ -10,6 +10,7 @@ from fastapi import Depends, HTTPException, WebSocket
 from fastapi.requests import HTTPConnection
 
 from dronewatch.service import coverage
+from dronewatch.service.ai.indexer import AlertIndexer
 from dronewatch.service.ai.llm import MistralClient
 from dronewatch.service.ai.rag import IncidentIndex
 from dronewatch.service.audit import VerifyResult
@@ -45,12 +46,13 @@ class ScanHealth:
 
 @dataclass(frozen=True, slots=True)
 class AiRuntime:
-    """AI-асистент оператора: чат-агент (llm) і RAG-індекс минулих інцидентів (index). Існує лише коли
+    """AI-асистент оператора: чат-агент (llm), RAG-індекс минулих інцидентів (index) і черга до нього (indexer). Існує лише коли
     ai.enabled і MISTRAL_API_KEY справді задано — інакше Runtime.ai лишається None (build_ai)."""
     llm: MistralClient
     index: IncidentIndex
     max_iterations: int
     limiter: LoginLimiter
+    indexer: AlertIndexer
 
 
 @dataclass
@@ -66,7 +68,6 @@ class Runtime:
     scan_task: asyncio.Task[None] | None = None
     scan: ScanHealth = field(default_factory=ScanHealth)
     ai: AiRuntime | None = None
-    ai_tasks: set[asyncio.Task[None]] = field(default_factory=set)   # живі посилання на фонові задачі AI-індексації
     map_file: Path | None = None   # власний PMTiles карти, якщо файл є на диску
     map_online: bool = False       # дозвіл на онлайн-тайли (лише коли власного файлу немає)
     los: LineOfSight | None = None   # рельєф і будинки для лінії видимості в покритті (None: файлів немає чи вони зіпсовані)
