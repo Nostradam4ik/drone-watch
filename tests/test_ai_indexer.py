@@ -243,3 +243,10 @@ def test_flush_and_close_at_the_same_time_both_return(index):
     for t in threads:
         t.join(20)
     assert done == [True] * 6 and len(index.rows) == 100
+
+
+def test_a_late_rejection_leaves_nothing_to_wait_for(index):
+    ix = AlertIndexer(index, 100, gather_s=0.0)
+    ix.close(1)
+    ix.reject("запізно")
+    assert ix.flush(0.05)

@@ -581,12 +581,14 @@ What the limit does not promise:
 - Waiting alerts are sent in groups of up to 32, one embedding call per group. Creating the collection takes one more
   small call.
 
-In a cluster only the leader indexes. It checks its lease again right before each group: alerts still waiting when it loses the
-lead are left out, but a group already being processed is finished. Alerts left out, for any of these reasons, are missing from
-the similar-case search only: the alert log, the map and the sound are not affected. The service log
-reports them: a warning when alerts start being left out and, once alerts resume in a later window, a count for the earlier
-one. The count is lost if the service stops first. On our demo stand an indexed alert took about 5 kB in Qdrant, so 200
-alerts add about 1 MB.
+In a cluster only the leader indexes. Right before each group it checks every alert again: an alert is left out if, at that
+moment, the server is not the leader, leads under another epoch than when the alert was raised, or has no valid lease. A group
+already being processed is finished.
+
+Alerts left out, for any of these reasons, are missing from the similar-case search only: the alert log, the map and the sound
+are not affected. The service log warns when alerts start being left out. Once alerts resume in a later window it also gives
+the number of losses it recorded in the earlier one; treat it as an indication, since it is lost if the service stops first. On our demo
+stand an indexed alert took about 5 kB in Qdrant, so 200 alerts add about 1 MB.
 
 **What the model receives.** Zone counts are computed by the server and handed to the model ready-made, with drone and zone
 names in the language of the answer; the model is told not to count lists itself. This reduces mistakes but cannot rule them

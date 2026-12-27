@@ -81,6 +81,8 @@ class AlertIndexer:
     def reject(self, why: str) -> None:
         """Тривога в пошук не потрапить через збій поза чергою. Запише про це наш потік, а не той, хто викликав."""
         with self._cond:
+            if self._closed:   # записати вже нікому
+                return
             self._roll_window()
             self._skip(why)
 

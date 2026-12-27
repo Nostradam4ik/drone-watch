@@ -57,12 +57,12 @@ async def broadcast(rt: Runtime, access: DashboardAccess, payload: dict[str, Any
 def _submit_for_indexing(rt: Runtime, alerts: list[Alert], epoch: int | None) -> None:
     """Збій тут не помилка скану: пошук схожих не варто скидання трекера."""
     assert rt.ai is not None
-    try:
-        for alert in alerts:
+    for alert in alerts:
+        try:
             rt.ai.indexer.submit({**alert, "sensors": ",".join(alert["sensors"])}, lambda: rt.leads(epoch))
-    except Exception as e:   # лог звідси міг би затримати скан, тож пише його потік черги
-        with contextlib.suppress(Exception):
-            rt.ai.indexer.reject(f"не вдалося поставити тривогу в чергу ({type(e).__name__}: {e})")
+        except Exception as e:   # лог звідси міг би затримати скан, тож пише його потік черги
+            with contextlib.suppress(Exception):
+                rt.ai.indexer.reject(f"не вдалося поставити тривогу в чергу ({type(e).__name__}: {e})")
 
 
 async def scan_step(app: FastAPI, rt: Runtime) -> None:

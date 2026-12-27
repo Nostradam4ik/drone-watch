@@ -177,12 +177,14 @@ def test_a_failing_queue_is_not_a_scan_error(caplog):
     def broken(row, allowed):
         raise RuntimeError("queue")
 
+    rt.engine.tick = lambda: [ALERT] * 3
     real, rt.ai.indexer.submit = rt.ai.indexer.submit, broken
     handler = _WhoWrites()
     logging.getLogger("dronewatch").addHandler(handler)
     try:
         asyncio.run(app.scan_step(app.app, rt))
         assert writers == []
+        assert rt.ai.indexer._skipped == 3   # злічено кожну, а не лише першу
         real(ALERT)   # потік черги живий і доносить рядок
         assert rt.ai.indexer.flush(10)
     finally:
