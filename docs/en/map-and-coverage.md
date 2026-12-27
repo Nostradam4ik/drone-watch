@@ -46,6 +46,7 @@ Sensors from the palette are ideal: no biases or delays. Every change is a compl
 `DELETE /api/layout` restores the built-in one): the server validates it (at most 12 sensors, within 5 km of the centre, at
 least one radar or two bearing sensors), restarts the simulation and starts a new tracking session. In `mode: live` the editor
 is unavailable (409): live sensors have keys and broker ACLs and are defined in the configuration.
+Edits are saved in order. You can continue editing while a save is in progress.
 
 With Docker, `docker compose --profile sandbox up -d --build` starts a demo at https://localhost:8001 (profile `sandbox`,
 configuration `deploy/config.demo.yaml`, no users, so view only) next to the main live service on port 8000. Without Docker:
