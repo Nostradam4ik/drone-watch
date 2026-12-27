@@ -105,6 +105,9 @@ pistes ni alertes en trop).
   fichiers dans `./certs` et redémarrage.
 - Mots de passe uniquement avec `A-Za-z0-9_.-` (ils vont dans les configurations sans guillemets ; l'entrypoint refuse les autres
   caractères).
+- `CHANGE_ME` de `env.example` est public : les conteneurs et le service refusent de démarrer avec. Si un cluster en service l'utilise,
+  changez les mots de passe avant la mise à jour : `ALTER ROLE ... PASSWORD` pour chaque rôle PostgreSQL, `mosquitto/passwd` pour le
+  broker et, pour Redis, aussi `redis.conf` et `sentinel.conf` dans les volumes `/data`, écrits une seule fois.
 
 ## Sauvegardes
 

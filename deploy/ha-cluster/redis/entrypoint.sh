@@ -6,6 +6,7 @@ set -eu
 for v in NODE_IP REDIS_PASSWORD; do
     eval "[ -n \"\${$v:-}\" ]" || { echo "redis: змінна $v не задана" >&2; exit 1; }
 done
+case "$REDIS_PASSWORD" in *CHANGE_ME*) echo "redis: REDIS_PASSWORD це заповнювач CHANGE_ME з env.example, він публічний: задайте свій пароль" >&2; exit 1 ;; esac
 case "$REDIS_PASSWORD" in
     *[!A-Za-z0-9_.-]*) echo "redis: пароль лише з символів A-Za-z0-9_.-" >&2; exit 1 ;;
 esac

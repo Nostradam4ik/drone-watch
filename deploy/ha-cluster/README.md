@@ -95,6 +95,9 @@ without extra tracks or alerts).
 - **`ca.key` offline**: it is only needed to issue a certificate for a new node. Reissuing certificates = new files in `./certs`
   and a restart.
 - Passwords may only use `A-Za-z0-9_.-` (they go into configs unquoted; the entrypoint refuses other characters).
+- `CHANGE_ME` from `env.example` is public: the containers and the service refuse to start with it. If a running cluster was set up
+  with it, change the passwords before the update: `ALTER ROLE ... PASSWORD` for each PostgreSQL role, `mosquitto/passwd` for the
+  broker, and for Redis also `redis.conf` and `sentinel.conf` in the `/data` volumes, which are written only once.
 
 ## Backups
 

@@ -114,8 +114,16 @@ def load_tree_file(cfg: config.Config) -> Buildings | None:
         return None
 
 
+def refuse_placeholder_passwords() -> None:
+    """CHANGE_ME з env.example знає кожен, хто бачив репозиторій: з таким паролем сервіс не стартує."""
+    for name in ("DRONEWATCH_PG_PASSWORD", "DRONEWATCH_REDIS_PASSWORD", "MQTT_PASSWORD"):
+        if "CHANGE_ME" in os.environ.get(name, ""):
+            raise ValueError(f"{name}: це заповнювач CHANGE_ME з env.example, він публічний: задайте свій пароль")
+
+
 def build_runtime(cfg: config.Config) -> Runtime:
     """Збирає робочий стан із конфігу. Нічого не запускає: це робить lifespan."""
+    refuse_placeholder_passwords()
     demo = cfg.mode == "demo"
     sensors = make_sensors() if demo else config.build_sensors(cfg)   # demo: датчики симулятора, інакше з конфігу
     db_path = default_db_path()

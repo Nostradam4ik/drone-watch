@@ -8,6 +8,10 @@ set -eu
 for v in BACKUP_DSN BACKUP_RECIPIENT DRONEWATCH_PG_PASSWORD; do
     eval "[ -n \"\${$v:-}\" ]" || { echo "backup: змінна $v не задана" >&2; exit 2; }
 done
+for v in DRONEWATCH_PG_PASSWORD DW_WALRECV_PASSWORD; do
+    eval "val=\${$v:-}"
+    case "$val" in *CHANGE_ME*) echo "backup: $v це заповнювач CHANGE_ME з env.example, він публічний: задайте свій пароль" >&2; exit 2 ;; esac
+done
 : "${BACKUP_INTERVAL_S:=86400}" "${BACKUP_KEEP:=14}"
 
 work="$(mktemp -d /tmp/dw-scratch.XXXXXX)"
