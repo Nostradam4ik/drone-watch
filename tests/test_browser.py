@@ -322,6 +322,14 @@ def test_negative_altitude_is_flagged_on_map_and_table(dash):
     expect(dash.page.locator('#tbody tr[data-id="1"] td').nth(4)).to_have_text("?")
 
 
+def test_altitude_display_tolerance(dash):
+    dash.push(dash.state(tracks=[track(1, z=-0.1), track(2, z=-0.5), track(3, z=-0.6)]))
+    for i, value in enumerate(["0", "0", "?"], 1):
+        cell = dash.page.locator(f'#tbody tr[data-id="{i}"] td').nth(4)
+        expect(cell).to_have_text(value, timeout=1500)
+    assert "0.6 м нижче" in (cell.get_attribute("title") or "")
+
+
 def test_unmeasured_altitude_is_shown_as_a_dash_not_as_assumed_metres(dash):
     dash.push(dash.state(tracks=[track(1, z=60.0, alt_known=False), track(2, z=83.4)]))
     unknown = dash.page.locator('#tbody tr[data-id="1"] td').nth(4)

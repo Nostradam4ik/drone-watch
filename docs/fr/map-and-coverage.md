@@ -352,4 +352,4 @@ acoustique.
 
 ## Hauteurs estimées négatives
 
-Un point d’interrogation dans le champ de hauteur signale une estimation sous le sol. La fiche de la piste indique de combien elle est inférieure au niveau du sol. Ce signalement ne modifie ni le suivi ni les alertes.
+Un point d’interrogation dans le champ de hauteur signale une estimation à plus de 0,5 m sous le sol. Les écarts plus faibles sont arrondis à zéro au mètre près. La fiche de la piste indique de combien elle est inférieure au niveau du sol. Ce signalement ne modifie ni le suivi ni les alertes.

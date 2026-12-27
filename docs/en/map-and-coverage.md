@@ -325,4 +325,4 @@ Types: long-range radar (3000 m, coarse accuracy), medium (1500 m), short-range 
 
 ## Negative height estimates
 
-A question mark in the height field flags a below-ground estimate. Open the track details to see how far below the ground reference it fell. This display warning leaves tracking and alarms unchanged.
+A question mark in the height field flags an estimate more than 0.5 m below ground. Smaller deviations round to zero at whole-metre precision. Open the track details to see how far below the ground reference it fell. This display warning leaves tracking and alarms unchanged.
