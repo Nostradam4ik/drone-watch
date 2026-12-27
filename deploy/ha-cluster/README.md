@@ -167,7 +167,9 @@ whole PostgreSQL data directory. First base backup by hand: `docker compose -f d
 **Monitoring.** The `walreceiver` container is unhealthy when the newest segment is older than 5 minutes (`WAL_MAX_AGE_S`),
 the segment sequence has a hole, or a file is damaged. The `backup` container also checks that the newest base backup is fresh
 (`BACKUP_MAX_AGE_H`) and good. After a hole, take a new base backup: moments after the hole cannot be reached from older ones.
-Once a good base backup starts past the hole, the check passes again and only warns about it. With `BACKUP_WAL=1` the heartbeat is
+Once a good base backup starts past the hole, the check passes again and only warns about it. After failovers the check
+follows the recovery path through every timeline, so segments the old leader wrote past a switch do not hide a hole (unless the
+latest switch was archived by an older version). With `BACKUP_WAL=1` the heartbeat is
 sent only when both the dump and the base backup of one scheduled cycle succeed.
 
 **What a restart can lose.** The cluster considers a segment delivered as soon as the receiver has it, before it is encrypted to

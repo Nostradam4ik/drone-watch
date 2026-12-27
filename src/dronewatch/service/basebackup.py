@@ -36,7 +36,7 @@ from dronewatch.service.backup import (
 )
 from dronewatch.service.store import StoreError
 
-SEGMENT_BYTES = 16 * 1024 * 1024
+SEGMENT_BYTES = walarchive.SEGMENT_BYTES
 LABEL = re.compile(r"\d{8}T\d{9}Z")
 VERIFY_ROLE = "dw_verify"
 LEFTOVERS = frozenset({".base.tar.age.partial", "base.tar.age", "manifest.json.tmp"})   # усе, що лишає недороблена копія
