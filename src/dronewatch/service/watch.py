@@ -9,7 +9,7 @@ import numpy as np
 
 from dronewatch.fusion.models import Floats, Sensor
 from dronewatch.fusion.tracker import MAX_MISSES, MERGE_DIST, RADAR_MISS_LIMIT, Track
-from dronewatch.service.catalog import describe
+from dronewatch.service.catalog import UNKNOWN_MODEL, describe
 from dronewatch.service.forecast import (
     EDGE_FRACTION,
     LOST_KEEP_S,
@@ -116,6 +116,8 @@ class TrackWatch:
                 self.idents.setdefault(tid, {}).setdefault(sid, Counter())[model] += 1
                 fresh.setdefault(tid, set()).add(model)
                 self.rf.setdefault(tid, RFHistory())
+            else:
+                fresh.setdefault(tid, set()).add(UNKNOWN_MODEL)   # не голос, але й не згода: див. RFHistory.current
         changes = []
         for tr in tracks:
             if tr.id in self.rf:

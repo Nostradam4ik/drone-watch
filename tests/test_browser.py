@@ -799,7 +799,7 @@ FRIEND = {"side": "friend", "model": "leleka-100", "model_name": "Лелека-1
 
 
 def friend_track(tid: int, **kw: Any) -> dict[str, Any]:
-    return track(tid, "CRITICAL", **{**FRIEND, "rf_stale": False, "rf_change": None, **kw})
+    return track(tid, "CRITICAL", **{**FRIEND, "rf_stale": False, "rf_change": None, "rf_current": "leleka-100", **kw})
 
 
 def shown_order(page: Page) -> list[str]:
@@ -828,6 +828,7 @@ def test_hostile_alerts_come_first_and_friends_are_folded_but_counted(dash):
 
 @pytest.mark.parametrize("live", [
     {"side": "enemy"}, {"side": "unknown"}, {"identity_conflict": True}, {"rf_stale": True}, {"model": "furia"},
+    {"rf_current": None}, {"rf_current": "conflict"}, {"rf_current": "geran-2"},   # журнал змін (rf_change) ще мовчить
     {"rf_change": {"previous": "leleka-100", "current": "conflict"}},   # накопичені голоси ще кажуть «свій»
     {"rf_change": {"previous": "leleka-100", "current": "geran-2"}}])
 def test_a_friend_whose_identity_is_in_doubt_is_not_folded(dash, live):
@@ -840,6 +841,19 @@ def test_a_change_back_to_the_same_friendly_model_may_be_folded(dash):
     back = {"previous": "conflict", "current": "leleka-100"}
     dash.push(dash.state(tracks=[friend_track(1, rf_change=back)], alerts=[alert(1, 1, **FRIEND)]))
     expect(dash.page.locator("#alerts button.friends")).to_be_visible()
+
+
+def test_a_card_unfolds_when_rf_data_stop_agreeing(dash):
+    """Обмеження журналу (одна зміна на 30 с) не має затримувати те, що бачить оператор."""
+    alarms, page = [alert(1, 1, **FRIEND), alert(2, 2, level="WARNING")], dash.page
+    old = {"previous": "geran-2", "current": "leleka-100"}
+    dash.push(dash.state(tracks=[friend_track(1, rf_change=old)], alerts=alarms))
+    expect(page.locator('.rv[data-id="1"]')).to_be_hidden()
+    dash.push(dash.state(tracks=[friend_track(1, rf_change=old, rf_current=None)], alerts=alarms))
+    expect(page.locator('.rv[data-id="1"]')).to_be_visible()
+    assert shown_order(page) == ["2", "1"]
+    dash.push(dash.state(tracks=[friend_track(1, rf_change=old, rf_current="conflict")], alerts=alarms))
+    expect(page.locator("#alerts .rv").first).to_have_attribute("data-id", "1")   # стійка суперечність: серед загроз
 
 
 def test_an_undecided_friend_stays_in_sight_when_its_track_is_gone(dash):

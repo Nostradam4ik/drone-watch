@@ -69,6 +69,10 @@ Si la classe est inconnue, omettez le champ. En HTTP, en MQTT et dans les fichie
 une valeur inconnue, trop longue ou d’un autre type est ignorée sans perdre la mesure valide ni le lot.
 Seuls les capteurs configurés comme radars peuvent fournir cette indication.
 
+Une piste active avec identification RF porte `rf_current` : le modèle sur lequel les données RF récentes concordent en ce moment,
+`conflict`, ou `null` sans accord stable (au moins 3 balayages sur 1 seconde, le dernier datant de moins de 3 secondes).
+Contrairement à `rf_change`, ce champ n'est pas limité à un changement toutes les 30 secondes.
+
 Une piste active peut inclure `radar_hint` avec `sources` (chaque entrée contient `sensor_id` et `class`),
 la `class` commune (null si les radars divergent) et `conflict`. Sans vote stable, le champ est absent.
 Cette indication ne modifie jamais les alertes.

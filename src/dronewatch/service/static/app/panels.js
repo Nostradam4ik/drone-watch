@@ -150,17 +150,17 @@ function cardHtml(msg, a, live) {
     `<span class="meta evidence${weak ? " weak" : ""}">${esc(evidenceText(a.sensors, a.model))}</span>` +
     reviewHtml(a) + (a.id ? `<button type="button" class="rpbtn" data-replay="${a.id}" title="${esc(t("alert.replay_tip"))}">${esc(t("alert.replay"))}</button>` : "") + `</div>`;
 }
-// Згортаємо лише тих, кого жива ціль ПРОСТО ЗАРАЗ підтверджує «своїми». Накопичені голоси RF (side) відстають від свіжої зміни
-// (rf_change), тож дивимось на обидва. Зник трек, застарів RF чи картка з минулого сеансу: підтвердження нема, картку видно.
+// Згортаємо лише тих, кого жива ціль ПРОСТО ЗАРАЗ підтверджує «своїми». Накопичені голоси RF (side) і журнал змін (rf_change)
+// відстають, тож потрібна ще й свіжа згода (rf_current). Зник трек, застарів RF чи картка з минулого сеансу: підтвердження нема, картку видно.
 const againstFriend = (a, track) => track.side !== "friend" || !!track.identity_conflict || track.model !== a.model ||
-  !!(track.rf_change && track.rf_change.current !== track.model);
+  !!(track.rf_change && track.rf_change.current !== track.model) || (track.rf_current != null && track.rf_current !== track.model);
 const doubted = new Set();   // тривоги «своїх», яким жива ціль хоч раз суперечила: після зникнення треку вони лишаються серед загроз
 function friendState(a, live) {   // "sure": можна згорнути; "last": востаннє був «своїм», підтвердження нема; "": звичайна тривога
   if (a.side !== "friend") return "";
   const track = a.restored ? null : live.get(a.track_id);
   if (track && againstFriend(a, track)) doubted.add(a.id);
   if (doubted.has(a.id)) return "";
-  return a.status !== "new" || (track && track.rf_stale === false) ? "sure" : "last";
+  return a.status !== "new" || (track && track.rf_stale === false && track.rf_current === track.model) ? "sure" : "last";
 }
 let openCard = null, friendsOpen = false;   // що розгорнуто: не входить у HTML, тож переживає перебудову списку
 function applyOpen(box) {

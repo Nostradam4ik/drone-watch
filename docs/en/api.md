@@ -67,6 +67,10 @@ A radar measurement may include `target_class`. Use the exact strings `drone`, `
 HTTP, MQTT and JSONL evaluation ignore an unsupported, oversized or non-string value without dropping an
 otherwise valid measurement or its batch. Only configured radar sensors can supply this hint.
 
+A live track with RF identification carries `rf_current`: the model on which fresh RF data agree right now, `conflict`, or `null`
+when there is no steady agreement (at least 3 scans over 1 second, the last one less than 3 seconds old). Unlike `rf_change`, it is not
+limited to one change per 30 seconds.
+
 A live track can include `radar_hint` with `sources` (each with `sensor_id` and `class`), the shared `class`
 (null if radars disagree), and `conflict`. The hint is absent without stable votes. It never changes alarms.
 

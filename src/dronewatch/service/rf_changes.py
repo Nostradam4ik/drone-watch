@@ -32,6 +32,7 @@ class RFHistory:
     since: float = 0.0
     count: int = 0
     last_seen: float | None = None
+    unclear: float | None = None   # коли востаннє поруч із моделлю звучала невідома або датчик назвав дві
     next_allowed: float = 0.0
     pending: RFChange | None = None
     published: RFChange | None = None
@@ -44,6 +45,8 @@ class RFHistory:
     def observe(self, tid: int, t: float, models: set[str]) -> RFChange | None:
         # Один голос на скан. Суперечність вимагає одночасних голосів різних датчиків.
         known = models - {UNKNOWN_MODEL}
+        if UNKNOWN_MODEL in models:
+            self.unclear = t
         value = CONFLICT if len(known) > 1 else next(iter(known), None)
         if self.pending and t >= self.next_allowed and not self.pending.committed.is_set() and self.pending.claim():
             self.pending.failed.set()
@@ -56,7 +59,7 @@ class RFHistory:
         if value != self.candidate:
             self.candidate, self.since, self.count = value, t, 0
         self.count += 1
-        if self.count < MIN_SCANS or t - self.since < MIN_SPAN_S:
+        if not self._steady():
             return None
         if self.pending:
             if self.pending.committed.is_set():
@@ -75,6 +78,18 @@ class RFHistory:
         self.next_allowed = t + INTERVAL_S
         return change
 
+    def _steady(self) -> bool:
+        return self.last_seen is not None and self.count >= MIN_SCANS and self.last_seen - self.since >= MIN_SPAN_S
+
+    def current(self, t: float) -> str | None:
+        """Про що RF згоден просто зараз: модель, CONFLICT або None, коли стійкої свіжої згоди нема. На відміну від rf_change,
+        не залежить від обмеження журналу (INTERVAL_S), тож показує суперечність з першого ж скану."""
+        if not self._steady() or self.last_seen is None or t - self.last_seen >= STALE_S:
+            return None
+        if self.unclear is not None and t - self.unclear < STALE_S:
+            return None
+        return self.candidate
+
     def snapshot(self, t: float) -> dict[str, object]:
         change = self.latest()
         details = None
@@ -86,4 +101,5 @@ class RFHistory:
         return {
             "rf_stale": self.last_seen is not None and t - self.last_seen >= STALE_S,
             "rf_change": details,
+            "rf_current": self.current(t),
         }
