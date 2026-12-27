@@ -106,9 +106,10 @@ def _work_area(root: Path | None) -> Iterator[tuple[Path, int | None]]:
     root = (Path(tempfile.gettempdir()) if root is None else root).resolve()
     area = root / WORK_AREA
     if sys.platform != "win32":   # SQLite відкриває копію за шляхом: ніхто інший не має змоги перейменувати щось на ньому
-        for folder in (root, *root.parents):
-            info = folder.stat()
-            if info.st_uid not in (0, os.geteuid()) or (info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX):
+        for folder in reversed((root, *root.parents)):   # згори вниз: у перевіреному каталозі вже ніхто нічого не підмінить
+            info = folder.lstat()   # шлях уже без посилань; якщо посилання зʼявилось, його щойно підклали
+            shared = info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid not in (0, os.geteuid()) or shared:
                 raise BackupError(f"у {folder} можуть писати інші: незашифровану копію не можна класти ні туди, ні глибше, "
                                   "задайте інший --work-dir")
     with contextlib.suppress(FileExistsError):
