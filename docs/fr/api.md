@@ -129,9 +129,11 @@ Après une décision, le panneau propose « Annuler » pendant 10 secondes. L'an
 entrées restent dans l'historique et dans le journal d'audit. Le second clic d'un double-clic est ignoré : il ne peut pas décider
 de l'alerte suivante.
 
-Ordre : `CRITICAL` sans décision, `WARNING` sans décision, alertes décidées. Les alertes des cibles amies sont repliées à la fin en
-une ligne qui les compte ; elles comptent toujours comme sans décision et déclenchent toujours une notification. Une alerte sort de
-ce groupe si sa cible en direct n'est plus amie, si ses données RF se contredisent ou si elles ne sont plus à jour.
+Ordre : `CRITICAL` sans décision, `WARNING` sans décision, alertes sans décision de cibles connues en dernier comme amies, alertes
+décidées. Une alerte amie sans décision n'est repliée dans la ligne finale que tant que des données RF récentes et concordantes
+confirment que sa cible en direct est amie. Elle compte toujours comme sans décision et déclenche toujours une notification. Si les
+données RF se contredisent, changent ou ne sont plus à jour, ou si la piste a disparu, la carte est visible. Une alerte dont la
+cible en direct a contredit « amie » ne serait-ce qu'une fois est classée comme une alerte ordinaire.
 
 ## Alertes sans décision
 

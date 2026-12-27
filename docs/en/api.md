@@ -120,9 +120,10 @@ the target, the evidence is always visible.
 After a decision the panel offers "Undo" for 10 seconds. Undo writes the previous decision back; both entries stay in the history
 and in the audit log. The second click of a double click is ignored, so it cannot decide the next alert.
 
-Order: undecided `CRITICAL`, undecided `WARNING`, decided. Alerts of friendly targets are folded into one line at the end that
-counts them; they still count as awaiting a decision and still raise a notification. An alert leaves the fold if its live target is
-no longer friendly, if its RF data conflict, or if they are out of date.
+Order: undecided `CRITICAL`, undecided `WARNING`, undecided alerts of targets last known as friendly, decided. An undecided friendly
+alert is folded into one line at the end only while its live target is confirmed as friendly by fresh RF data that agree. It still
+counts as awaiting a decision and still raises a notification. If the RF data conflict, change or are out of date, or if the track
+is gone, the card is visible. An alert whose live target contradicted "friendly" even once ranks as an ordinary alert.
 
 ## Undecided alerts
 

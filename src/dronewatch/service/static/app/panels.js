@@ -91,8 +91,11 @@ export function render(msg) {
   counter.hidden = !unreviewed; counter.textContent = unreviewed ? t("alerts.unreviewed", { n: unreviewed }) + (msg.alerts_hidden ? " " + t("alerts.hidden", { n: msg.alerts_hidden }) : "") : "";
   if (msg.alerts.length) {
     const live = new Map(msg.tracks.map(track => [track.id, track]));
-    const ordered = msg.alerts.map((a, i) => [a, i]).sort((x, y) => urgency(x[0]) - urgency(y[0]) || x[1] - y[1]).map(x => x[0]);
-    const ours = ordered.filter(a => surelyFriend(a, live.get(a.track_id))), others = ordered.filter(a => !ours.includes(a));
+    const states = new Map(msg.alerts.map(a => [a, friendState(a, live)]));
+    const rank = a => a.status === "new" && states.get(a) === "last" ? 2 : urgency(a);
+    const ordered = msg.alerts.map((a, i) => [a, i]).sort((x, y) => rank(x[0]) - rank(y[0]) || x[1] - y[1]).map(x => x[0]);
+    const ours = ordered.filter(a => states.get(a) === "sure"), others = ordered.filter(a => states.get(a) !== "sure");
+    for (const id of doubted) if (!msg.alerts.some(a => a.id === id)) doubted.delete(id);
     const undecided = ours.filter(a => a.status === "new").length;
     const alertsHtml = others.map(a => cardHtml(msg, a, live)).join("") + (ours.length
       ? `<button type="button" class="friends" title="${esc(t("alerts.friends_tip"))}">${esc(t("alerts.friends", { n: ours.length }))}${undecided ? ` <b>${esc(t("alerts.unreviewed", { n: undecided }))}</b>` : ""}</button>` +
@@ -147,8 +150,18 @@ function cardHtml(msg, a, live) {
     `<span class="meta evidence${weak ? " weak" : ""}">${esc(evidenceText(a.sensors, a.model))}</span>` +
     reviewHtml(a) + (a.id ? `<button type="button" class="rpbtn" data-replay="${a.id}" title="${esc(t("alert.replay_tip"))}">${esc(t("alert.replay"))}</button>` : "") + `</div>`;
 }
-// Згортаємо лише певних «своїх»: якщо ціль тепер не «своя», RF-дані суперечать або застаріли, картка стоїть серед решти.
-const surelyFriend = (a, track) => a.side === "friend" && (a.restored || !track || (track.side === "friend" && !track.identity_conflict && !track.rf_stale));
+// Згортаємо лише тих, кого жива ціль ПРОСТО ЗАРАЗ підтверджує «своїми». Накопичені голоси RF (side) відстають від свіжої зміни
+// (rf_change), тож дивимось на обидва. Зник трек, застарів RF чи картка з минулого сеансу: підтвердження нема, картку видно.
+const againstFriend = (a, track) => track.side !== "friend" || !!track.identity_conflict || track.model !== a.model ||
+  !!(track.rf_change && track.rf_change.current !== track.model);
+const doubted = new Set();   // тривоги «своїх», яким жива ціль хоч раз суперечила: після зникнення треку вони лишаються серед загроз
+function friendState(a, live) {   // "sure": можна згорнути; "last": востаннє був «своїм», підтвердження нема; "": звичайна тривога
+  if (a.side !== "friend") return "";
+  const track = a.restored ? null : live.get(a.track_id);
+  if (track && againstFriend(a, track)) doubted.add(a.id);
+  if (doubted.has(a.id)) return "";
+  return a.status !== "new" || (track && track.rf_stale === false) ? "sure" : "last";
+}
 let openCard = null, friendsOpen = false;   // що розгорнуто: не входить у HTML, тож переживає перебудову списку
 function applyOpen(box) {
   for (const card of box.querySelectorAll(".alert")) {
@@ -162,7 +175,7 @@ function applyOpen(box) {
 
 // Рішення оператора по тривозі. Усе від користувача (автор, коментар) іде через esc.
 let seenAlerts = new Set(), firstMsg = true, lastTbody = null, lastAlerts = null;
-const urgency = a => a.status !== "new" ? 2 : a.level === "CRITICAL" ? 0 : 1;   // нерозглянута загроза завжди зверху
+const urgency = a => a.status !== "new" ? 3 : a.level === "CRITICAL" ? 0 : 1;   // нерозглянута загроза завжди зверху
 function whenText(ts) {   // нерозглянута тривога може бути вчорашня: тоді самого часу мало
   const at = new Date(ts * 1000), day = at.toLocaleDateString(LOCALE);
   return (day === new Date().toLocaleDateString(LOCALE) ? "" : day + " ") + at.toLocaleTimeString(LOCALE);

@@ -795,13 +795,25 @@ def test_a_double_click_decides_one_alert_only(dash):
     assert [s["id"] for s in sent] == [1]
 
 
+FRIEND = {"side": "friend", "model": "leleka-100", "model_name": "Лелека-100"}
+
+
+def friend_track(tid: int, **kw: Any) -> dict[str, Any]:
+    return track(tid, "CRITICAL", **{**FRIEND, "rf_stale": False, "rf_change": None, **kw})
+
+
+def shown_order(page: Page) -> list[str]:
+    return page.locator("#alerts .rv").evaluate_all("els => els.map(e => e.dataset.id)")
+
+
 def test_hostile_alerts_come_first_and_friends_are_folded_but_counted(dash):
-    dash.push(dash.state(alerts=[alert(1, 1, side="friend"), alert(2, 2, level="WARNING"), alert(3, 3, side="enemy"),
-                                 alert(4, 4, side="friend", status="confirmed", reviewed_by="o", reviewed_at=1795352400.0),
-                                 alert(5, 5, status="dismissed", reviewed_by="o", reviewed_at=1795352400.0)]))
+    decided = {"reviewed_by": "o", "reviewed_at": 1795352400.0}
+    dash.push(dash.state(tracks=[friend_track(1)], alerts=[
+        alert(1, 1, **FRIEND), alert(2, 2, level="WARNING"), alert(3, 3, side="enemy"),
+        alert(4, 4, status="confirmed", **decided, **FRIEND), alert(5, 5, status="dismissed", **decided)]))
     page = dash.page
-    ids = page.locator("#alerts .rv").evaluate_all("els => els.map(e => e.dataset.id)")
-    assert ids == ["3", "2", "5", "1", "4"]
+    expect(page.locator("#alerts .alert")).to_have_count(5)
+    assert shown_order(page) == ["3", "2", "5", "1", "4"]
     fold = page.locator("#alerts button.friends")
     expect(fold).to_contain_text("Свої: 2")
     expect(fold).to_contain_text("без рішення: 1")
@@ -810,14 +822,40 @@ def test_hostile_alerts_come_first_and_friends_are_folded_but_counted(dash):
     expect(page.locator("#alerts-new")).to_have_text("· без рішення: 3")   # згорнуті свої лишаються в лічильнику
     fold.click()
     expect(page.locator('.rv[data-id="1"]')).to_be_visible()
-    dash.push(dash.state(alerts=[alert(6, 6, side="friend"), alert(1, 1, side="friend")]))
+    dash.push(dash.state(tracks=[friend_track(1), friend_track(6)], alerts=[alert(6, 6, **FRIEND), alert(1, 1, **FRIEND)]))
     expect(page.locator('.rv[data-id="6"]')).to_be_visible()   # розгорнуте лишається розгорнутим
 
 
-@pytest.mark.parametrize("live", [{"side": "enemy"}, {"side": "unknown"}, {"side": "friend", "identity_conflict": True},
-                                  {"side": "friend", "rf_stale": True}])
+@pytest.mark.parametrize("live", [
+    {"side": "enemy"}, {"side": "unknown"}, {"identity_conflict": True}, {"rf_stale": True}, {"model": "furia"},
+    {"rf_change": {"previous": "leleka-100", "current": "conflict"}},   # накопичені голоси ще кажуть «свій»
+    {"rf_change": {"previous": "leleka-100", "current": "geran-2"}}])
 def test_a_friend_whose_identity_is_in_doubt_is_not_folded(dash, live):
-    dash.push(dash.state(tracks=[track(1, "CRITICAL", **live)], alerts=[alert(1, 1, side="friend")]))
+    dash.push(dash.state(tracks=[friend_track(1, **live)], alerts=[alert(1, 1, **FRIEND)]))
+    expect(dash.page.locator('.rv[data-id="1"]')).to_be_visible()
+    expect(dash.page.locator("#alerts button.friends")).to_have_count(0)
+
+
+def test_a_change_back_to_the_same_friendly_model_may_be_folded(dash):
+    back = {"previous": "conflict", "current": "leleka-100"}
+    dash.push(dash.state(tracks=[friend_track(1, rf_change=back)], alerts=[alert(1, 1, **FRIEND)]))
+    expect(dash.page.locator("#alerts button.friends")).to_be_visible()
+
+
+def test_an_undecided_friend_stays_in_sight_when_its_track_is_gone(dash):
+    alarms = [alert(1, 1, **FRIEND), alert(2, 2, **FRIEND), alert(3, 3, level="WARNING")]
+    page = dash.page
+    dash.push(dash.state(tracks=[friend_track(1, side="enemy"), friend_track(2)], alerts=alarms))
+    expect(page.locator('.rv[data-id="1"]')).to_be_visible()
+    expect(page.locator('.rv[data-id="2"]')).to_be_hidden()
+    dash.push(dash.state(tracks=[], alerts=alarms))   # зникнення треку нічого не підтверджує
+    expect(page.locator('.rv[data-id="2"]')).to_be_visible()
+    expect(page.locator('.rv[data-id="1"]')).to_be_visible()
+    assert shown_order(page) == ["1", "3", "2"]   # та, що виявилась «не своєю», лишається серед загроз
+
+
+def test_a_restored_friend_does_not_borrow_a_new_track_with_the_same_number(dash):
+    dash.push(dash.state(tracks=[friend_track(1)], alerts=[alert(1, 1, restored=True, **FRIEND)]))
     expect(dash.page.locator('.rv[data-id="1"]')).to_be_visible()
     expect(dash.page.locator("#alerts button.friends")).to_have_count(0)
 
