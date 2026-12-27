@@ -34,6 +34,12 @@ BIAS_RATE = 0.02            # швидкість навчання онлайн-�
 # engine.require_radar). Запас 10% навмисний: на краю дальності радар ловить ціль нестабільно, і суворе правило вбивало б
 # справжні треки. Це не межа, де радар узагалі дає позицію: її (100% дальності) показує service/coverage.py, і так і має бути.
 RADAR_COVER = 0.9
+# Скільки секунд двоє поруч вважаються різними цілями після скану, де ОДИН радар дав обом окремі відмітки. Без памʼяті один
+# пропуск радара зливав би пару; довша тримала б двійника довше. Для повільного радара: щонайменше два його огляди з запасом.
+APART_HOLD_S = 2.0
+# с: відмітки одного радара, ближчі за віком, з одного огляду, тож одна ціль двох таких не дає. Дальші можуть бути повтором
+# (радар на 10 Гц бачить ту саму ціль кілька разів за скан).
+SAME_LOOK_S = 0.03
 RADAR_MISS_LIMIT = 6         # сканів без радара в його зоні, і трек (з пеленгів) видаляється
 MAX_TRACKS = 150             # стеля на кількість треків: інакше потік хибних детекцій роздуває стан без меж
 MAX_BEARING_CANDIDATES = 30  # скільки непривʼязаних пеленгів від одного датчика йде в тріангуляцію за скан (вона O(n^2))
@@ -88,6 +94,8 @@ class Track:
         self.kinds: defaultdict[str, float] = defaultdict(lambda: -1e9)  # фізичний тип датчика -> час останньої детекції
         self.heard: dict[str, float] = {}   # датчик -> час скану, коли він востаннє влучив у трек
         self.heard_z: dict[str, Floats] = {}   # пеленговий датчик -> сам пеленг того влучання
+        self.looks: dict[str, tuple[float, float, Floats]] = {}   # радар -> перша відмітка останнього скану: (скан, вік, замір)
+        self.apart: dict[int, float] = {}   # номер іншого треку -> до якого часу діє доказ радара, що це дві різні цілі
         self.updated = False
         # (час скану, час вимірювання, позиція, її коваріація, радар), доки швидкість не виміряна: у треку лише ОДНА детекція
         # радара і той радар ще не звітував знову. Інакше None.
@@ -134,6 +142,7 @@ class Track:
         від заміру: друга відмітка швидкої цілі, особливо близько до радара, інакше швидкість виходить із перекосом."""
         if sensor.kind == "radar":
             self.first_hit = None
+            self.saw(sensor, z, t, age)
         like = np.zeros(len(self.models))
         for j, (x, P) in enumerate(self.models):
             new = x
@@ -192,6 +201,17 @@ class Track:
         self._combine()
         self.mark_hit(sensor, t)
         return True
+
+    def saw(self, radar: Sensor, z: Floats, t: float, age: float) -> None:
+        """Перша відмітка радара за скан (повтори швидкого радара її не заміняють)."""
+        if radar.name not in self.looks or self.looks[radar.name][0] != t:
+            self.looks[radar.name] = (t, age, z)
+
+    def seen_apart(self, radar: str, z: Floats, t: float, age: float) -> bool:
+        """Чи дав цей радар у тому самому огляді цьому треку ІНШУ відмітку, ніж z: тоді z від другої цілі поруч. Та сама
+        відмітка двічі (повторна доставка) нічого не доводить."""
+        mine = self.looks.get(radar)
+        return mine is not None and mine[0] == t and abs(mine[1] - age) <= SAME_LOOK_S and not np.array_equal(mine[2], z)
 
     def mark_hit(self, sensor: Sensor, t: float) -> None:
         """Облік детекції для життєвого циклу треку; стан фільтра не змінює."""
@@ -461,9 +481,11 @@ class Tracker:
                 self.dropped["tracks_capped"] += 1
                 continue
             tr = self._init_from_radar(s, zs[j], t, float(ages[j]))
-            if self._near_existing(tr.x[:3]):
-                continue
+            near_tracks = [m for m in self.tracks if np.linalg.norm(m.x[:3] - tr.x[:3]) < MERGE_DIST]
+            if not all(m.seen_apart(s.name, zs[j], t, float(ages[j])) for m in near_tracks):
+                continue   # двійник чи привид; окрема ціль лише та, поруч з якою КОЖЕН трек має в цьому огляді свою відмітку
             tr.mark_hit(s, t)
+            tr.saw(s, zs[j], t, float(ages[j]))
             self.tracks.append(tr)
             if matches is not None:
                 matches[j] = tr.id
@@ -599,10 +621,18 @@ class Tracker:
         blind = self._radar_blind()
         for tr in alive:
             if any(np.linalg.norm(tr.x[:3] - m.x[:3]) < MERGE_DIST / 2 and tr.state == m.state
-                   and not (blind and self._heard_apart(tr, m, t)) for m in merged):
+                   and not self._radar_apart(tr, m, t) and not (blind and self._heard_apart(tr, m, t)) for m in merged):
                 continue
             merged.append(tr)
         self.tracks = merged
+
+    def _radar_apart(self, a: Track, b: Track, t: float) -> bool:
+        """Чи довів один радар щойно (APART_HOLD_S), що це дві цілі: дав обом різні відмітки в одному огляді. Відмітки різних
+        радарів не доказ: кожен помиляється по-своєму, а ціль одна."""
+        for name, (at, age, z) in a.looks.items():
+            if at == t and b.seen_apart(name, z, t, age):
+                a.apart[b.id] = max(a.apart.get(b.id, t), t + max(APART_HOLD_S, 2.25 * self.sensors[name].period))
+        return t <= a.apart.get(b.id, -math.inf)
 
     def _heard_apart(self, a: Track, b: Track, t: float) -> bool:
         """Чи дав один пеленговий датчик у цьому скані обом підтвердженим трекам РІЗНІ пеленги. Датчик дає на ціль один пеленг за

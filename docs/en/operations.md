@@ -484,6 +484,25 @@ most of the ID switches. **Without a radar** (RF and acoustic only) the same sce
 drone has no track within 60 m, worst for the fastest one. Not modelled: terminal dives of loitering munitions, wind that
 changes ground speed for a whole flight, climbs and descents in manoeuvres.
 
+### Drones flying close together
+
+Two tracks closer than 20 m used to be treated as one target seen twice, and the newer one was removed. Now they stay separate if one
+radar gave each of them its own detection in the same look (time stamps within 0.03 s), and for 2 s after that (or 2.25 periods
+of a slow radar). Detections from different radars prove nothing: each has its own error. If the radar stops separating the pair, the
+second track disappears after that time. Simulator result, 8 runs per row, the same recordings before and after:
+
+| scene | missed before, % | missed after, % | ID switches per drone, before | after |
+|---|---|---|---|---|
+| two drones 10 m apart | 48.7 | 10.0 | 4.1 | 4.8 |
+| two drones 20 m apart | 45.8 | 5.1 | 4.1 | 1.1 |
+| five drones 15 m apart | 53.9 | 10.2 | 11.7 | 5.1 |
+| swarm of 20 | 3.2 | 1.3 | 0.7 | 0.3 |
+
+False alarms did not grow in any scene. At 10 m the two tracks still swap numbers often. The simulated radar separates targets at any
+distance; a real one merges echoes closer than its own resolution, and then the system sees one drone. A radar that often
+reports one target twice in the same look can now produce a short-lived second track: with 30 % such doubles one drone had
+5.0 % of its track time in false tracks instead of 3.4 %.
+
 ### Ring-wing FPV drone
 
 In 2026 a quadcopter flying inside a ring-shaped wing appeared at the front. Open sources say little: the construction, serial

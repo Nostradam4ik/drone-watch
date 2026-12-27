@@ -518,6 +518,26 @@ peut voler, causaient la plupart des changements d'identifiant. **Sans radar** (
 suivi : 77 à 95 % du temps un drone n'a aucune piste à moins de 60 m, le pire pour le plus rapide. Non modélisés : les piqués
 terminaux des munitions rôdeuses, un vent qui change la vitesse sol sur tout le vol, les montées et descentes en manœuvre.
 
+### Drones volant côte à côte
+
+Deux pistes à moins de 20 m étaient prises pour une seule cible vue deux fois, et la plus récente était supprimée. Elles restent
+maintenant séparées si un même radar a donné à chacune sa propre détection dans le même balayage (horodatages à 0,03 s près), et
+pendant 2 s ensuite (ou 2,25 périodes d'un radar lent). Des détections de radars différents ne prouvent rien : chacun a son erreur. Si
+le radar ne sépare plus la paire, la seconde piste disparaît après ce délai. Résultat en simulation, 8 essais par ligne, mêmes
+enregistrements avant et après :
+
+| scène | manqué avant, % | manqué après, % | changements d'ID par drone, avant | après |
+|---|---|---|---|---|
+| deux drones à 10 m | 48,7 | 10,0 | 4,1 | 4,8 |
+| deux drones à 20 m | 45,8 | 5,1 | 4,1 | 1,1 |
+| cinq drones espacés de 15 m | 53,9 | 10,2 | 11,7 | 5,1 |
+| essaim de 20 | 3,2 | 1,3 | 0,7 | 0,3 |
+
+Les fausses alertes n'ont augmenté dans aucune scène. À 10 m, les deux pistes échangent encore souvent leurs numéros. Le radar simulé
+sépare les cibles à toute distance ; un vrai radar confond les échos plus proches que sa résolution, et le système voit alors un seul
+drone. Un radar qui signale souvent la même cible deux fois dans un balayage peut maintenant créer une seconde piste brève : avec 30 %
+de tels doublons, un drone seul avait 5,0 % de temps de piste en fausses pistes au lieu de 3,4 %.
+
 ### Drone FPV à aile annulaire
 
 En 2026, un quadricoptère volant à l'intérieur d'une aile en anneau est apparu sur le front. Les sources ouvertes en disent peu :
