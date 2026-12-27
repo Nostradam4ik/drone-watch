@@ -157,6 +157,7 @@ export const EN = {
   "ai.unavailable": "AI unavailable",
   "ai.no_answer": "(empty answer)",
   "track.friend_tip": "\"friendly\" label from RF, not authenticated",
+  "track.alt_invalid": "Unreliable estimate ({n} m below the ground reference)",
   "track.alt_tip": "altitude not measured: only bearing sensors see the target",
   "alerts.unreviewed": "· awaiting decision: {n}",
   "alerts.hidden": "· {n} older threats not shown",

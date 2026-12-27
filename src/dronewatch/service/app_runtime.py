@@ -64,6 +64,7 @@ class Runtime:
     store: Store | None = None   # сховище інцидентів; None: файл SQLite за db_path (одна копія, тести)
     demo_src: DemoSource | None = None
     mqtt: MqttIngest | None = None
+    sends: dict[WebSocket, asyncio.Task[None]] = field(default_factory=dict)
     clients: dict[WebSocket, str | None] = field(default_factory=dict)   # вебсокет -> токен сесії (None, коли входу немає)
     scan_task: asyncio.Task[None] | None = None
     scan: ScanHealth = field(default_factory=ScanHealth)

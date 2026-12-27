@@ -774,3 +774,7 @@ par Göksel Keskin, Olivier Duriez, Pedro Lacerda, Andrea Flack et Mate Nagy.
 Les deux jeux sont sous licence [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 Le manifeste cite les sources initiales. Les trajectoires ont été sélectionnées, converties si nécessaire
 en mètres locaux, découpées et déplacées par rotation ou translation comme indiqué ci-dessus.
+
+## Clients WebSocket lents
+
+Les balayages continuent pendant l’envoi d’une trame d’état. Le serveur saute les trames intermédiaires pour ce client et coupe la connexion si l’envoi reste bloqué une seconde.
