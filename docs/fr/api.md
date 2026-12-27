@@ -20,11 +20,12 @@ Tout se règle en YAML, sans toucher au code. Les fichiers de configuration sont
 
 Votre propre fichier : `CONFIG=chemin/vers/fichier.yaml python -m uvicorn dronewatch.service.app:app --port 8000`.
 
-En `mode: live`, il n'y a pas de simulateur ; les événements arrivent sur `POST /api/events`. En `mode: demo`, le bloc
-`sensors` est ignoré (le simulateur fournit les capteurs), tandis que les zones et les réglages d'alerte sont lus dans le fichier.
+En `mode: live`, il n'y a pas de simulateur ; les événements arrivent sur `POST /api/events`. En `mode: demo`, les blocs
+`sensors` et `zones` sont vérifiés mais pas utilisés : le simulateur fournit les capteurs, et les zones sont déduites de ses
+radars (voir [carte et couverture](map-and-coverage.md)). Les réglages d'alerte sont lus dans le fichier dans les deux modes.
 
-La configuration est validée au démarrage : un type de capteur inconnu, des identifiants en double, une portée négative, des
-zones manquantes ou l'absence de radar (sans deux capteurs de relèvement) produisent une erreur claire plutôt qu'une panne
+La configuration est validée au démarrage : un type de capteur inconnu, des identifiants en double, une portée négative et, en mode réel,
+des zones manquantes ou l'absence de radar (sans deux capteurs de relèvement) produisent une erreur claire plutôt qu'une panne
 silencieuse. Il en va de même pour un champ inconnu (faute de frappe ; le message propose le nom le plus proche), une clé (ou une
 fusion YAML `<<`) répétée dans un même bloc, NaN ou l'infini, et un `center` de zone qui n'a pas exactement deux nombres. Un fichier contenant des champs
 inconnus, que les versions précédentes ignoraient, doit être nettoyé avant la mise à jour.

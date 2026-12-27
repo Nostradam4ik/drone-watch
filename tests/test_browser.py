@@ -305,12 +305,55 @@ def test_track_table_is_sorted_by_threat_and_friend_level_is_dimmed(dash):
     assert friend_level.evaluate("el => getComputedStyle(el).opacity") == "0.55"
 
 
+def test_negative_altitude_is_flagged_on_map_and_table(dash):
+    dash.push(dash.state(tracks=[track(1, z=-52.0)]))
+    label = """async () => {
+        const {S} = await import("/static/app/core.js");
+        return S.map?.getLayer("tracks-hit")
+          ? S.map.queryRenderedFeatures({layers: ["tracks-hit"]})[0]?.properties.label : null;
+    }"""
+    deadline = time.time() + 20
+    while not (text := dash.page.evaluate(label)):
+        assert time.time() < deadline
+        dash.page.wait_for_timeout(100)
+    assert "?" in text and "-52" not in text
+    dash.page.locator("#tbody tr").first.click()
+    expect(dash.page.locator(".dossier .maplibregl-popup-content")).to_contain_text("52 м нижче рівня землі")
+    expect(dash.page.locator('#tbody tr[data-id="1"] td').nth(4)).to_have_text("?")
+
+
+def test_altitude_display_tolerance(dash):
+    dash.push(dash.state(tracks=[track(1, z=-0.1), track(2, z=-0.5), track(3, z=-0.6)]))
+    for i, value in enumerate(["0", "0", "?"], 1):
+        cell = dash.page.locator(f'#tbody tr[data-id="{i}"] td').nth(4)
+        expect(cell).to_have_text(value, timeout=1500)
+    assert "0.6 м нижче" in (cell.get_attribute("title") or "")
+
+
 def test_unmeasured_altitude_is_shown_as_a_dash_not_as_assumed_metres(dash):
     dash.push(dash.state(tracks=[track(1, z=60.0, alt_known=False), track(2, z=83.4)]))
     unknown = dash.page.locator('#tbody tr[data-id="1"] td').nth(4)
     expect(unknown).to_have_text("—")
     assert "висоту не виміряно" in (unknown.get_attribute("title") or "")
     expect(dash.page.locator('#tbody tr[data-id="2"] td').nth(4)).to_have_text("83")
+
+
+def test_overload_counts_recent_cuts_and_clears(dash):
+    chip = dash.page.locator("#overload")
+    frame = dash.state()
+    dash.push(frame)
+    frame["stats"]["bearings_truncated"] = 7
+    dash.push(frame)
+    expect(chip).to_have_text("Перевантаження: пеленгів 7", timeout=2500)
+    frame["stats"].update(events_dropped=2, tracks_capped=1, bearings_truncated=10)
+    dash.push(frame)
+    expect(chip).to_have_text("Перевантаження: подій 2, треків 1, пеленгів 10")
+    dash.push(frame)
+    dash.page.wait_for_timeout(600)
+    expect(chip).to_be_visible()
+    expect(chip).to_be_hidden(timeout=12000)
+    dash.push(dash.state())
+    expect(chip).to_be_hidden()
 
 
 def test_the_map_draws_a_track(dash):
@@ -979,7 +1022,12 @@ def test_nothing_in_ukrainian_is_left_on_screen_in_english_and_french(server, br
     ctx, d = open_in(server, browser, locale)
     page = d.page
     frame = server_made_frame(d)
+    d.push(d.state())
+    frame["stats"]["bearings_truncated"] = 7
     d.push(frame)
+    expected_badge = ("Overload, dropped: events: 5, tracks: 1, bearings: 7" if lang == "en"
+                      else "Surcharge, rejets : événements : 5, pistes : 1, relèvements : 7")
+    expect(page.locator("#overload")).to_have_text(expected_badge)
     expect(page.locator("#alerts .alert").first).to_be_visible()
     page.locator("#legend-toggle").click()
     tab(page, "sensors")

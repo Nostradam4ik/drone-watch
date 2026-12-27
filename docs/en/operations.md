@@ -541,7 +541,7 @@ thread and the scan loop. Events are validated outside the lock, and a batch ent
 The buffer is bounded: `max_events_per_sensor_scan` events per sensor per scan (default 150), `max_tracks` tracks (200), at most
 30 bearings per sensor per scan go into triangulation, and one `POST /api/events` holds at most 1000 events (otherwise 422).
 Events above the caps are dropped and counted (`stats.events_dropped`, `tracks_capped`, `bearings_truncated`), and the dashboard
-shows an overload badge. A failed write of a scan to the database is counted in `stats.write_errors` and logged.
+shows losses by category over the last ten seconds. The first live frame sets the baseline. The badge clears ten seconds after the last increase. A failed write of a scan to the database is counted in `stats.write_errors` and logged.
 
 **Full or locked SQLite disk.** Scanning goes on and the screen keeps updating. New alerts stay on screen without a number and wait
 in memory (the newest 200), then are written once the database accepts writes again; `/api/health` reports `storage.ok: false`
@@ -722,3 +722,7 @@ by Göksel Keskin, Olivier Duriez, Pedro Lacerda, Andrea Flack and Mate Nagy.
 Both releases use [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 The manifest lists upstream references. Paths were selected, converted to local metres where needed,
 cropped, rotated or translated as described above.
+
+## Slow WebSocket clients
+
+Scans continue while a client receives a state frame. Intermediate frames for that client are skipped during the send. After one second the server drops a stalled connection.

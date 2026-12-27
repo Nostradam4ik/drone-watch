@@ -2,7 +2,7 @@
 // Система координат датчиків — метри (схід, північ) від точки (0, 0). cfg.origin каже, де ця точка лежить на Землі.
 import { serverText, t } from "./i18n.js";
 import { frameFor } from "./geo.js";
-import { COLORS, LOST_SHORT, S, SIDE, sensorState, trails } from "./core.js";
+import { altText, COLORS, LOST_SHORT, S, SIDE, sensorState, trails } from "./core.js";
 import { select } from "./dossier.js";
 import { addSensor, scheduleCoverage, setupSensorEditing } from "./editor.js";
 
@@ -266,7 +266,7 @@ function drawTracks(now) {
     id: trk.id, prio: trk.id === S.selected ? 0 : trk.diving ? 1 : trk.level === "CRITICAL" ? 2 : trk.level === "WARNING" ? 3 : 4,
     color: (SIDE[trk.side] || SIDE.unknown).color, opacity: trk.coasting ? 0.4 : 1, selected: trk.id === S.selected,
     halo: trk.diving ? COLORS.CRITICAL : COLORS[trk.level], haloW: trk.diving ? 4.5 : trk.level === "CRITICAL" ? 3.5 : trk.level === "WARNING" ? 2 : 0,
-    label: "#" + trk.id + (trk.coasting ? " ?" : "") + (trk.model_name ? " · " + shortName(trk) : "") + (trk.alt_known === false ? "" : " · " + Math.round(trk.z) + " " + t("unit.m")) + (trk.diving ? " ↓" : "")   // "↓" (U+2193) є у збережених діапазонах шрифту; "⬇" ні, а помилка гліфа ламає весь шар підписів,
+    label: "#" + trk.id + (trk.coasting ? " ?" : "") + (trk.model_name ? " · " + shortName(trk) : "") + (trk.alt_known === false ? "" : " · " + altText(trk) + " " + t("unit.m")) + (trk.diving ? " ↓" : "")   // "↓" (U+2193) є у збережених діапазонах шрифту; "⬇" ні, а помилка гліфа ламає весь шар підписів,
   })));
   set("stalks", tracks.filter(trk => !trk.coasting && trk.alt_known !== false && trk.z > 1).flatMap(trk => {
     const color = (SIDE[trk.side] || SIDE.unknown).color, ring = half => [[-half, -half], [half, -half], [half, half], [-half, half], [-half, -half]]
