@@ -17,11 +17,13 @@ import gzip
 import json
 import math
 import sys
+import tempfile
 import threading
 import urllib.error
 import urllib.request
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from itertools import batched
 from pathlib import Path
 from typing import Any
 
@@ -62,14 +64,16 @@ class RangeSource:
         self.cache: dict[tuple[int, int], bytes] = {}
         self.lock = threading.Lock()
 
-    def get(self, offset: int, length: int) -> bytes:
+    def get(self, offset: int, length: int, *, cache: bool = False) -> bytes:
+        if not cache:
+            return self._fetch(offset, length)
         key = (offset, length)
         with self.lock:
             hit = self.cache.get(key)
         if hit is not None:
             return hit
         data = self._fetch(offset, length)
-        if length <= 4_000_000:   # каталоги й заголовок; самі тайли кешувати ні до чого
+        if length <= 4_000_000:
             with self.lock:
                 self.cache[key] = data
         return data
@@ -122,7 +126,7 @@ def build(source_url: str, out: Path, box: tuple[float, float, float, float], mi
         tile_id = zxy_to_tileid(*zxy)
         offset, length = header["root_offset"], header["root_length"]
         for _ in range(4):
-            entry = find_tile(deserialize_directory(src.get(offset, length)), tile_id)   # deserialize_directory сама розпаковує gzip
+            entry = find_tile(deserialize_directory(src.get(offset, length, cache=True)), tile_id)
             if entry is None:
                 return None
             if entry.run_length == 0:   # посилання на листовий каталог
@@ -133,17 +137,8 @@ def build(source_url: str, out: Path, box: tuple[float, float, float, float], mi
 
     wanted = tiles_in_bbox(box, min_zoom, max_zoom)
     progress(f"тайлів у межах: {len(wanted)}; джерело: {source_url}")
-    found: list[tuple[int, bytes]] = []
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        for i, res in enumerate(pool.map(read_tile, wanted), 1):
-            if res is not None:
-                found.append(res)
-            if i % 200 == 0 or i == len(wanted):
-                progress(f"  {i}/{len(wanted)}")
-    if not found:
-        raise SystemExit("у цій ділянці немає тайлів")
-    found.sort(key=lambda t: t[0])   # PMTiles вимагає тайли в порядку Гільберта
-
+    # Сортуємо координати до завантаження: тайли відразу пишемо в порядку Гільберта.
+    wanted.sort(key=lambda xyz: zxy_to_tileid(*xyz))
     out.parent.mkdir(parents=True, exist_ok=True)
     new_header: dict[str, Any] = {
         "version": 3, "tile_type": TileType.MVT, "tile_compression": header["tile_compression"],
@@ -153,12 +148,29 @@ def build(source_url: str, out: Path, box: tuple[float, float, float, float], mi
         "center_lat_e7": int((box[1] + box[3]) / 2 * 1e7),
     }
     metadata["description"] = "Вирізка для dronewatch (dronewatch-mapbuild)"
-    with out.open("wb") as f:
-        writer = Writer(f)
-        for tile_id, data in found:
-            writer.write_tile(tile_id, data)
-        writer.finalize(new_header, metadata)
-    return len(found)
+    found = processed = 0
+    with tempfile.TemporaryDirectory(dir=out.parent) as work:
+        staging = Path(work) / "map.pmtiles"
+        with staging.open("wb") as f, ThreadPoolExecutor(max_workers=workers) as pool:
+            writer = Writer(f)
+            try:
+                # На Python 3.12 map ставить у чергу весь вхід, тож обмежуємо розмір пачки.
+                for batch in batched(wanted, 2 * workers):
+                    for result in pool.map(read_tile, batch):
+                        if result is not None:
+                            writer.write_tile(*result)
+                            found += 1
+                        processed += 1
+                        if processed % 200 == 0 or processed == len(wanted):
+                            progress(f"  {processed}/{len(wanted)}")
+                if not found:
+                    raise SystemExit("у цій ділянці немає тайлів")
+                writer.finalize(new_header, metadata)
+            finally:
+                writer.tile_f.close()
+        staging.replace(out)
+    return found
+
 
 
 def main(argv: list[str] | None = None) -> None:

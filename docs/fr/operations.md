@@ -150,6 +150,7 @@ secours voit le flux directement. Le moteur accepte chaque événement deux fois
 alertes en trop, vérifié par `tests/test_dual_broker.py`), mais les deux brokers doivent recevoir les **mêmes** mesures : un
 capteur publie une mesure vers deux brokers au lieu d'en faire deux indépendantes. L'émulateur (`--mqtt`) n'envoie qu'à un
 broker : deux processus produiraient des bruits différents sous un même `sensor_id` et ne permettent pas de tester les doublons.
+Si l’envoi HTTP ou MQTT échoue pour un capteur, l’émulateur essaie les autres capteurs du balayage. Une réponse HTTP 401 arrête l’émulateur pour permettre la correction de la clé.
 
 Étapes complètes : [guide du cluster HA](../../deploy/ha-cluster/README.fr.md). Il n'a été testé que sur une seule machine,
 pas sur de vrais serveurs.
@@ -397,7 +398,9 @@ interpolation linéaire entre les points ; un trou plus long que `--max-gap` (5 
 `"kind"` indique que l'objet n'est pas un drone (`"bird"`, `"car"` ; par défaut `"drone"`) : ce n'est pas une cible pour les
 métriques, seulement une cause connue de fausses pistes et d'alertes. `--truth-offset` corrige le décalage d'horloge. Pour un
 enregistrement sans heartbeats : `--synthetic-heartbeat`. `dronewatch-gps2truth` convertit un journal GPS en CSV vers ce format.
-L'outil d'évaluation n'applique pas le relief. `--no-drones` remplace la vérité terrain pour un enregistrement où aucun drone n'a
+Avec une configuration réelle (`--config`), l’évaluation utilise `map.dem` et l’origine configurée. En démo ou sans fichier, le sol est plat.
+Le rapport JSON indique `terrain` et `terrain_error`. Si la grille est illisible ou ne couvre pas les capteurs, le rapport texte affiche aussi un avertissement.
+`--no-drones` remplace la vérité terrain pour un enregistrement où aucun drone n'a
 volé : chaque alerte y est alors fausse.
 
 **Métriques** (avec vérité terrain) : OSPA (`--cutoff` c, `-p` ; composantes de position et de cardinalité séparées), RMSE,
@@ -596,6 +599,11 @@ calculés une fois par couple piste-capteur, et toute la ligne de coûts en une 
 **Mesurez un balayage sur le matériel cible** avant de relever les plafonds : `dronewatch-bench --config deploy/config.yaml`
 exécute le pire afflux (détections aléatoires de tous les capteurs, au triple du plafond) et indique si le balayage tient dans
 `scan_dt` (code de sortie 1 sinon). `dronewatch-bench --sweep` affiche la durée du balayage selon les plafonds.
+
+**Journaux des conteneurs.** Chaque service des fichiers compose garde au plus 5 fichiers de journal de 10 Mo (pilote `json-file`) :
+un conteneur bavard ne peut donc pas remplir le disque. Les lignes plus anciennes sont perdues : pour les garder plus longtemps,
+envoyez-les vers une autre machine. La limite vaut pour les conteneurs créés après la mise à jour : lancez `docker compose up -d`
+avec les nouveaux fichiers, un simple redémarrage garde l'ancien réglage.
 
 ## Assistant IA de l'opérateur
 

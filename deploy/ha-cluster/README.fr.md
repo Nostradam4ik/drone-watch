@@ -184,7 +184,9 @@ est récente (`BACKUP_MAX_AGE_H`) et bonne. Après un trou, refaites une sauvega
 sont pas atteignables depuis les anciennes. Dès qu'une bonne sauvegarde de base commence après le trou, la vérification repasse au
 vert et se contente de le signaler. Après des bascules, la vérification suit le chemin de restauration à travers toutes les timelines : les
 segments écrits par l'ancien leader après une bascule ne masquent donc pas un trou (sauf si la dernière bascule a été archivée par
-une version antérieure). Avec `BACKUP_WAL=1`, le signal « vivant » (heartbeat) n'est envoyé que si l'export et la
+une version antérieure). Une sauvegarde de base prise sur l'ancien leader après la bascule ne peut pas atteindre la nouvelle
+timeline : la vérification échoue et demande une nouvelle sauvegarde de base depuis le leader actuel. Pour celles faites
+par une version antérieure, la fin exacte est inconnue : une copie terminée dans le segment même de la bascule peut passer inaperçue. Avec `BACKUP_WAL=1`, le signal « vivant » (heartbeat) n'est envoyé que si l'export et la
 sauvegarde de base d'un même cycle programmé ont tous deux réussi.
 
 **Ce qu'un redémarrage peut perdre.** Le cluster considère un segment comme livré dès que le récepteur l'a reçu, avant son
