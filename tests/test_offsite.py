@@ -410,6 +410,32 @@ def test_pull_between_two_local_directories(dirs):
     assert offsite.pull(fetch, out, now=NOW) == []
 
 
+@pytest.mark.skipif(not shutil.which("rsync"), reason="немає rsync")
+def test_a_pruned_copy_is_not_transferred_again(dirs, tmp_path):
+    source, out = dirs
+    gone, kept = put(source, 1), put(source, 2)
+    out.mkdir(exist_ok=True)
+    (out / offsite.PRUNED).write_text(gone + "\n*\n", encoding="utf-8")   # зайвий рядок не має стати правилом
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    offsite.rsync_fetch(str(source), out, ssh_key=None, known_hosts=None, ssh_port=22, max_size=1000)(staging)
+    assert sorted(p.name for p in staging.iterdir()) == [kept, kept + ".json"]
+
+
+@pytest.mark.skipif(not shutil.which("rsync"), reason="немає rsync")
+def test_a_flood_of_pruned_names_does_not_break_the_pull(dirs, tmp_path):
+    """Зламане джерело наслало десятки тисяч фальшивих копій, і їх стерто за віком: командний рядок має межу, забір мусить жити."""
+    source, out = dirs
+    gone, kept = put(source, 1), put(source, 2)
+    out.mkdir(exist_ok=True)
+    flood = [f"dronewatch-20250101T{i:012d}Z.dump.age" for i in range(60_000)]
+    (out / offsite.PRUNED).write_text("\n".join([*flood, gone]) + "\n", encoding="utf-8")
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    offsite.rsync_fetch(str(source), out, ssh_key=None, known_hosts=None, ssh_port=22, max_size=1000)(staging)
+    assert sorted(p.name for p in staging.iterdir()) == [kept, kept + ".json"]   # щойно стерте (кінець списку) не йде
+
+
 # ---------- дрібниці з фінальної перевірки ----------
 def test_one_unreadable_file_does_not_stop_the_others(dirs, monkeypatch):
     source, out = dirs

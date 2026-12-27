@@ -29,6 +29,7 @@ HELD_BACK = f"стирання зупинено після довгої пере
 PRUNED = "pruned.txt"   # назви стертих за віком: те саме джерело не сміє повернути їх як нові
 DAY_S = 86400.0
 TAIL_DAYS = 365   # скільки живе перша копія місяця
+MAX_RULES = 5000   # стільки назв стертого передається rsync правилами: командний рядок має межу
 SKEW_S = 300      # дозволене розходження годинника з уже записаним часом отримання
 FETCH_TIMEOUT_S = 6 * 3600   # уся передача; --timeout rsync ловить лише повну тишу
 
@@ -55,11 +56,20 @@ def pull_lock(out: Path) -> Iterator[None]:
         yield
 
 
+def pruned_rules(path: Path, name: re.Pattern[str], tail: str) -> list[str]:
+    """Правила rsync «не надсилати» для назв зі списку стертого. Лише MAX_RULES останніх: список росте від того, що надсилало
+    джерело, і без межі фальшиві назви зробили б командний рядок задовгим, а кожен забір збоєм. Решту відкине сам забір."""
+    names = path.read_text(encoding="utf-8").split() if path.exists() else []
+    return [f"--exclude=/{n}{tail}" for n in [n for n in names if name.fullmatch(n)][-MAX_RULES:]]
+
+
 def rsync_args(source: str, staging: Path, held: Path, *, ssh_key: Path | None, known_hosts: Path | None, ssh_port: int,
                max_size: int) -> list[str]:
     """Лише нові чи змінені файли копій. Без --links і --delete: посилання не переносяться, на боці джерела нічого не чіпається."""
     args = ["rsync", "--recursive", "--times", f"--compare-dest={held.resolve()}", f"--max-size={max_size}", "--timeout=300",
             "--chmod=F600",
+            # стерте за віком: --compare-dest знає лише те, що тут є, і без цього джерело надсилало б його щоразу знову
+            *pruned_rules(held / PRUNED, NAME, "*"),
             "--exclude=*/", "--include=dronewatch-*.dump.age", "--include=dronewatch-*.dump.age.json", "--exclude=*"]
     if ssh_key is not None:
         args += ["-e", shlex.join(["ssh", "-p", str(ssh_port), "-i", str(ssh_key), "-o", f"UserKnownHostsFile={known_hosts}",
