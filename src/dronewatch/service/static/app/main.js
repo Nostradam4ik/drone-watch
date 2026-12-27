@@ -100,6 +100,11 @@ listenPanels(d => {
   } else if (Number.isInteger(d.replay) && d.replay > 0) startReplay(d.replay);
 });
 
+document.getElementById("header-details").addEventListener("click", e => {
+  const button = e.currentTarget;
+  button.setAttribute("aria-expanded", String(button.getAttribute("aria-expanded") !== "true"));
+});
+
 document.getElementById("logout").addEventListener("click", async () => {
   forgetChat();
   await fetch("/api/logout", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: "{}" });
