@@ -106,8 +106,12 @@ pistes ni alertes en trop).
 - Mots de passe uniquement avec `A-Za-z0-9_.-` (ils vont dans les configurations sans guillemets ; l'entrypoint refuse les autres
   caractères).
 - `CHANGE_ME` de `env.example` est public : les conteneurs et le service refusent de démarrer avec. Si un cluster en service l'utilise,
-  changez les mots de passe avant la mise à jour : `ALTER ROLE ... PASSWORD` pour chaque rôle PostgreSQL, `mosquitto/passwd` pour le
-  broker et, pour Redis, aussi `redis.conf` et `sentinel.conf` dans les volumes `/data`, écrits une seule fois.
+  changez les mots de passe avant la mise à jour : `ALTER ROLE ... PASSWORD` pour chaque rôle PostgreSQL et `mosquitto/passwd` pour
+  le broker. Redis et Sentinel gardent le mot de passe dans `/data/redis.conf` et `/data/sentinel.conf`, écrits une seule fois, et
+  Redis y ajoute son empreinte (`user default`), qui reste valable si vous ne modifiez que `requirepass`. Mettez donc le nouveau mot
+  de passe dans chaque `.env`, arrêtez **tous** les conteneurs Redis et Sentinel, supprimez les deux fichiers sur chaque machine,
+  puis redémarrez : les fichiers sont recréés avec le premier master de la configuration. Redis ne contient que les sessions et les
+  limites de connexion : chacun devra se reconnecter.
 
 ## Sauvegardes
 

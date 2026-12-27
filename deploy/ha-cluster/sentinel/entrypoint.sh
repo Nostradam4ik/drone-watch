@@ -12,6 +12,14 @@ case "$REDIS_PASSWORD" in
 esac
 MASTER="${REDIS_MASTER_NAME:-dw}"
 
+# Файл у томі пишеться один раз, тож новий пароль у .env його не міняє. Redis при перезаписі додає ще й sha256 пароля (рядок
+# user default), і він діє навіть після зміни requirepass: шукаємо і заповнювач, і його хеш. Не прочитали файл: теж відмова.
+if [ -s /data/sentinel.conf ]; then
+    rc=0
+    grep -q -e CHANGE_ME -e 442cbf3fdf0f24777036e660c32d6e4b5f7621231bff2754673c5a188a2f614a /data/sentinel.conf || rc=$?
+    [ "$rc" -eq 1 ] || { echo "sentinel: у збереженому /data/sentinel.conf пароль-заповнювач CHANGE_ME (або файл не читається): див. README, зміна паролів" >&2; exit 1; }
+fi
+
 install -d -m 0700 -o redis -g redis /tmp/tls /data
 for f in redis.crt redis.key ca.crt; do
     install -m 0600 -o redis -g redis "/certs/$f" "/tmp/tls/$f"
