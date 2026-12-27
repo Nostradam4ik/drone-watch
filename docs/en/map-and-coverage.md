@@ -283,6 +283,7 @@ horizon, as installed: no datasheet says where the beam points). Above or below 
 narrow beam there is a cone above it where a drone is not seen: with a 20° beam pointing at the horizon, a drone at 120 m is
 above the beam closer than about 680 m, at 60 m closer than about 340 m. Tilting the beam up shrinks the cone but opens a gap
 under the beam for low drones far away.
+The emulator uses the sensor mounting height for radar range and elevation and for sound travel time. Missing heights default to zero.
 
 From the datasheets: IRIS 60°, EchoGuard 80°, Blighter A400 20° (W20S antennas, standard; also 30° extended, or M10S 10° or
 15°: set `vfov_deg` to match). Generic radars have no limit (180°). In the editor a radar with a limited beam gets a tilt field

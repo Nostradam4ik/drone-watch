@@ -307,6 +307,7 @@ au-dessous du faisceau, il ne voit rien. Près d'un radar à faisceau étroit, i
 n'est pas vu : avec un faisceau de 20° pointé sur l'horizon, un drone à 120 m est au-dessus du faisceau à moins d'environ
 680 m, à 60 m à moins d'environ 340 m. Incliner le faisceau vers le haut réduit le cône mais ouvre un trou sous le faisceau
 pour les drones bas et lointains.
+L’émulateur tient compte de la hauteur du capteur pour la distance et l’élévation radar ainsi que pour le temps de propagation du son. Sans hauteur indiquée, il utilise zéro.
 
 D'après les fiches : IRIS 60°, EchoGuard 80°, Blighter A400 20° (antennes W20S, standard ; aussi 30° étendu, ou M10S 10° ou
 15° : réglez `vfov_deg` en conséquence). Les radars génériques n'ont pas de limite (180°). Dans l'éditeur, un radar à faisceau
