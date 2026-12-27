@@ -65,6 +65,7 @@ def test_every_language_has_the_same_keys_and_placeholders(code):
 
 def test_every_key_used_in_the_page_exists_and_none_is_dead():
     known, used = set(lang("en")["ui"]), used_keys()
+    used.update(re.findall(r'ui_text\(lang, "([a-z0-9_.]+)"', Path(agent.__file__).read_text(encoding="utf-8")))
     assert sorted(used - known) == []
     # «мертвий» ключ це той, якого нема в коді жодним рядком: назву можуть передавати в помічник (row("dossier.speed", ...))
     quoted = {m for text in code_files().values() for m in re.findall(r"\"([a-z0-9_.]+)\"", text)}

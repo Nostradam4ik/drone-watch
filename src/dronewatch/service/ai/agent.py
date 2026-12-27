@@ -4,6 +4,7 @@ import json
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
+from dronewatch.service.ai.localize import ui_text
 from dronewatch.service.ai.tools import TOOL_SCHEMAS, call_tool
 
 if TYPE_CHECKING:
@@ -51,8 +52,7 @@ def ask(question: str, *, llm: "MistralClient", rt: "Runtime", index: "IncidentI
             for c in result.tool_calls]})
         for call in result.tool_calls:
             if len(trace) >= MAX_TOOL_CALLS_PER_ASK:
-                return AgentAnswer(answer="Забагато звернень до інструментів за один запит, спробуйте уточнити питання.",
-                                   tool_calls=trace)
+                return AgentAnswer(answer=ui_text(lang, "ai.tool_limit"), tool_calls=trace)
             trace.append({"name": call.name, "args": call.args})
             # args — вихід LLM, тобто недовірений вхід: будь-яка помилка самого тулу (хибний тип/відсутній
             # обов'язковий параметр, збій БД) стає текстом помилки для моделі, а не падає з ask() назовні.
@@ -61,4 +61,4 @@ def ask(question: str, *, llm: "MistralClient", rt: "Runtime", index: "IncidentI
             except Exception as e:
                 tool_result = {"error": f"інструмент {call.name} не спрацював: {e}"}
             messages.append({"role": "tool", "tool_call_id": call.id, "content": json.dumps(tool_result, ensure_ascii=False)})
-    return AgentAnswer(answer="Не вдалося сформувати відповідь за відведену кількість кроків.", tool_calls=trace)
+    return AgentAnswer(answer=ui_text(lang, "ai.step_limit"), tool_calls=trace)
