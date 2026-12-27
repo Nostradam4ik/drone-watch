@@ -7,7 +7,7 @@ for v in CLUSTER_SCOPE NODE_NAME NODE_IP A_IP B_IP W_IP PG_SUPERUSER_PASSWORD PG
     eval "[ -n \"\${$v:-}\" ]" || { echo "patroni: змінна $v не задана" >&2; exit 1; }
 done
 for v in PG_SUPERUSER_PASSWORD PG_REPLICATION_PASSWORD DW_OWNER_PASSWORD DW_APP_PASSWORD DW_BACKUP_PASSWORD DW_WALRECV_PASSWORD; do
-    eval "val=\${$v:-}"
+    val=""; eval "val=\${$v:-}"
     case "$val" in *CHANGE_ME*) echo "patroni: $v це заповнювач CHANGE_ME з env.example, він публічний: задайте свій пароль" >&2; exit 1 ;; esac
 done
 case "$PG_SUPERUSER_PASSWORD$PG_REPLICATION_PASSWORD" in
