@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from dronewatch.fusion.models import Sensor
-from dronewatch.service import config
+from dronewatch.service import config, evaluate
 from dronewatch.service.app import build_runtime
 from dronewatch.service.engine import Engine, Zone
 from dronewatch.service.terrain import GroundFrame
@@ -139,7 +139,18 @@ def test_live_service_gives_terrain_to_the_tracker_but_demo_does_not(tmp_path):
                          sensors=[config.SensorCfg(id="radar1", type="radar", position=[-500, 0, 2], max_range=1500)],
                          zones=[config.ZoneCfg(name="z", radius_m=600, level="WARNING")],
                          dashboard=config.DashboardCfg(auth="disabled"))
-    assert build_runtime(live).engine.config()["terrain"] is True
+    runtime = build_runtime(live)
+    assert runtime.engine.config()["terrain"] is True
+    offline = evaluate.engine_for(config.build_sensors(live), Clock(), scan_dt=live.scan_dt, cfg=live)
+    assert offline.tracker.sensors["radar1"].pos[2] == pytest.approx(runtime.engine.tracker.sensors["radar1"].pos[2])
+    assert offline.config()["terrain"] is True
+    offline.close()
+    runtime.engine.close()
+    dem.write_bytes(b"bad")
+    report = evaluate.evaluate_files([{"sensor_id": "radar1", "ts": 1.0, "heartbeat": True}], None,
+                                     sensors=config.build_sensors(live), cfg=live)
+    assert not report["terrain"] and report["terrain_error"]
+    assert "рельєф не враховано" in evaluate.format_report(report)
     demo = config.Config(mode="demo", origin=config.OriginCfg(lat=ORIGIN[0], lon=ORIGIN[1]), map=m)
     assert build_runtime(demo).engine.config()["terrain"] is False   # симулятор живе на пласкій землі
 

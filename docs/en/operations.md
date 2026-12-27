@@ -142,6 +142,7 @@ standby sees the stream directly. The engine accepts every event twice without h
 covered by `tests/test_dual_broker.py`), but both brokers must receive the **same** measurements: a sensor publishes one
 measurement to two brokers rather than making two independent ones. The emulator (`--mqtt`) sends to a single broker, so two
 emulator processes would produce different noise under one `sensor_id` and cannot be used to test duplicates.
+If a sensor batch fails to send over HTTP or MQTT, the emulator still tries the other sensors in the scan. HTTP 401 stops the emulator so the operator can correct the key.
 
 Full deployment steps: [HA cluster guide](../../deploy/ha-cluster/README.md). It has been rehearsed on one
 machine, not on real servers.
@@ -375,7 +376,8 @@ dronewatch-eval run --events day.jsonl --no-drones --config deploy/config.yaml  
 interpolation between samples; a gap longer than `--max-gap` (5 s) makes the target inactive. An optional `"kind"` says the
 object is not a drone (`"bird"`, `"car"`; default `"drone"`): it is not a target for the metrics, only a known cause of false
 tracks and alarms. `--truth-offset` corrects clock offset. For recordings without heartbeats: `--synthetic-heartbeat`.
-`dronewatch-gps2truth` converts a CSV GPS log into the ground-truth format. The evaluation tool does not apply terrain.
+`dronewatch-gps2truth` converts a CSV GPS log into the ground-truth format. With a live `--config`, evaluation uses `map.dem` and the configured origin. Demo and missing files use flat ground.
+The JSON report records `terrain` and `terrain_error`. An unreadable or out-of-coverage grid also produces a warning in the text report.
 `--no-drones` replaces ground truth for a recording in which no drone flew: then every alarm is false.
 
 **Metrics** (with ground truth): OSPA (`--cutoff` c, `-p`; position and cardinality parts separately), RMSE, missed targets,
