@@ -67,7 +67,7 @@ export function esc(s) { return String(s).replace(/[&<>"']/g, c => ({ "&": "&amp
 // екранується через esc(), і лише тоді controlled-регексом додаються свої ж безпечні теги — вхід моделі
 // ніколи не потрапляє в розмітку як є.
 // Висоту міряє лише радар: трек із самих пеленгів має умовні 60 м трекера, а не виміряні (alt_known від сервера)
-export const altText = trk => trk.alt_known === false ? "—" : String(Math.round(trk.z));
+export const altText = trk => trk.alt_known === false ? "—" : trk.z < 0 ? "?" : String(Math.round(trk.z));
 export function mdLite(s) { return esc(s).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>").replace(/\n/g, "<br>"); }
 
 

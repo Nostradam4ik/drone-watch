@@ -305,6 +305,23 @@ def test_track_table_is_sorted_by_threat_and_friend_level_is_dimmed(dash):
     assert friend_level.evaluate("el => getComputedStyle(el).opacity") == "0.55"
 
 
+def test_negative_altitude_is_flagged_on_map_and_table(dash):
+    dash.push(dash.state(tracks=[track(1, z=-52.0)]))
+    label = """async () => {
+        const {S} = await import("/static/app/core.js");
+        return S.map?.getLayer("tracks-hit")
+          ? S.map.queryRenderedFeatures({layers: ["tracks-hit"]})[0]?.properties.label : null;
+    }"""
+    deadline = time.time() + 20
+    while not (text := dash.page.evaluate(label)):
+        assert time.time() < deadline
+        dash.page.wait_for_timeout(100)
+    assert "?" in text and "-52" not in text
+    dash.page.locator("#tbody tr").first.click()
+    expect(dash.page.locator(".dossier .maplibregl-popup-content")).to_contain_text("52 м нижче рівня землі")
+    expect(dash.page.locator('#tbody tr[data-id="1"] td').nth(4)).to_have_text("?")
+
+
 def test_unmeasured_altitude_is_shown_as_a_dash_not_as_assumed_metres(dash):
     dash.push(dash.state(tracks=[track(1, z=60.0, alt_known=False), track(2, z=83.4)]))
     unknown = dash.page.locator('#tbody tr[data-id="1"] td').nth(4)

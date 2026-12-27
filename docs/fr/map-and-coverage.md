@@ -349,3 +349,7 @@ cibles manquées passent de 52,0 à 53,6 % (40 passes, à la limite de la signif
 
 Types : radar longue portée (3000 m, précision grossière), moyen (1500 m), courte portée (800 m, précis), détecteur RF,
 acoustique.
+
+## Hauteurs estimées négatives
+
+Un point d’interrogation dans le champ de hauteur signale une estimation sous le sol. La fiche de la piste indique de combien elle est inférieure au niveau du sol. Ce signalement ne modifie ni le suivi ni les alertes.
