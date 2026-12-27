@@ -291,6 +291,36 @@ def test_a_work_folder_open_to_others_is_refused(src):
     src.run()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="права POSIX")
+def test_folders_above_the_work_folder_are_checked_too(src, tmp_path):
+    """Хто може перейменувати будь-який каталог на шляху, той підсуне свій файл під назвою нашої копії."""
+    outer = tmp_path / "outer"
+    src.work = outer / "middle" / "work"
+    src.work.mkdir(parents=True)
+    src.run()
+    outer.chmod(0o777)
+    with pytest.raises(backup.BackupError, match=f"{outer} "):
+        src.run()
+    outer.chmod(0o1777)
+    src.run()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="права POSIX")
+def test_a_link_planted_after_the_path_was_resolved_is_refused(src, tmp_path, monkeypatch):
+    real = Path.resolve
+
+    def then_swap(self, *args, **kw):
+        path = real(self, *args, **kw)
+        if self == src.work and not src.work.is_symlink():
+            src.work.rename(tmp_path / "moved")
+            src.work.symlink_to(tmp_path / "moved")
+        return path
+
+    monkeypatch.setattr(Path, "resolve", then_swap)
+    with pytest.raises(backup.BackupError, match="можуть писати інші"):
+        src.run()
+
+
 def test_a_copy_that_could_not_be_removed_is_removed_next_time(src, monkeypatch):
     """Windows не дає стерти файл, поки його хтось читає (антивірус). Без замка цей залишок уже ніхто б не впізнав."""
     area = work_area(src)
