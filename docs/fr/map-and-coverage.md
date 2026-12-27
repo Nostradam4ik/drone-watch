@@ -153,6 +153,8 @@ arbres et les bois étaient opaques. Le fichier est généré à partir de la m�
 dronewatch-trees --pmtiles data/map/paris.pmtiles --out data/map/trees.npz   # ~8 Mo pour Paris
 ```
 
+Si l’extraction des arbres échoue à la lecture de l’archive, le message indique le fichier et, pour une tuile endommagée, ses coordonnées. Le fichier d’arbres existant reste intact.
+
 C'est un **pire cas fondé sur des hypothèses, pas des données d'obstacles**. La carte ne connaît que l'emplacement des arbres
 et le contour des bois. Hypothèses : même hauteur `map.tree_height_m` (12 m) pour tous, un arbre isolé occupe environ 5×5 m,
 les bois sont pleins (clairières ignorées). Un signal peut traverser en partie le feuillage, ce que le modèle ignore. Les

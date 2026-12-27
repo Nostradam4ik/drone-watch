@@ -141,6 +141,8 @@ solid. The file is built from the same offline map:
 dronewatch-trees --pmtiles data/map/paris.pmtiles --out data/map/trees.npz   # ~8 MB for Paris
 ```
 
+If the tree extractor cannot read the archive, it reports the file and, for a damaged tile, its coordinates. A read failure leaves the existing tree file untouched.
+
 This is a **worst case built on assumptions, not obstacle data**. The map only knows where trees stand and the outlines of
 woods. Assumed: the same height `map.tree_height_m` (12 m) for all, a single tree occupies about 5×5 m, woods are solid
 (clearings ignored). A signal may partly pass through foliage, which the model does not know. Scrub is not counted; neither are
