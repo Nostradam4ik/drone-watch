@@ -600,6 +600,11 @@ calculés une fois par couple piste-capteur, et toute la ligne de coûts en une 
 exécute le pire afflux (détections aléatoires de tous les capteurs, au triple du plafond) et indique si le balayage tient dans
 `scan_dt` (code de sortie 1 sinon). `dronewatch-bench --sweep` affiche la durée du balayage selon les plafonds.
 
+**Journaux des conteneurs.** Chaque service des fichiers compose garde au plus 5 fichiers de journal de 10 Mo (pilote `json-file`) :
+un conteneur bavard ne peut donc pas remplir le disque. Les lignes plus anciennes sont perdues : pour les garder plus longtemps,
+envoyez-les vers une autre machine. La limite vaut pour les conteneurs créés après la mise à jour : lancez `docker compose up -d`
+avec les nouveaux fichiers, un simple redémarrage garde l'ancien réglage.
+
 ## Assistant IA de l'opérateur
 
 Un chat dans le tableau de bord : l'opérateur pose des questions en langage naturel (« qu'y a-t-il en zone A ? », « est-ce déjà

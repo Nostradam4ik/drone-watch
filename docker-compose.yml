@@ -21,8 +21,14 @@ x-unprivileged: &unprivileged
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
 
+# Журнал кожного контейнера має межу (5 файлів по 10 МБ): без неї балакучий контейнер заповнив би диск
+x-logging: &logging
+  driver: json-file
+  options: {max-size: "10m", max-file: "5"}
+
 services:
   certs:   # одноразово (і при перевипуску) створює CA й сертифікат брокера в томах; приватних ключів у репозиторії немає
+    logging: *logging
     image: alpine/openssl
     entrypoint: ["/bin/sh", "/gen-certs.sh"]
     volumes:
@@ -34,6 +40,7 @@ services:
 
   data-owner:   # на кожен up: том incidents належить користувачу сервісу (uid 10001). Новий том і так бере власника з образу;
                 # це для тому стенда, піднятого ще образом під root, інакше сервіс не відкрив би журнал тривог
+    logging: *logging
     image: alpine/openssl
     entrypoint: ["chown", "-R", "10001:10001", "/data"]
     volumes:
@@ -42,6 +49,7 @@ services:
     restart: "no"
 
   mosquitto:
+    logging: *logging
     image: eclipse-mosquitto:2
     depends_on:
       certs: {condition: service_completed_successfully}
@@ -70,6 +78,7 @@ services:
     restart: unless-stopped
 
   service:
+    logging: *logging
     <<: *unprivileged
     build: {context: ., dockerfile: docker/service.Dockerfile}
     ports: ["127.0.0.1:8000:8000"]
@@ -98,6 +107,7 @@ services:
     restart: unless-stopped
 
   db-backup:   # зашифровані копії бази SQLite за розкладом, docs/en/operations.md «SQLite backups». Лише з профілем backup
+    logging: *logging
     <<: *unprivileged
     profiles: ["backup"]
     build: {context: ., dockerfile: docker/service.Dockerfile, target: backup}
@@ -125,6 +135,7 @@ services:
   # (його тримає redis), бо політика вимагає, щоб redis:// був лише на localhost; для справжнього розгортання візьміть rediss:// з TLS.
   # Один том incidents на обох: це v1 (один вузол), захищає від падіння процесу, не від втрати вузла.
   redis:
+    logging: *logging
     profiles: ["ha"]
     image: redis:8
     ports: ["127.0.0.1:8011:8000", "127.0.0.1:8012:8002"]   # 8011 = копія A, 8012 = копія B; сам Redis (6379) назовні не публікується
@@ -132,6 +143,7 @@ services:
     restart: unless-stopped
 
   ha-a:
+    logging: *logging
     <<: *unprivileged
     profiles: ["ha"]
     build: {context: ., dockerfile: docker/service.Dockerfile}
@@ -161,6 +173,7 @@ services:
     restart: unless-stopped
 
   ha-b:
+    logging: *logging
     <<: *unprivileged
     profiles: ["ha"]
     build: {context: ., dockerfile: docker/service.Dockerfile}
@@ -180,6 +193,7 @@ services:
     restart: unless-stopped
 
   sandbox:                        # лише з профілем sandbox: демо-режим із розстановкою датчиків мишею, https://localhost:8001
+    logging: *logging
     <<: *unprivileged
     profiles: ["sandbox"]
     build: {context: ., dockerfile: docker/service.Dockerfile}
@@ -201,6 +215,7 @@ services:
 
   qdrant-owner:   # на кожен up: том qdrant-data належить користувачу Qdrant (uid 1000). Для тому, записаного ще образом під
                   # root; сам Qdrant без прав root забрати чужі файли не може
+    logging: *logging
     profiles: ["ai"]
     image: alpine/openssl
     entrypoint: ["chown", "-R", "1000:1000", "/qdrant/storage"]
@@ -210,6 +225,7 @@ services:
     restart: "no"
 
   qdrant:                         # лише з профілем ai: векторне сховище минулих інцидентів для AI-асистента
+    logging: *logging
     <<: *unprivileged             # образ -unprivileged (uid 1000); пише лише в storage, snapshots і /tmp
     profiles: ["ai"]
     image: qdrant/qdrant:v1.20.4-unprivileged
@@ -224,6 +240,7 @@ services:
     # без published-порту: лише сервіс docker-compose мережі звертається до qdrant:6333, ззовні не видно
 
   emulator:                      # лише з профілем demo-sensors
+    logging: *logging
     <<: *unprivileged
     profiles: ["demo-sensors"]
     build: {context: ., dockerfile: docker/emulator.Dockerfile}
