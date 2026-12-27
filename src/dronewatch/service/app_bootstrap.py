@@ -114,8 +114,24 @@ def load_tree_file(cfg: config.Config) -> Buildings | None:
         return None
 
 
+def refuse_placeholder_passwords(cfg: config.Config) -> None:
+    """CHANGE_ME з env.example знає кожен, хто бачив репозиторій: з таким паролем сервіс не стартує."""
+    found = {name: os.environ.get(name) for name in ("DRONEWATCH_PG_PASSWORD", "DRONEWATCH_REDIS_PASSWORD", "MQTT_PASSWORD")}
+    # пароль може стояти й у конфігу; змінна його перекриває так само, як там, де він читається (build_mqtt, *_REDIS_URL)
+    if cfg.mqtt and found["MQTT_PASSWORD"] is None:
+        found["mqtt.password"] = cfg.mqtt.password
+    for env, key, url in (("DRONEWATCH_HA_REDIS_URL", "ha.redis_url", cfg.ha.redis_url),
+                          ("DRONEWATCH_REDIS_URL", "dashboard.redis_url", cfg.dashboard.redis_url)):
+        effective = os.environ.get(env) or url
+        found[env if os.environ.get(env) else key] = dashboard_redis.url_password(effective) if effective else None
+    for name, value in found.items():
+        if "CHANGE_ME" in (value or ""):
+            raise ValueError(f"{name}: це заповнювач CHANGE_ME з env.example, він публічний: задайте свій пароль")
+
+
 def build_runtime(cfg: config.Config) -> Runtime:
     """Збирає робочий стан із конфігу. Нічого не запускає: це робить lifespan."""
+    refuse_placeholder_passwords(cfg)
     demo = cfg.mode == "demo"
     sensors = make_sensors() if demo else config.build_sensors(cfg)   # demo: датчики симулятора, інакше з конфігу
     db_path = default_db_path()

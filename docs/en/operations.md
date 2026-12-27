@@ -10,6 +10,8 @@
 - [Event floods and thread safety](#event-floods-and-thread-safety)
 - [AI operator assistant](#ai-operator-assistant)
 
+On phones, tap **Details** to show the candidate count, event total, time and signed-in user. Friendly track levels use a muted, high-contrast color.
+
 ## Audit log
 
 A separate `audit_log` table in the same database as the incidents: who (name, role), when, what, on what, with what result and
@@ -140,6 +142,7 @@ standby sees the stream directly. The engine accepts every event twice without h
 covered by `tests/test_dual_broker.py`), but both brokers must receive the **same** measurements: a sensor publishes one
 measurement to two brokers rather than making two independent ones. The emulator (`--mqtt`) sends to a single broker, so two
 emulator processes would produce different noise under one `sensor_id` and cannot be used to test duplicates.
+If a sensor batch fails to send over HTTP or MQTT, the emulator still tries the other sensors in the scan. HTTP 401 stops the emulator so the operator can correct the key.
 
 Full deployment steps: [HA cluster guide](../../deploy/ha-cluster/README.md). It has been rehearsed on one
 machine, not on real servers.
