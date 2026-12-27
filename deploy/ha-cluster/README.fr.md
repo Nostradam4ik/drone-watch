@@ -105,6 +105,13 @@ pistes ni alertes en trop).
   fichiers dans `./certs` et redémarrage.
 - Mots de passe uniquement avec `A-Za-z0-9_.-` (ils vont dans les configurations sans guillemets ; l'entrypoint refuse les autres
   caractères).
+- `CHANGE_ME` de `env.example` est public : les conteneurs et le service refusent de démarrer avec. Si un cluster en service l'utilise,
+  changez les mots de passe avant la mise à jour : `ALTER ROLE ... PASSWORD` pour chaque rôle PostgreSQL et `mosquitto/passwd` pour
+  le broker. Redis et Sentinel gardent le mot de passe dans `/data/redis.conf` et `/data/sentinel.conf`, écrits une seule fois, et
+  Redis y ajoute son empreinte (`user default`), qui reste valable si vous ne modifiez que `requirepass`. Mettez donc le nouveau mot
+  de passe dans chaque `.env`, arrêtez **tous** les conteneurs Redis et Sentinel, supprimez les deux fichiers sur chaque machine,
+  puis redémarrez : les fichiers sont recréés avec le premier master de la configuration. Redis ne contient que les sessions et les
+  limites de connexion : chacun devra se reconnecter.
 
 ## Sauvegardes
 
@@ -192,7 +199,9 @@ les surveiller.
 
 **Disque.** Une machine de sauvegarde morte fait conserver aux nœuds au plus `WAL_SLOT_KEEP_MB` (10 Go) de WAL ; au-delà, le slot
 est invalidé et l'archive a un trou. Sur la machine de sauvegarde, les WAL sont gardés à partir de la plus ancienne des
-`BACKUP_KEEP` sauvegardes de base : surveillez l'espace libre les premiers jours.
+`BACKUP_KEEP` sauvegardes de base : surveillez l'espace libre les premiers jours. Une sauvegarde de base interrompue brutalement
+(coupure de courant, arrêt forcé) laisse son fichier chiffré ; une sauvegarde de base ultérieure le supprime dès que rien n'y a
+été écrit depuis 12 heures.
 
 **Restaurer à un instant** (sur une machine avec la clé privée, PostgreSQL 16, `age`, `gzip` et `dronewatch` ; l'image
 `dw-backup:16` a tout sauf la clé) :

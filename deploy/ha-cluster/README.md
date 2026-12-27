@@ -95,6 +95,12 @@ without extra tracks or alerts).
 - **`ca.key` offline**: it is only needed to issue a certificate for a new node. Reissuing certificates = new files in `./certs`
   and a restart.
 - Passwords may only use `A-Za-z0-9_.-` (they go into configs unquoted; the entrypoint refuses other characters).
+- `CHANGE_ME` from `env.example` is public: the containers and the service refuse to start with it. If a running cluster was set up
+  with it, change the passwords before the update: `ALTER ROLE ... PASSWORD` for each PostgreSQL role and `mosquitto/passwd` for the
+  broker. Redis and Sentinel keep the password in `/data/redis.conf` and `/data/sentinel.conf`, written only once, and Redis adds a
+  hash of it (`user default`) that stays valid if you only edit `requirepass`. So set the new password in every `.env`, stop **all**
+  Redis and Sentinel containers, delete both files on every machine and start them again: the files are rebuilt with the first
+  master from the configuration. Redis holds only sessions and login limits, so everyone signs in again.
 
 ## Backups
 
@@ -176,7 +182,8 @@ you turn WAL archiving off: remove those two folders, or the check keeps watchin
 
 **Disk.** A dead backup machine makes the nodes keep at most `WAL_SLOT_KEEP_MB` (10 GB) of WAL; beyond that the slot is
 invalidated and the archive gets a hole. On the backup machine the WAL is kept from the oldest of the `BACKUP_KEEP` base backups
-onward: watch the free space during the first days.
+onward: watch the free space during the first days. A base backup killed halfway (power cut, forced stop) leaves its encrypted file
+behind; a later base backup removes it once nothing has been written to it for 12 hours.
 
 **Restore to a moment** (on a machine with the private key, with PostgreSQL 16, `age`, `gzip` and `dronewatch`; the `dw-backup:16`
 image has all but the key):

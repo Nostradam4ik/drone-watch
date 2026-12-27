@@ -24,19 +24,26 @@ def _scan_task_done(task: asyncio.Task[None]) -> None:
 SEND_TIMEOUT_S = 1.0   # клієнт, що не прийняв кадр за цей час, відстає надто: відключаємо, а не гальмуємо скани решти
 
 
-async def _send(rt: Runtime, ws: WebSocket, payload: dict[str, Any]) -> None:
+async def _deliver(rt: Runtime, ws: WebSocket, payload: dict[str, Any], valid: bool) -> None:
     try:
-        await asyncio.wait_for(ws.send_json(payload), SEND_TIMEOUT_S)
-    except Exception:   # обрив, помилка або таймаут (TimeoutError): прибираємо клієнта з розсилки
-        rt.clients.pop(ws, None)
+        if valid:
+            try:
+                async with asyncio.timeout(SEND_TIMEOUT_S):
+                    await ws.send_json(payload)
+                return
+            except Exception:
+                rt.clients.pop(ws, None)
         with contextlib.suppress(Exception):
-            await asyncio.wait_for(ws.close(code=1013), SEND_TIMEOUT_S)
+            async with asyncio.timeout(SEND_TIMEOUT_S):
+                await ws.close(code=1013 if valid else 1008)
+    finally:
+        if rt.sends.get(ws) is asyncio.current_task():
+            rt.sends.pop(ws, None)
 
 
 async def broadcast(rt: Runtime, access: DashboardAccess, payload: dict[str, Any]) -> None:
     """Шле стан усім WebSocket-клієнтам паралельно й з таймаутом: повільний клієнт не гальмує інших і скани.
     Сесії, що скінчилися (або вийшли), закриває замість розсилки."""
-    sends = []
     clients = list(rt.clients.items())
     try:   # у потоці: спільне сховище сесій (Redis) блокує, а цикл подій не має чекати
         valid = await asyncio.to_thread(lambda: [access.session_valid(token) for _, token in clients])
@@ -44,14 +51,18 @@ async def broadcast(rt: Runtime, access: DashboardAccess, payload: dict[str, Any
         log.error("сховище сесій недоступне: розсилку пропущено (fail-closed)")
         return
     for (ws, _token), ok in zip(clients, valid, strict=True):
-        if not ok:   # сесія скінчилась або користувач вийшов: клієнту більше нічого не шлемо
-            rt.clients.pop(ws, None)
-            with contextlib.suppress(Exception):
-                await ws.close(code=1008)
+        if ws not in rt.clients:
             continue
-        sends.append(_send(rt, ws, payload))
-    if sends:
-        await asyncio.gather(*sends)
+        pending = rt.sends.get(ws)
+        if not ok:
+            rt.clients.pop(ws, None)
+            if pending is not None:
+                pending.cancel()
+        elif pending is not None:
+            continue   # не накопичуємо застарілі кадри для повільного клієнта
+        rt.sends[ws] = asyncio.create_task(_deliver(rt, ws, payload, ok))
+    if clients:
+        await asyncio.sleep(0)   # даємо старт надсиланню, не чекаємо відповіді
 
 
 def _submit_for_indexing(rt: Runtime, alerts: list[Alert], epoch: int | None) -> None:

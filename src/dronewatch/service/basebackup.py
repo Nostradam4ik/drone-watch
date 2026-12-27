@@ -13,6 +13,7 @@ import posixpath
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import tarfile
 import tempfile
@@ -38,6 +39,8 @@ from dronewatch.service.store import StoreError
 SEGMENT_BYTES = walarchive.SEGMENT_BYTES
 LABEL = re.compile(r"\d{8}T\d{9}Z")
 VERIFY_ROLE = "dw_verify"
+LEFTOVERS = frozenset({".base.tar.age.partial", "base.tar.age", "manifest.json.tmp"})   # усе, що лишає недороблена копія
+ABANDONED_S = 12 * 3600   # стільки без жодного запису: копія вже не робиться (шифрування пише постійно, перевірка триває хвилини)
 
 
 def lsn_to_int(lsn: str) -> int:
@@ -95,6 +98,27 @@ def prune_unusable_bases(out: Path) -> None:
     Підозрілі з будь-якої іншої причини (журнал) не чіпаються."""
     for m in [m for m in read_base_manifests(out) if m.get("wal_only")][:-1]:
         shutil.rmtree(out / "base" / m["label"], ignore_errors=True)
+
+
+def prune_abandoned_bases(out: Path) -> None:
+    """Копію, вбиту посеред роботи (SIGKILL, вимкнення), прибрати нікому: опису в неї немає, тож решта коду її не бачить, а місце
+    вона займає. Стираються лише каталоги з нашою міткою, без опису, з нашими файлами й давно без запису: поруч може йти інша копія."""
+    for folder in (out / "base").glob("*"):
+        if not LABEL.fullmatch(folder.name) or folder.is_symlink() or not folder.is_dir():
+            continue
+        try:
+            files = list(folder.iterdir())
+            stats = [p.lstat() for p in files]
+            last_write = max(st.st_mtime for st in [folder.lstat(), *stats])
+        except FileNotFoundError:   # інша копія саме дописала чи прибрала свій файл: вона жива
+            continue
+        ours = {p.name for p in files} <= LEFTOVERS and all(stat.S_ISREG(st.st_mode) for st in stats)
+        if ours and time.time() - last_write > ABANDONED_S:
+            # не rmtree: стирається лише перевірене, а каталог, де зʼявилось щось іще, rmdir не чіпає
+            with contextlib.suppress(OSError):
+                for p in files:
+                    p.unlink()
+                folder.rmdir()
 
 
 def first_needed_segment(out: Path) -> int:
@@ -243,6 +267,7 @@ def run_basebackup(dsn: str, password: str | None, out: Path, recipient: str, *,
     check_recipient(recipient)
     if keep < 2:
         raise BackupError("keep: щонайменше 2 базові копії")
+    prune_abandoned_bases(out)   # до початку: рештки могли зайняти саме те місце, якого бракує цій копії
     previous = next((m for m in reversed(read_base_manifests(out)) if not m["suspect"]), None)
     created = time.time()
     label = datetime.fromtimestamp(created, UTC).strftime("%Y%m%dT%H%M%S") + f"{int((created % 1) * 1000):03d}Z"

@@ -322,3 +322,7 @@ microphone, where tracking is already poor (about half of the target time missed
 52.0 to 53.6 % (40 runs, on the edge of significance). Not checked on real hardware.
 
 Types: long-range radar (3000 m, coarse accuracy), medium (1500 m), short-range (800 m, accurate), RF detector, acoustic.
+
+## Negative height estimates
+
+A question mark in the height field flags an estimate more than 0.5 m below ground. Smaller deviations round to zero at whole-metre precision. Open the track details to see how far below the ground reference it fell. This display warning leaves tracking and alarms unchanged.
