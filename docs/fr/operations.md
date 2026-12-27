@@ -602,6 +602,7 @@ arrivé ? »), et un agent sur Mistral AI choisit les données réelles à consu
 `get_sensors`, `get_incidents`, `search_similar_incidents`) sur le même `Engine` que l'API HTTP. `search_similar_incidents` est une
 recherche sémantique d'alertes passées similaires dans Qdrant (plongements `mistral-embed`), et non une recherche par mots-clés :
 les nouvelles alertes sont indexées en arrière-plan, en général en quelques secondes, dans la limite d'un plafond horaire.
+Si l’assistant atteint la limite d’étapes ou d’appels aux outils, le service l’explique dans la langue demandée.
 
 **Plafond d'indexation.** Une alerte indexée coûte un plongement payant et reste dans Qdrant : rien n'y est supprimé
 automatiquement. Chaque service en marche accepte donc au plus `ai.max_indexed_per_hour` alertes (200 par défaut) par fenêtre

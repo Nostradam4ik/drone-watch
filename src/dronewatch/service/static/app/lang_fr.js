@@ -149,6 +149,8 @@ export const FR = {
   "audit.intact": "intact au démarrage",
   "audit.damaged": "ENDOMMAGÉ à partir de l'entrée {id}",
   "audit.unavailable": "journal indisponible",
+  "ai.step_limit": "J’ai atteint la limite d’étapes avant de pouvoir répondre.",
+  "ai.tool_limit": "Cette demande nécessite trop d’appels aux outils. Essayez de préciser votre question.",
   "ai.title": "Assistant IA",
   "ai.empty": "Posez vos questions sur la situation actuelle ou les incidents passés",
   "ai.placeholder": "Ex. : qu'y a-t-il en ce moment dans la zone tampon ?",
