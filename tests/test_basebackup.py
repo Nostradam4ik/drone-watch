@@ -373,6 +373,30 @@ def test_only_our_own_leftovers_are_removed(tmp_path):
     assert (tmp_path / "base" / "20261201T000000000Z" / "base.tar.age").exists() and foreign.exists() and named.exists()
 
 
+def test_a_folder_named_like_our_file_is_not_deleted(tmp_path):
+    d = killed_base(tmp_path, "20261201T000000000Z", 13, ())
+    nested = d / "base.tar.age"
+    nested.mkdir()
+    (nested / "notes.txt").write_text("keep")
+    for path in (nested, d):
+        os.utime(path, (1, 1))
+    basebackup.prune_abandoned_bases(tmp_path)
+    assert (nested / "notes.txt").exists()
+
+
+def test_a_file_that_appears_during_the_cleanup_survives(tmp_path, monkeypatch):
+    d = killed_base(tmp_path, "20261201T000000000Z", 13)
+    unlink = Path.unlink
+
+    def unlink_then_write(path, *a, **kw):
+        unlink(path, *a, **kw)
+        (d / "late.txt").write_text("keep")
+
+    monkeypatch.setattr(Path, "unlink", unlink_then_write)
+    basebackup.prune_abandoned_bases(tmp_path)
+    assert (d / "late.txt").read_text() == "keep"
+
+
 def test_the_next_base_backup_frees_the_space_before_it_starts(tmp_path, monkeypatch):
     d = killed_base(tmp_path, "20261201T000000000Z", 13)
     seen = []

@@ -13,6 +13,7 @@ import posixpath
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import tarfile
 import tempfile
@@ -107,11 +108,17 @@ def prune_abandoned_bases(out: Path) -> None:
             continue
         try:
             files = list(folder.iterdir())
-            last_write = max(p.lstat().st_mtime for p in [folder, *files])
+            stats = [p.lstat() for p in files]
+            last_write = max(st.st_mtime for st in [folder.lstat(), *stats])
         except FileNotFoundError:   # інша копія саме дописала чи прибрала свій файл: вона жива
             continue
-        if {p.name for p in files} <= LEFTOVERS and time.time() - last_write > ABANDONED_S:
-            shutil.rmtree(folder, ignore_errors=True)
+        ours = {p.name for p in files} <= LEFTOVERS and all(stat.S_ISREG(st.st_mode) for st in stats)
+        if ours and time.time() - last_write > ABANDONED_S:
+            # не rmtree: стирається лише перевірене, а каталог, де зʼявилось щось іще, rmdir не чіпає
+            with contextlib.suppress(OSError):
+                for p in files:
+                    p.unlink()
+                folder.rmdir()
 
 
 def first_needed_segment(out: Path) -> int:
