@@ -24,6 +24,8 @@ pip install -e ".[map]"
 dronewatch-mapbuild --lat 48.8584 --lon 2.2945 --radius-km 12 --out data/map/paris.pmtiles   # ~60 Mo, 3 minutes
 ```
 
+La commande met les répertoires en cache et télécharge les tuiles par lots de taille limitée. Prévoyez de l’espace temporaire pour la nouvelle archive et les tuiles. Le fichier de sortie est remplacé une fois la construction réussie.
+
 Le service trouve seul `data/map/paris.pmtiles` (le chemin est `map.pmtiles` ; docker-compose monte `./data/map` dans le
 conteneur). `/api/config` indique le mode de carte :
 

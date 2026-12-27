@@ -23,6 +23,8 @@ pip install -e ".[map]"
 dronewatch-mapbuild --lat 48.8584 --lon 2.2945 --radius-km 12 --out data/map/paris.pmtiles   # ~60 MB, 3 minutes
 ```
 
+The builder caches directories and downloads tile data in bounded batches. Allow temporary disk space for the new archive and the tile data. It replaces the output only after the build succeeds.
+
 The service picks up `data/map/paris.pmtiles` on its own (the path is `map.pmtiles`; docker-compose mounts `./data/map` into
 the container). `/api/config` shows the map mode:
 
