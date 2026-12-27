@@ -146,7 +146,7 @@ def poisson(rng: random.Random, lam: float) -> int:
 
 def measure(rng: random.Random, sensor: SensorInfo, pos: Point, bias: Bias, noise: Noise) -> Event:
     """Одне вимірювання цілі датчиком: істина + bias + шум."""
-    dx, dy, dz = pos[0] - sensor["pos"][0], pos[1] - sensor["pos"][1], pos[2]
+    dx, dy, dz = pos[0] - sensor["pos"][0], pos[1] - sensor["pos"][1], pos[2] - sensor.get("height", 0.0)
     rng_h = math.hypot(dx, dy)
     sr, sa, se = noise
     b = bias.get(sensor["id"], (0.0, 0.0, 0.0))
@@ -470,7 +470,7 @@ def heard_at(sensor: SensorInfo, tg: Target, el: float) -> float:
     t = el
     for _ in range(8):
         p = tg.pos(max(t, tg.wp[0][0]))
-        t = el - math.dist(p, (sensor["pos"][0], sensor["pos"][1], 0.0)) / SOUND_SPEED
+        t = el - math.dist(p, (sensor["pos"][0], sensor["pos"][1], sensor.get("height", 0.0))) / SOUND_SPEED
     return t
 
 

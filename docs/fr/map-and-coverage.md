@@ -52,6 +52,7 @@ Les capteurs de la palette sont idéaux : sans biais ni retard. Chaque modificat
 5 km du centre, au moins un radar ou deux capteurs de relèvement), relance la simulation et ouvre une nouvelle session de
 pistage. En `mode: live`, l'éditeur est indisponible (409) : les capteurs réels ont des clés et des ACL sur le broker et sont
 définis dans la configuration.
+Les modifications sont enregistrées dans l’ordre. Vous pouvez continuer à modifier les capteurs pendant un enregistrement.
 
 Avec Docker, `docker compose --profile sandbox up -d --build` lance une démo sur https://localhost:8001 (profil `sandbox`,
 configuration `deploy/config.demo.yaml`, sans utilisateurs, donc en lecture seule) à côté du service réel sur le port 8000.
@@ -307,6 +308,7 @@ au-dessous du faisceau, il ne voit rien. Près d'un radar à faisceau étroit, i
 n'est pas vu : avec un faisceau de 20° pointé sur l'horizon, un drone à 120 m est au-dessus du faisceau à moins d'environ
 680 m, à 60 m à moins d'environ 340 m. Incliner le faisceau vers le haut réduit le cône mais ouvre un trou sous le faisceau
 pour les drones bas et lointains.
+L’émulateur tient compte de la hauteur du capteur pour la distance et l’élévation radar ainsi que pour le temps de propagation du son. Sans hauteur indiquée, il utilise zéro.
 
 D'après les fiches : IRIS 60°, EchoGuard 80°, Blighter A400 20° (antennes W20S, standard ; aussi 30° étendu, ou M10S 10° ou
 15° : réglez `vfov_deg` en conséquence). Les radars génériques n'ont pas de limite (180°). Dans l'éditeur, un radar à faisceau

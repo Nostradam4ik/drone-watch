@@ -9,6 +9,14 @@ import { openSensors, renderSensors } from "./panels.js";
 import { stopViewer } from "./viewer3d.js";
 
 let layoutChain = Promise.resolve();
+let layoutVersion = 0, pendingLayouts = 0;
+
+// Зберігаємо послідовно. Змінити локальну розстановку може тільки остання відповідь.
+function queueLayout(save) {
+  const version = ++layoutVersion;
+  pendingLayouts++;
+  layoutChain = layoutChain.then(() => save(version)).finally(() => { pendingLayouts--; });
+}
 export const typeInfo = id => ((S.cfg && S.cfg.sensor_types) || []).find(trk => trk.id === id);
 const round1 = v => Math.round(v * 10) / 10;
 
@@ -187,7 +195,8 @@ function previewZones() {
   pushZones();
 }
 
-function applyConfig(nc) {
+function applyConfig(nc, version) {
+  if (version !== layoutVersion || S.drag) return;
   S.cfg.sensors = nc.sensors; S.cfg.zones = nc.zones; S.cfg.layout_rev = nc.layout_rev;
   trails.clear(); S.selected = null;   // рушій почав новий сеанс: старі треки й виділення більше нічого не означають
   if (S.popup) { const p = S.popup; S.popup = null; stopViewer(); p.remove(); }
@@ -195,7 +204,13 @@ function applyConfig(nc) {
 }
 
 export async function reloadConfig() {
+  if (pendingLayouts || S.drag) return;
+  await restoreConfig(layoutVersion);
+}
+
+async function restoreConfig(version) {
   const fresh = await api("/api/config");
+  if (version !== layoutVersion || S.drag) return;
   Object.assign(S.cfg, fresh);
   trails.clear(); pushData();
   if (S.editing) renderPalette();
@@ -224,8 +239,8 @@ export function setSensorTilt(id, value) {
 }
 
 function commitLayout() {
-  layoutChain = layoutChain.then(async () => {
-    const body = layoutBody();
+  const body = layoutBody();
+  queueLayout(async version => {
     try {
       const r = await fetch("/api/layout", { method: "PUT", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       if (r.status === 401) { location.replace("/login"); return; }
@@ -233,10 +248,10 @@ function commitLayout() {
         const d = await r.json().catch(() => ({}));
         const reason = ((d.detail && d.detail[0] && d.detail[0].msg) || t("editor.error_code", { status: r.status })).replace(/^Value error, /, "");
         notice(typeof d.detail === "string" ? serverText(d.detail) : t("editor.rejected", { reason: serverText(reason) }));
-        await reloadConfig();   // повертаємо те, що справді діє на сервері
+        if (version === layoutVersion) await restoreConfig(version);   // повертаємо те, що справді діє на сервері
         return;
       }
-      applyConfig(await r.json());
+      applyConfig(await r.json(), version);
     } catch (err) { notice(t("editor.save_unreachable")); }
   });
 }
@@ -361,11 +376,11 @@ document.getElementById("sensors").addEventListener("change", e => {
   renderSensors(S.state ? S.state.sensors || [] : []);
 });
 document.getElementById("layout-reset").addEventListener("click", () => {
-  layoutChain = layoutChain.then(async () => {
+  queueLayout(async version => {
     try {
       const r = await fetch("/api/layout", { method: "DELETE", credentials: "same-origin" });
       if (r.status === 401) { location.replace("/login"); return; }
-      if (r.ok) applyConfig(await r.json()); else notice(t("editor.reset_failed"));
+      if (r.ok) applyConfig(await r.json(), version); else notice(t("editor.reset_failed"));
     } catch (err) { notice(t("editor.reset_unreachable")); }
   });
 });
