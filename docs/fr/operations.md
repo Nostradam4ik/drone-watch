@@ -351,8 +351,8 @@ sauvegarde est perdue. Mêmes règles : rien n'est accepté sans correspondre à
 WAL dont elles seules avaient besoin. Rien n'est supprimé lors d'un tirage qui a eu un problème, qui était partiel, ou dont la copie de base la plus récente ne passe
 pas le contrôle (récente, WAL sans trou depuis son début) : le dernier point de restauration utilisable ne doit pas partir avec
 les anciens. Deux tirages dans le même dossier ne tournent pas ensemble (verrou). Pas de « queue » annuelle ici, car une copie de base mensuelle exigerait un an de WAL.
-Gardez au moins la durée de la machine de sauvegarde (14 copies de base par défaut), sinon le WAL plus ancien est
-retéléchargé à chaque tirage. `dronewatch-backup check --pulled` exige alors aussi une bonne copie de base récente, du WAL
+Ce qui a été supprimé ici pour son âge, et le WAL antérieur à toutes les bonnes copies de base gardées ici, n'est pas
+retéléchargé, même si la machine de sauvegarde le possède encore. `dronewatch-backup check --pulled` exige alors aussi une bonne copie de base récente, du WAL
 récent et aucun trou depuis le début de cette copie. Le dossier a la même disposition que sur la machine de sauvegarde : la
 restauration est la commande habituelle `dronewatch-backup pitr-restore --out /backups ...` avec votre clé privée.
 
@@ -619,6 +619,11 @@ calculés une fois par couple piste-capteur, et toute la ligne de coûts en une 
 **Mesurez un balayage sur le matériel cible** avant de relever les plafonds : `dronewatch-bench --config deploy/config.yaml`
 exécute le pire afflux (détections aléatoires de tous les capteurs, au triple du plafond) et indique si le balayage tient dans
 `scan_dt` (code de sortie 1 sinon). `dronewatch-bench --sweep` affiche la durée du balayage selon les plafonds.
+
+**Journaux des conteneurs.** Chaque service des fichiers compose garde au plus 5 fichiers de journal de 10 Mo (pilote `json-file`) :
+un conteneur bavard ne peut donc pas remplir le disque. Les lignes plus anciennes sont perdues : pour les garder plus longtemps,
+envoyez-les vers une autre machine. La limite vaut pour les conteneurs créés après la mise à jour : lancez `docker compose up -d`
+avec les nouveaux fichiers, un simple redémarrage garde l'ancien réglage.
 
 ## Assistant IA de l'opérateur
 

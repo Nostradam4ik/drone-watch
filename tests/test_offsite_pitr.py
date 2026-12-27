@@ -296,6 +296,129 @@ def test_check_reports_stale_wal_and_a_missing_base(dirs):
         offsite_pitr.check_pitr(out, 26, 26, NOW)
 
 
+# ---------- стерте за віком не передається знову ----------
+def transferred(source: Path, out: Path, staging: Path) -> set[str]:
+    """Що rsync справді переніс би цього разу."""
+    staging.mkdir()
+    offsite_pitr.rsync_fetch_pitr(str(source), out, ssh_key=None, known_hosts=None, ssh_port=22, max_size=1000)(staging)
+    return {p.relative_to(staging).as_posix() for p in staging.rglob("*") if p.is_file()}
+
+
+@pytest.mark.skipif(not shutil.which("rsync"), reason="немає rsync")
+def test_pruned_bases_and_their_wal_are_not_transferred_again(dirs, tmp_path):
+    source, out = dirs
+    three_old_bases(source)
+    pull(dirs, now=NOW - 40 * DAY)
+    refresh(source)
+    pull(dirs, now=NOW + 40 * DAY, max_age_hours=LONG, keep_days=14)
+    assert len(list((out / "base").iterdir())) == 2   # 12-01 і 12-10 стерто, а джерело їх ще має
+    again = transferred(source, out, tmp_path / "s1")
+    assert {p for p in again if not p.endswith(".json")} == set()   # описи збережених ідуть щоразу: з ними звіряється вміст
+    assert all((out / p).exists() for p in again)                   # а від стертих не йде нічого, навіть опис
+    put_wal(source, 32)
+    put_base(source, "20270102T000000000Z", start_segment=32)
+    seg = f"wal/{TL}/{walarchive.segment_name(TL, 32)}.age"
+    assert transferred(source, out, tmp_path / "s2") - again == {seg, seg + ".json", "base/20270102T000000000Z/base.tar.age",
+                                                                 "base/20270102T000000000Z/manifest.json"}
+
+
+@pytest.mark.skipif(not shutil.which("rsync"), reason="немає rsync")
+@pytest.mark.parametrize(("start", "line"), [(0x2FC, 3), (0x300, 3), (0xA0B, 0x1F), (1, 1), (0, 1)])
+def test_exactly_the_unneeded_wal_is_left_out(dirs, tmp_path, start, line):
+    """Правила rsync мають збігатися з _unneeded: зайве відкинуте означало б дірку в архіві другої машини."""
+    source, out = dirs
+    lsn = f"{start // 256:X}/{start % 256:02X}000028"
+    put_base(source, "20261231T000000000Z", flaw={"start_lsn": lsn, "timeline": line})
+    (out / "base").parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(source / "base", out / "base")
+    names = set()
+    for tl in {1, 2, line, line + 1, 0x10, 0x20, 0x100}:
+        for n in {0, 1, 5, 0xFF, 0x100, 0x2FB, 0x2FC, 0x2FD, 0x300, 0x3FF, 0xA0A, 0xA0B, 0xA0C, 0x1000, 0x10000}:
+            names.add(put_wal(source, n, tl=f"{tl:08X}"))
+        folder = source / "wal" / f"{tl:08X}"
+        for extra in (f"{tl:08X}.history.age", walarchive.segment_name(f"{tl:08X}", 0x2FB) + ".partial.age"):
+            (folder / extra).write_bytes(b"h")
+            names.add(extra)
+    base = offsite_pitr._good_bases(out)[0]
+    wanted = {n for n in names if not offsite_pitr._unneeded(n.removesuffix(".age"), base)}
+    got = {Path(p).name for p in transferred(source, out, tmp_path / "s") if p.startswith("wal/") and p.endswith(".age")}
+    assert got == wanted
+
+
+@pytest.mark.skipif(not shutil.which("rsync"), reason="немає rsync")
+def test_an_older_base_arriving_together_with_a_newer_one_brings_its_wal(dirs):
+    """Перевірка судить від НАЙНОВІШОЇ копії, тож про відсутній WAL старішої, прийнятої тим самим забором, ніхто б не сказав."""
+    source, out = dirs
+
+    def rsync(staging: Path) -> None:
+        offsite_pitr.rsync_fetch_pitr(str(source), out, ssh_key=None, known_hosts=None, ssh_port=22, max_size=1000)(staging)
+
+    fill(source, first=10, last=11, label="20261231T000000000Z")
+    put_base(source, "20261231T000000000Z", start_segment=10)
+    offsite_pitr.pull_pitr(rsync, out, now=NOW)
+    put_base(source, "20261230T000000000Z", start_segment=5)
+    put_base(source, "20270101T000000000Z", start_segment=12, flaw={"created": NOW})
+    for n in [*range(3, 10), 12, 13, 14]:
+        put_wal(source, n)
+    offsite_pitr.pull_pitr(rsync, out, now=NOW + 60)
+    held = {walarchive.number_of(p.name.removesuffix(".age")) for p in (out / "wal" / TL).glob("*.age")}
+    assert held == set(range(5, 15))   # від початку найстарішої копії; 3 і 4 не потрібні жодній
+
+
+@pytest.mark.parametrize("flaw", [{"suspect": True, "problem": "x"}, {"start_lsn": "bad"}, {"label": "20260101T000000000Z"}])
+def test_only_usable_arriving_bases_widen_the_wal(dirs, flaw):
+    source, out = dirs
+    put_base(source, "20261231T000000000Z", start_segment=9)
+    shutil.copytree(source / "base", out / "base")
+    before = offsite_pitr._already_dropped(out, "wal")
+    put_base(source, "20261230T000000000Z", start_segment=2, flaw=flaw)
+    assert offsite_pitr._already_dropped(out, "wal", offsite_pitr._arriving(source, out, 1000)) == before
+
+
+def test_a_pruned_label_does_not_widen_the_wal(dirs):
+    source, out = dirs
+    out.mkdir()
+    put_base(source, "20261230T000000000Z", start_segment=2)
+    assert [m["label"] for m in offsite_pitr._arriving(source, out, 1000)] == ["20261230T000000000Z"]
+    (out / offsite_pitr.PRUNED_BASES).write_text("20261230T000000000Z\n", encoding="utf-8")
+    assert offsite_pitr._arriving(source, out, 1000) == []
+
+
+def test_wal_is_left_out_only_when_no_good_base_needs_it(dirs):
+    source, out = dirs
+    assert offsite_pitr._already_dropped(out, "wal") == []   # ще жодної копії: беремо все
+    put_base(source, "20261201T000000000Z", start_segment=9)
+    put_base(source, "20261231T000000000Z", start_segment=0x20, flaw={"timeline": 2})
+    shutil.copytree(source / "base", out / "base")
+    lone = dirs[0].parent / "lone"
+    shutil.copytree(source / "base" / "20261201T000000000Z", lone / "base" / "20261201T000000000Z")
+    assert offsite_pitr._already_dropped(out, "wal") == offsite_pitr._already_dropped(lone, "wal") != []
+
+
+def test_a_damaged_list_of_pruned_labels_cannot_add_rsync_rules(dirs):
+    _, out = dirs
+    out.mkdir()
+    (out / offsite_pitr.PRUNED_BASES).write_text("20261201T000000000Z\n*\n../x\n--delete\n", encoding="utf-8")
+    assert offsite_pitr._already_dropped(out, "base") == ["--exclude=/20261201T000000000Z/"]
+
+
+def test_only_the_latest_pruned_labels_become_rules(dirs):
+    _, out = dirs
+    out.mkdir()
+    labels = [f"20250101T{i:09d}Z" for i in range(60_000)]
+    (out / offsite_pitr.PRUNED_BASES).write_text("\n".join(labels) + "\n", encoding="utf-8")
+    rules = offsite_pitr._already_dropped(out, "base")
+    assert len(rules) == offsite.MAX_RULES and rules[-1] == f"--exclude=/{labels[-1]}/"
+
+
+def test_the_number_of_rules_does_not_depend_on_the_source(dirs):
+    """Лінію й LSN називає джерело: величезні числа не мають дати мільйони правил."""
+    source, out = dirs
+    put_base(source, "20261231T000000000Z", flaw={"timeline": 0xFFFFFFFFFF, "start_lsn": "FFFFFFFF/FFFFFFFF"})
+    shutil.copytree(source / "base", out / "base")
+    assert 0 < len(offsite_pitr._already_dropped(out, "wal")) <= 200
+
+
 # ---------- командний рядок ----------
 
 @pytest.fixture
@@ -478,3 +601,55 @@ def test_second_copy_sees_that_the_new_timeline_stalled(dirs):
         os.utime(path, (when, when))
     with pytest.raises(BackupError, match="WAL отриманий"):
         offsite_pitr.check_pitr(out, 26, 1e9, late)
+
+
+def test_second_copy_sees_a_base_taken_from_a_stale_leader(dirs):
+    source, _ = dirs
+    fill(source, first=2, last=9)
+    for n in range(5, 9):
+        put_wal(source, n, tl="00000002")
+    put_history(source, history=[[1, "0/5000123"]])
+    pull(dirs)
+    put_base(source, "20270101T000000000Z", start_segment=7, flaw={"created": NOW})
+    with pytest.raises(BackupError, match="поза шляхом відновлення"):
+        pull(dirs, now=NOW + 60)
+
+
+def test_the_exact_bounds_of_a_base_reach_the_second_copy(dirs):
+    source, out = dirs
+    fill(source)
+    put_base(source, "20261231T000000000Z", flaw={"checkpoint_lsn": "0/2000060", "end_lsn": "0/2000100"})
+    pull(dirs)
+    m = json.loads((out / "base" / "20261231T000000000Z" / "manifest.json").read_text(encoding="utf-8"))
+    assert (m["checkpoint_lsn"], m["end_lsn"]) == ("0/2000060", "0/2000100")
+
+
+@pytest.mark.parametrize("field", ["checkpoint_lsn", "end_lsn"])
+@pytest.mark.parametrize("value", [5, None, "x", "0/2000060; rm"])
+def test_malformed_bounds_of_a_base_are_refused(dirs, field, value):
+    source, out = dirs
+    fill(source)
+    put_base(source, "20261231T000000000Z", flaw={field: value})
+    with pytest.raises(BackupError, match="поля опису не сходяться"):
+        pull(dirs)
+    assert not (out / "base" / "20261231T000000000Z" / "manifest.json").exists()
+
+
+@pytest.mark.parametrize("received", [None, "soon", True, float("nan")])
+@pytest.mark.parametrize("label", ["20261201T000000000Z", "20261231T000000000Z"])   # стара й найновіша
+def test_a_base_without_a_receive_time_is_a_clear_failure_and_nothing_is_pruned(dirs, received, label):
+    """Теку скопіювали руками з машини копій: у її описі немає часу отримання, тож судити про вік нема за чим."""
+    source, out = dirs
+    three_old_bases(source)
+    pull(dirs)
+    path = out / "base" / label / "manifest.json"
+    m = json.loads(path.read_text(encoding="utf-8"))
+    m.pop("received")
+    path.write_text(json.dumps(m if received is None else {**m, "received": received}), encoding="utf-8")
+    with pytest.raises(BackupError, match=f"{label}.*часу отримання"):
+        offsite_pitr.check_pitr(out, 26, 26, NOW)
+    put_wal(source, 22)
+    with pytest.raises(BackupError, match="часу отримання"):
+        pull(dirs, now=NOW + 60, keep_days=0.0001)
+    assert len(list((out / "base").iterdir())) == 3
+    assert (out / "wal" / TL / (walarchive.segment_name(TL, 22) + ".age")).exists()   # новий WAL при цьому береться

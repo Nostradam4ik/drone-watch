@@ -333,8 +333,8 @@ under a known name is a failure. Retention is by age since received (14 days by 
 older than that are removed except the two newest good ones, together with the WAL only they needed. Nothing is removed in a pull that had any problem, was partial, or whose newest base copy does not pass the check (fresh, WAL
 without gaps since it started): the last usable recovery point must not go together with the old ones. Two pulls into one
 directory cannot run together (a lock). There is no yearly
-tail for these, because a monthly base copy would need a year of WAL. Keep it at least as long as the backup machine keeps its
-base copies (14 by default), or the older WAL is fetched again on every pull. `dronewatch-backup check --pulled` then also
+tail for these, because a monthly base copy would need a year of WAL. What was removed here for age, and WAL older than every good
+base copy kept here, is not fetched again even if the backup machine still holds it. `dronewatch-backup check --pulled` then also
 requires a fresh good base copy, fresh WAL and no gaps since that copy started. The directory has the same layout as on the
 backup machine, so the restore is the usual `dronewatch-backup pitr-restore --out /backups ...` with your private key.
 
@@ -580,6 +580,10 @@ in `config.example.yaml`). A normal swarm never hits them.
 **Measure a scan on the target hardware** before raising the caps: `dronewatch-bench --config deploy/config.yaml` runs the worst
 flood (random detections from every sensor, three times the cap) and says whether a scan fits within `scan_dt` (exit code 1 if
 not). `dronewatch-bench --sweep` prints scan time against the caps.
+
+**Container logs.** Every service in the compose files keeps at most 5 log files of 10 MB (`json-file` driver), so a noisy container
+cannot fill the disk. Older lines are lost: if you must keep logs longer, ship them to another machine. The limit applies to
+containers created after the update: run `docker compose up -d` with the new files, a plain restart keeps the old setting.
 
 ## AI operator assistant
 

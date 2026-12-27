@@ -3,8 +3,14 @@
 #   docker compose -f docker-compose.backup.yml -f docker-compose.export.yml --env-file .env up -d --build
 name: dw-backup
 
+# Журнал кожного контейнера має межу (5 файлів по 10 МБ): без неї балакучий контейнер заповнив би диск
+x-logging: &logging
+  driver: json-file
+  options: {max-size: "10m", max-file: "5"}
+
 services:
   export:
+    logging: *logging
     build: {context: ./export}
     image: dw-backup-export:1
     restart: unless-stopped
