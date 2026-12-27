@@ -240,8 +240,10 @@ docker compose run --rm --no-deps --entrypoint sh data-owner -c '
 - Chaque copie est aussi grande que la base, et il y en a 14. L'outil refuse de démarrer sans la place pour la copie plus
   200 Mo, afin de ne pas remplir le disque où écrit le service.
 - Pendant l'exécution, une copie non chiffrée se trouve dans le dossier de travail (`--work-dir` ; le volume `backup-work` avec
-  docker), aussi sensible que la base. Elle est supprimée à la fin. Si une exécution a été tuée, la suivante
-  la supprime, sans toucher à une exécution encore en cours. Si la copie ne peut pas être supprimée, l'exécution échoue et le dit.
+  docker), aussi sensible que la base. Sous Linux, un dossier où d'autres peuvent écrire est refusé ; sous Windows ce
+  n'est pas contrôlé, choisissez un dossier privé. Elle est supprimée à la fin. Si une exécution a été tuée, la suivante la
+  supprime, sans toucher à une exécution encore en cours. Si l'une de ces copies ne peut pas être supprimée, l'exécution échoue
+  et le dit, même quand la nouvelle sauvegarde est bonne.
 - Les alertes et le journal sont d'un même instant ; les rejeux de ces alertes peuvent être un peu plus récents, ou déjà expirés.
   Un rejeu encore en cours d'écriture est sauvegardé comme incomplet.
 - Les alertes et le journal sont gardés en mémoire pendant la copie (environ 25 Mo pour 80 000 alertes).

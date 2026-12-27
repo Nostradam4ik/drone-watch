@@ -103,7 +103,12 @@ def _work_area(root: Path | None) -> Iterator[tuple[Path, int | None]]:
     """Каталог лише для наших запусків, 0700: (шлях, відкритий каталог). У спільному /tmp під цією назвою могли підкласти посилання.
     На POSIX усе далі йде через відкритий каталог, тож підміна назви посеред роботи нікуди не заведе. У Windows такого нема, зате
     каталог не можна перейменувати, поки в ньому відкрито файл: там перевіряємо ще раз, уже тримаючи замок."""
-    area = (Path(tempfile.gettempdir()) if root is None else root).resolve() / WORK_AREA
+    root = (Path(tempfile.gettempdir()) if root is None else root).resolve()
+    area = root / WORK_AREA
+    if sys.platform != "win32":   # SQLite відкриває копію за шляхом: ніхто інший не має змоги перейменувати наш каталог
+        above = root.stat()
+        if above.st_uid not in (0, os.geteuid()) or (above.st_mode & 0o022 and not above.st_mode & stat.S_ISVTX):
+            raise BackupError(f"у {root} можуть писати інші: незашифровану копію туди класти не можна, задайте інший --work-dir")
     with contextlib.suppress(FileExistsError):
         area.mkdir(mode=0o700)
     wrong = BackupError(f"робочий каталог {area} не наш: приберіть його або задайте інший --work-dir")
@@ -114,7 +119,7 @@ def _work_area(root: Path | None) -> Iterator[tuple[Path, int | None]]:
         return
     fd = os.open(area, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        if not _mine(os.fstat(fd)):
+        if not _mine(os.fstat(fd)) or os.fstat(fd).st_mode & 0o077:
             raise wrong
         yield area, fd
     finally:
@@ -132,9 +137,11 @@ def _unlink(area: Path, fd: int | None, name: str) -> None:
         os.unlink(area / name if fd is None else name, dir_fd=fd)
 
 
-def _remove_orphans(area: Path, fd: int | None) -> None:
+def _remove_orphans(area: Path, fd: int | None) -> list[str]:
     """Незашифровані копії вбитих запусків. Покинутий запуск = замок з нашою назвою й міткою, якого ніхто не тримає; стирається
-    лише файл копії поруч, потім замок. Каталогів ця програма не стирає взагалі."""
+    лише файл копії поруч, потім замок. Каталогів ця програма не стирає взагалі.
+    Повертає, що стерти не вдалося."""
+    problems = []
     for name in os.listdir(area if fd is None else fd):   # noqa: PTH208  (iterdir не вміє відкритий каталог)
         if not LOCK_NAME.fullmatch(name):
             continue
@@ -146,12 +153,16 @@ def _remove_orphans(area: Path, fd: int | None) -> None:
                 f.seek(0)
                 if f.read(len(LOCK_MARK) + 1) != LOCK_MARK or not _is_own_folder(area):
                     continue
-                _unlink(area, fd, copy)
-            _unlink(area, fd, name)
+                left = _remove_copy(area, fd, copy)
+            if left is None:
+                _unlink(area, fd, name)
+            else:   # замок лишається: за ним цю копію впізнає наступний запуск
+                problems.append(left)
         except FileNotFoundError:   # запуск щойно закінчився сам
             continue
         except OSError as e:
-            print(f"увага: не вдалося прибрати незашифрований залишок {area / copy}: {e.strerror}", file=sys.stderr)
+            print(f"увага: не вдалося перевірити залишок {area / name}: {e.strerror}", file=sys.stderr)
+    return problems
 
 
 def _remove_copy(area: Path, fd: int | None, name: str) -> str | None:
@@ -172,7 +183,7 @@ def _remove_copy(area: Path, fd: int | None, name: str) -> str | None:
 def _workspace(root: Path | None) -> Iterator[Path]:
     """Порожній файл для незашифрованої копії. Замок лежить поруч: з'являється раніше за копію, зникає лише коли її вже нема."""
     with _work_area(root) as (area, fd):
-        _remove_orphans(area, fd)
+        problems = _remove_orphans(area, fd)
         run = f"run-{secrets.token_hex(8)}"
         lock, copy = run + ".lock", run + ".db"
         left = None
@@ -198,9 +209,11 @@ def _workspace(root: Path | None) -> Iterator[Path]:
                 with contextlib.suppress(OSError):
                     _unlink(area, fd, lock)
             else:
-                print(f"увага: {left}", file=sys.stderr)
-        if left is not None:   # сюди доходимо лише без іншої помилки: її причину не ховаємо
-            raise BackupError(left)
+                problems.append(left)
+            for problem in problems:
+                print(f"увага: {problem}", file=sys.stderr)
+        if problems:   # сюди доходимо лише без іншої помилки: її причину не ховаємо
+            raise BackupError("; ".join(problems))
 
 
 def _attach(conn: sqlite3.Connection, source: Path) -> None:
@@ -287,10 +300,11 @@ def _take_snapshot(source: Path) -> tuple[sqlite3.Connection, list[str], int | N
 
 
 def copy_live(source: Path, target: Path, *, replays: bool = True) -> None:
-    """Узгоджена копія `source` у новий файл `target`, поки інший процес пише в `source`."""
+    """Узгоджена копія `source` у порожній файл `target`, поки інший процес пише в `source`. Файл уже мусить бути: якщо каталог
+    підмінили, SQLite має впасти, а не створити копію там, де її ніхто не прибере."""
     memory, later, last = _take_snapshot(source)
-    with contextlib.closing(memory), contextlib.closing(sqlite3.connect(target.as_uri(), uri=True, isolation_level=None,
-                                                                        timeout=30)) as conn:
+    with contextlib.closing(memory), contextlib.closing(sqlite3.connect(f"{target.as_uri()}?mode=rw", uri=True,
+                                                                        isolation_level=None, timeout=30)) as conn:
         pages, page = (int(memory.execute(f"PRAGMA {p}").fetchone()[0]) for p in ("page_count", "page_size"))
         _need_room(target.parent, pages * page)
         _before_write()
@@ -389,9 +403,9 @@ def run_sqlite_backup(source: Path, out: Path, recipient: str, *, keep: int = 14
             info, problem = _inspect(plain, previous, accept_history_change)
             _need_room(out, plain.stat().st_size * 1001 // 1000 + 4096)   # age додає 16 байт на кожні 64 КБ
             manifest = backup.save_copy(plain, out, recipient, created, "sqlite", {**info, "replays": replays}, problem)
+            backup.prune(out, keep)
     except (sqlite3.Error, *STORE_ERRORS) as e:
         raise BackupError(f"не вдалося скопіювати базу: {e}") from e
     except OSError as e:
         raise BackupError(f"не вдалося записати копію: {e.strerror or type(e).__name__}") from e
-    backup.prune(out, keep)
     return manifest

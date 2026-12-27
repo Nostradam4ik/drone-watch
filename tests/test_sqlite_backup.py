@@ -277,6 +277,20 @@ def test_a_linked_lock_is_not_opened(src, tmp_path):
     assert copy.exists() and (tmp_path / "elsewhere").exists()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="права POSIX")
+def test_a_work_folder_open_to_others_is_refused(src):
+    area = work_area(src)
+    area.chmod(0o750)
+    with pytest.raises(backup.BackupError, match="робочий каталог"):
+        src.run()
+    area.chmod(0o700)
+    src.work.chmod(0o777)
+    with pytest.raises(backup.BackupError, match="можуть писати інші"):
+        src.run()
+    src.work.chmod(0o1777)   # як /tmp: чуже там не перейменувати
+    src.run()
+
+
 def test_a_copy_that_could_not_be_removed_is_removed_next_time(src, monkeypatch):
     """Windows не дає стерти файл, поки його хтось читає (антивірус). Без замка цей залишок уже ніхто б не впізнав."""
     area = work_area(src)
@@ -314,6 +328,52 @@ def test_an_open_handle_does_not_leave_the_copy_forever(src, monkeypatch):
     assert copy.exists()
     with sqlite_backup._workspace(src.work):
         assert not copy.exists()
+
+
+def test_an_old_copy_that_cannot_be_removed_fails_the_run(src, monkeypatch):
+    """Нова копія добра й лишається, але «успіх» сховав би, що стара незашифрована копія й далі лежить."""
+    copy, lock = abandoned(work_area(src))
+    real = os.unlink
+
+    def busy(path, *args, **kw):
+        if Path(path).name == copy.name:
+            raise PermissionError(13, "зайнято")
+        real(path, *args, **kw)
+
+    monkeypatch.setattr(sqlite_backup, "UNLINK_PAUSE_S", 0.0)
+    with monkeypatch.context() as m:
+        m.setattr(os, "unlink", busy)
+        before = len(backup.read_manifests(src.out))
+        with pytest.raises(backup.BackupError, match=copy.name):
+            src.run()
+        assert len(backup.read_manifests(src.out)) == before + 1
+        for _ in range(4):   # старі добрі копії прибираються й тоді, інакше диск заповнився б
+            with pytest.raises(backup.BackupError):
+                src.run()
+        assert len(backup.read_manifests(src.out)) == 3
+    assert copy.exists() and lock.exists()
+    src.run()
+    assert not copy.exists() and not lock.exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows не дає перейменувати каталог з відкритим файлом")
+@pytest.mark.parametrize("step", ["_take_snapshot", "_inspect"])
+def test_a_replaced_work_folder_leaves_no_copy_behind(src, monkeypatch, step):
+    area = work_area(src)
+    real = getattr(sqlite_backup, step)
+
+    def swap(*args, **kw):
+        result = real(*args, **kw)
+        area.rename(src.work / "previous")
+        area.mkdir(0o700)
+        return result
+
+    monkeypatch.setattr(sqlite_backup, step, swap)
+    if step == "_inspect":   # підставна програма замість age читає копію за шляхом, як і справжня
+        monkeypatch.setattr(backup, "_tool", lambda args, password=None: Path(args[-1]).read_bytes())
+    with pytest.raises(backup.BackupError):
+        src.run()
+    assert leftovers(src.work) == []
 
 
 def test_the_reason_of_a_failure_is_not_hidden_by_a_failed_cleanup(src, monkeypatch, capsys):
