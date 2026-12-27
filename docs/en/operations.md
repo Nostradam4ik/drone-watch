@@ -573,17 +573,20 @@ most half of the window (rounded up), so the rest is left for CRITICAL ones.
 
 What the limit does not promise:
 
-- Windows are fixed, not sliding: around the change from one window to the next, up to twice the limit can be indexed within a
-  short time. The count is kept in memory, so a restart begins a new window, and each server of a cluster counts its own.
+- The limit counts alerts accepted into the queue, in fixed windows, not sliding ones: around the change from one window to the
+  next, up to twice the limit can be accepted within a short time. After a stall, alerts accepted in several windows can be
+  sent together; the queue size below bounds that. The count is kept in memory, so a restart begins a new window, and each server of a cluster counts its own.
 - Up to 256 alerts wait while Mistral or Qdrant is slow. When that queue is full, new alerts are left out, CRITICAL ones
   included, even if the limit is not reached. Indexing has no guaranteed delay.
-- Waiting alerts are sent in groups of up to 32, one embedding call per group.
+- Waiting alerts are sent in groups of up to 32, one embedding call per group. Creating the collection takes one more
+  small call.
 
 In a cluster only the leader indexes. It checks its lease again right before each group: alerts still waiting when it loses the
 lead are left out, but a group already being processed is finished. Alerts left out, for any of these reasons, are missing from
-the similar-case search only: the alert log, the map and the sound are not affected. The service log says when alerts start
-being left out and, once alerts resume in a later window, how many there were. On our demo stand an indexed alert took
-about 5 kB in Qdrant, so a window at the default limit adds about 1 MB.
+the similar-case search only: the alert log, the map and the sound are not affected. The service log
+reports them: a warning when alerts start being left out and, once alerts resume in a later window, a count for the earlier
+one. The count is lost if the service stops first. On our demo stand an indexed alert took about 5 kB in Qdrant, so 200
+alerts add about 1 MB.
 
 **What the model receives.** Zone counts are computed by the server and handed to the model ready-made, with drone and zone
 names in the language of the answer; the model is told not to count lists itself. This reduces mistakes but cannot rule them

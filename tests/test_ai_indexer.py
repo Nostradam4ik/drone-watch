@@ -1,4 +1,5 @@
 """Черга індексації тривог: пачками, з межею на годину, окремим потоком. Кожна тривога в ній це платний виклик."""
+import contextlib
 import logging
 import threading
 import time
@@ -123,26 +124,90 @@ class StuckHandler(logging.Handler):
     """Вивід логу, що завис: повний диск, забитий канал docker."""
     def __init__(self):
         super().__init__()
-        self.release = threading.Event()
+        self.entered, self.gate = threading.Event(), threading.Event()
 
     def emit(self, record):
-        self.release.wait(10)
+        self.entered.set()
+        self.gate.wait(10)
+
+
+class RaisingHandler(logging.Handler):
+    def emit(self, record):
+        raise OSError("no space left")
+
+
+@contextlib.contextmanager
+def handler(h):
+    logger = logging.getLogger("dronewatch")
+    logger.addHandler(h)
+    try:
+        yield h
+    finally:
+        if isinstance(h, StuckHandler):
+            h.gate.set()
+        logger.removeHandler(h)
 
 
 def test_a_stuck_log_does_not_hold_the_scan(index):
-    handler = StuckHandler()
-    logger = logging.getLogger("dronewatch")
-    logger.addHandler(handler)
-    try:
-        ix = AlertIndexer(index, 1, gather_s=0.0)
+    ix = AlertIndexer(index, 1, gather_s=0.0)
+    with handler(StuckHandler()) as stuck:
+        ix.submit(row(0))
+        ix.submit(row(1))   # понад межу: є що сказати в лозі
+        assert stuck.entered.wait(5)
         started = time.monotonic()
         for n in range(5):
-            ix.submit(row(n))   # друга й далі понад межу, про це є що сказати в лозі
+            ix.submit(row(n))
+            ix.reject("збій")
         assert time.monotonic() - started < 2
-    finally:
-        handler.release.set()
-        logger.removeHandler(handler)
     assert ix.flush(10)
+
+
+def test_a_raising_log_does_not_stop_indexing(index):
+    ix = AlertIndexer(index, 4, gather_s=0.1)
+    with handler(RaisingHandler()):
+        for n in range(3):
+            ix.submit(row(n))   # третя понад половину
+        assert ix.flush(10)
+    assert ix.submit(row(9, "CRITICAL")) and ix.flush(10)
+    assert [r["track_id"] for r in index.rows] == [0, 1, 9]
+
+
+def test_close_does_not_wait_for_a_stuck_log(index):
+    index.gate.clear()
+    ix = AlertIndexer(index, 100, gather_s=0.0)
+    ix.submit(row(1))
+    assert index.entered.wait(10)
+    ix.submit(row(2))
+    with handler(StuckHandler()):
+        started = time.monotonic()
+        ix.close(0.01)
+        assert time.monotonic() - started < 3
+    index.gate.set()
+
+
+def test_the_hourly_count_includes_every_kind_of_loss(index, caplog):
+    clock = Clock()
+    ix = AlertIndexer(index, 100, clock=clock, gather_s=0.0)
+    ix.submit(row(1), lambda: False)   # лідером став інший
+    assert ix.flush(10)
+    real, index.index_many = index.index_many, lambda rows: (_ for _ in ()).throw(AiUnavailable("down"))
+    ix.submit(row(2))
+    assert ix.flush(10)
+    index.index_many = real
+    ix.reject("збій черги")
+    clock.now += 3601
+    ix.submit(row(3))
+    assert ix.flush(10)
+    assert any("за попередню годину" in m and m.endswith(": 3") for m in caplog.messages)
+
+
+def test_notes_are_written_at_close_when_no_thread_ever_started(index, monkeypatch, caplog):
+    ix = AlertIndexer(index, 100, gather_s=0.0)
+    with monkeypatch.context() as m:
+        m.setattr(threading.Thread, "start", lambda self: (_ for _ in ()).throw(RuntimeError("can't start new thread")))
+        assert not ix.submit(row(1))
+    ix.close(1)
+    assert ix.flush(1) and any("потік" in m for m in caplog.messages)
 
 
 def test_a_thread_that_does_not_start_is_tried_again(index, monkeypatch, caplog):

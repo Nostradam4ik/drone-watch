@@ -271,13 +271,14 @@ class Elector:
         log.warning("HA: я лідер, epoch %d", epoch)
 
     def stop(self) -> None:
-        """Чистий вихід: звільнити оренду, щоб резерв не чекав ttl."""
-        if self.epoch is not None:
+        """Чистий вихід: звільнити оренду, щоб резерв не чекав ttl. Спершу перестаємо бути лідером самі: сховище може звільнити
+        оренду раніше, ніж дійде його відповідь."""
+        epoch, self.epoch, self.role = self.epoch, None, Role.STANDBY
+        if epoch is not None:
             try:
-                self.store.release(self.owner, self.epoch)
+                self.store.release(self.owner, epoch)
             except LeaseStoreError:
                 log.warning("HA: не вдалося звільнити оренду при виході, резерв чекатиме ttl")
-        self.epoch, self.role = None, Role.STANDBY
 
 
 def run_forever(elector: Elector, stop: threading.Event) -> None:

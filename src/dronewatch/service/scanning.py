@@ -60,8 +60,9 @@ def _submit_for_indexing(rt: Runtime, alerts: list[Alert], epoch: int | None) ->
     try:
         for alert in alerts:
             rt.ai.indexer.submit({**alert, "sensors": ",".join(alert["sensors"])}, lambda: rt.leads(epoch))
-    except Exception:
-        log.exception("AI: не вдалося поставити тривогу в чергу індексації")
+    except Exception as e:   # лог звідси міг би затримати скан, тож пише його потік черги
+        with contextlib.suppress(Exception):
+            rt.ai.indexer.reject(f"не вдалося поставити тривогу в чергу ({type(e).__name__}: {e})")
 
 
 async def scan_step(app: FastAPI, rt: Runtime) -> None:

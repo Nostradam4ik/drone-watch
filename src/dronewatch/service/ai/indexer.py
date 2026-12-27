@@ -3,6 +3,7 @@
 
 Потік власний, а не зі спільного набору asyncio.to_thread: з того набору живе й розсилка стану, і завислий Mistral
 затримував би скани. Межу лічимо лише в памʼяті: перезапуск починає її наново. На журнал тривог черга не впливає."""
+import contextlib
 import logging
 import threading
 import time
@@ -38,6 +39,7 @@ class AlertIndexer:
         self._closed = False
         self._window_start = clock()
         self._taken = self._taken_other = self._skipped = 0
+        self._told = False   # про втрати цієї години вже сказано
 
     def submit(self, row: dict[str, Any], allowed: Callable[[], bool] = lambda: True) -> bool:
         """Ставить тривогу в чергу й одразу повертається. False: у пошук вона не потрапить. `allowed` питаємо ще раз перед самим
@@ -76,6 +78,12 @@ class AlertIndexer:
         with self._cond:
             return self._cond.wait_for(lambda: not self._queue and not self._notes and not self._busy, timeout)
 
+    def reject(self, why: str) -> None:
+        """Тривога в пошук не потрапить через збій поза чергою. Запише про це наш потік, а не той, хто викликав."""
+        with self._cond:
+            self._roll_window()
+            self._skip(why)
+
     def close(self, timeout: float) -> None:
         """Віддає те, що чекає, але не довше за timeout: завислий сервіс не має тримати зупинку."""
         with self._cond:
@@ -87,8 +95,15 @@ class AlertIndexer:
         with self._cond:
             left = len(self._queue)
             self._queue.clear()
-        if left:
-            log.warning("AI: сервіс зупиняється, %d тривог не потрапили в пошук схожих", left)
+            notes = [f"AI: сервіс зупиняється, у пошук схожих не потрапило тривог: {left}"] if left else []
+            if thread is None or not thread.is_alive():   # більше нікому їх записати
+                notes, self._notes = self._notes + notes, []
+            self._cond.notify_all()
+        if notes:   # окремим потоком: завислий лог теж не має тримати зупинку
+            with contextlib.suppress(RuntimeError):
+                last = threading.Thread(target=_report, args=(notes,), daemon=True)
+                last.start()
+                last.join(1.0)
 
     def _roll_window(self) -> None:
         now = self._clock()
@@ -98,10 +113,12 @@ class AlertIndexer:
             self._notes.append(f"AI: за попередню годину обліку в пошук схожих не потрапило тривог: {self._skipped}")
         self._window_start = now
         self._taken = self._taken_other = self._skipped = 0
+        self._told = False
 
     def _skip(self, why: str) -> None:
         self._skipped += 1
-        if self._skipped == 1:   # один рядок на годину, а не на кожну тривогу
+        if not self._told:   # один рядок на годину, а не на кожну тривогу
+            self._told = True
             self._notes.append(f"AI: {why}. Частина тривог цієї години не потрапить у пошук схожих; журнал тривог повний")
             self._cond.notify_all()
 
@@ -115,22 +132,32 @@ class AlertIndexer:
                 if self._queue:
                     self._cond.wait_for(lambda: len(self._queue) >= BATCH or self._closed, self._gather_s)
                     batch = [self._queue.popleft() for _ in range(min(BATCH, len(self._queue)))]
-                notes, self._notes = self._notes, []
                 self._busy = True
-            try:
-                for note in notes:
-                    log.warning(note)
-                self._index_batch(batch)
-            except Exception as e:   # не лише AiUnavailable: непередбачена помилка клієнта Qdrant не має вбити потік
-                log.warning("AI: не вдалося проіндексувати інциденти у Qdrant (%d): %s", len(batch), e)
-            finally:
-                with self._cond:
-                    self._busy = False
-                    self._cond.notify_all()
+            lost, why = self._index_batch(batch)
+            with self._cond:
+                self._skipped += lost
+                notes, self._notes = self._notes, []
+            _report(notes + why)   # аж після роботи: лог, що завис чи падає, не стоїть між дозволом і викликом
+            with self._cond:
+                self._busy = False
+                self._cond.notify_all()
 
-    def _index_batch(self, batch: list[tuple[dict[str, Any], Callable[[], bool]]]) -> None:
-        rows = [row for row, allowed in batch if allowed()]   # питаємо зараз, а не коли тривога стала в чергу
-        if len(rows) < len(batch):
-            log.warning("AI: ця копія вже не лідер, у пошук схожих не потрапило тривог: %d", len(batch) - len(rows))
-        if rows:
-            self._index.index_many(rows)
+    def _index_batch(self, batch: list[tuple[dict[str, Any], Callable[[], bool]]]) -> tuple[int, list[str]]:
+        """Скільки тривог втрачено і що про це сказати."""
+        why: list[str] = []
+        try:
+            rows = [row for row, allowed in batch if allowed()]   # питаємо зараз, а не коли тривога стала в чергу
+            lost = len(batch) - len(rows)
+            if lost:
+                why.append(f"AI: ця копія вже не лідер, у пошук схожих не потрапило тривог: {lost}")
+            if rows:
+                self._index.index_many(rows)
+            return lost, why
+        except Exception as e:   # не лише AiUnavailable: непередбачена помилка клієнта Qdrant не має вбити потік
+            return len(batch), [*why, f"AI: не вдалося проіндексувати інциденти у Qdrant ({len(batch)}): {e}"]
+
+
+def _report(lines: list[str]) -> None:
+    for line in lines:
+        with contextlib.suppress(Exception):   # обробник логу, що падає, не має спинити індексацію
+            log.warning("%s", line)

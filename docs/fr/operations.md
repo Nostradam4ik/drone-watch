@@ -610,18 +610,20 @@ alertes autres que CRITICAL peuvent occuper au plus la moitié de la fenêtre (a
 
 Ce que ce plafond ne promet pas :
 
-- Les fenêtres sont fixes et non glissantes : au passage de l'une à l'autre, jusqu'à deux fois le plafond peut être indexé en
-  peu de temps. Le compteur est en mémoire : un redémarrage ouvre une nouvelle fenêtre, et chaque serveur d'un cluster a le sien.
+- Le plafond compte les alertes acceptées dans la file, par fenêtres fixes et non glissantes : au passage de l'une à l'autre,
+  jusqu'à deux fois le plafond peut être accepté en peu de temps. Après un blocage, des alertes acceptées dans plusieurs fenêtres
+  peuvent partir ensemble ; la taille de la file, ci-dessous, en fixe la borne. Le compteur est en mémoire : un redémarrage ouvre une nouvelle fenêtre, et chaque serveur d'un cluster a le sien.
 - Jusqu'à 256 alertes attendent quand Mistral ou Qdrant est lent. Si cette file est pleine, les nouvelles alertes sont écartées,
   CRITICAL comprises, même si le plafond n'est pas atteint. Le délai d'indexation n'est pas garanti.
-- Les alertes en attente partent par groupes de 32 au plus, avec un appel de plongement par groupe.
+- Les alertes en attente partent par groupes de 32 au plus, avec un appel de plongement par groupe. La création de la
+  collection demande un petit appel de plus.
 
 Dans un cluster, seul le leader indexe. Il vérifie de nouveau son bail juste avant chaque groupe : les alertes encore en attente
 quand il perd ce rôle sont écartées, mais un groupe déjà en cours de traitement est mené à terme. Les alertes écartées, quelle qu'en soit la
 raison, manquent uniquement à la recherche de cas similaires : le journal des alertes, la carte et le son ne sont pas touchés. Le
-journal du service signale quand des alertes commencent à être écartées puis, à la reprise des alertes dans une fenêtre
-ultérieure, combien l'ont été. Sur notre plateforme de démonstration, une alerte indexée occupait environ 5 ko dans Qdrant :
-une fenêtre au plafond par défaut ajoute donc environ 1 Mo.
+journal du service les signale : un avertissement quand des alertes commencent à être écartées puis, à la reprise des alertes
+dans une fenêtre ultérieure, un décompte pour la précédente. Ce décompte est perdu si le service s'arrête avant. Sur notre
+plateforme de démonstration, une alerte indexée occupait environ 5 ko dans Qdrant : 200 alertes ajoutent donc environ 1 Mo.
 
 **Ce que reçoit le modèle.** Les décomptes par zone sont calculés par le serveur et fournis tout faits au modèle, avec les noms
 des drones et des zones dans la langue de la réponse ; il lui est demandé de ne pas compter les listes lui-même. Cela réduit les

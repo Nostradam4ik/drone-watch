@@ -3,6 +3,7 @@
 симуляцію до підтвердженого треку за кілька сканів) тестувала б трекер, а не гачок індексації, який є предметом
 цього завдання — трекер і так покритий tests/test_health.py."""
 import asyncio
+import logging
 import threading
 from types import SimpleNamespace
 
@@ -14,6 +15,7 @@ from dronewatch.service.ai.errors import AiUnavailable
 from dronewatch.service.ai.indexer import AlertIndexer
 from dronewatch.service.dashboard_auth import LoginLimiter
 from dronewatch.service.engine import Engine, Zone
+from dronewatch.service.ha import Elector, HaState
 
 ALERT = {"ts": 1.0, "track_id": 7, "level": "WARNING", "zone": "z", "pos": [1.0, 2.0, 0.0], "speed": 5.0, "sensors": ["radar1"]}
 
@@ -163,12 +165,52 @@ def test_a_leader_with_a_valid_lease_indexes():
     assert len(indexed) == 1
 
 
-def test_a_failing_queue_is_not_a_scan_error():
+def test_a_failing_queue_is_not_a_scan_error(caplog):
+    """І рядок про це пише не скан: завислий лог зупинив би його."""
     rt = _leader_rt([])
+    writers = []
+
+    class _WhoWrites(logging.Handler):
+        def emit(self, record):
+            writers.append(threading.get_ident())
 
     def broken(row, allowed):
         raise RuntimeError("queue")
 
-    rt.ai.indexer.submit = broken
-    asyncio.run(app.scan_step(app.app, rt))
+    real, rt.ai.indexer.submit = rt.ai.indexer.submit, broken
+    handler = _WhoWrites()
+    logging.getLogger("dronewatch").addHandler(handler)
+    try:
+        asyncio.run(app.scan_step(app.app, rt))
+        assert writers == []
+        real(ALERT)   # потік черги живий і доносить рядок
+        assert rt.ai.indexer.flush(10)
+    finally:
+        logging.getLogger("dronewatch").removeHandler(handler)
     assert rt.scan.errors == 0
+    assert any("queue" in m for m in caplog.messages) and threading.get_ident() not in writers
+
+
+def test_a_leader_that_is_leaving_starts_nothing_after_the_lease_is_free():
+    """Сховище вже звільнило оренду, а відповідь ще в дорозі: у цей час платити не можна."""
+    indexed = []
+    rt = _leader_rt(indexed)
+
+    class _Store:
+        def acquire(self, owner, ttl_ms):
+            return 42
+
+        def release(self, owner, epoch):
+            assert epoch == 42
+            assert rt.ai.indexer.flush(10)   # відповідь затрималася, черга встигла прокинутись
+
+    def promote(epoch):
+        rt.engine.journal.epoch = epoch
+
+    elector = Elector(_Store(), "a", 30.0, on_promote=promote, on_demote=lambda role: None)
+    elector.step()
+    rt.ha = HaState(elector, "a")
+    asyncio.run(app.scan_step(app.app, rt))
+    assert rt.leads(42)
+    rt.ha.shutdown()
+    assert indexed == []
