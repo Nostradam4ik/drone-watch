@@ -111,11 +111,11 @@ class TrackWatch:
             scan.setdefault((diffs[0][1], sid), set()).add(model)
         fresh: dict[int, set[str]] = {}
         for (tid, sid), models in scan.items():
+            self.rf.setdefault(tid, RFHistory())
             if len(models) == 1:
                 model = next(iter(models))
                 self.idents.setdefault(tid, {}).setdefault(sid, Counter())[model] += 1
                 fresh.setdefault(tid, set()).add(model)
-                self.rf.setdefault(tid, RFHistory())
             else:
                 fresh.setdefault(tid, set()).add(UNKNOWN_MODEL)   # не голос, але й не згода: див. RFHistory.current
         changes = []
@@ -147,7 +147,9 @@ class TrackWatch:
         for tid in list(self.idents):
             if tid not in alive:
                 del self.idents[tid]
-                self.rf.pop(tid, None)
+        for tid in list(self.rf):   # окремо: після самих лише неоднозначних сканів історія є, а голосів нема
+            if tid not in alive:
+                del self.rf[tid]
 
     # --- пікірування
     def update_dives(self, t: float, tracks: list[Track], ground: GroundFrame | None) -> None:

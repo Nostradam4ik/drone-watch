@@ -486,3 +486,19 @@ def test_one_sensor_naming_two_models_for_a_target_is_not_agreement():
     assert eng.watch.rf[tr.id].snapshot(t)["rf_current"] == "leleka-100"
     eng.watch.assign_idents([("rf1", az, "leleka-100"), ("rf1", az, "geran-2")], eng.tracker.tracks, eng.sensors, t + 0.5)
     assert eng.watch.rf[tr.id].snapshot(t + 0.5)["rf_current"] is None
+
+
+def test_two_models_in_the_very_first_rf_scan_are_remembered_and_forgotten_with_the_track():
+    eng = run_late(lambda i: None)
+    tr, rf = eng.tracker.tracks[0], eng.sensors["rf1"]
+    az = math.atan2(tr.x[1] - rf.pos[1], tr.x[0] - rf.pos[0])
+    assert not eng.watch.rf
+    for i in range(8):
+        found = [("rf1", az, "leleka-100")] + ([("rf1", az, "geran-2")] if i == 0 else [])
+        eng.watch.assign_idents(found, eng.tracker.tracks, eng.sensors, i * 0.5)
+        if i == 0:
+            assert eng.watch.identity(tr.id)["model"] is None   # голосу з цього нема
+        assert eng.watch.rf[tr.id].current(i * 0.5) == ("leleka-100" if i * 0.5 >= STALE_S else None)
+    eng.watch.idents.clear()   # трек, що мав лише неоднозначні скани
+    eng.watch.forget_idents(set())
+    assert not eng.watch.rf
