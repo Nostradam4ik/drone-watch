@@ -388,6 +388,22 @@ def test_wal_missing_from_the_start_of_the_needed_base_is_a_gap(tmp_path, extra)
     assert walarchive.wal_status(out, 300, now=1000.0)["gaps"] == []   # доброї базової копії ще немає: початок невідомий
 
 
+@pytest.mark.parametrize("extra", [{"history": [[1, "0/B000123"]]}, {}])
+def test_archive_that_ends_before_the_needed_base_is_a_failure(tmp_path, capsys, extra):
+    out = switched(tmp_path / "wal", range(5, 11), range(11, 15), **extra)
+    assert walarchive.wal_status(out, 300, now=1000.0, since=14)["gaps"] == []   # рівно на межі: сегмент є
+    put_archived(out, seg(1, 15))   # старий лідер дописав саме цей номер, але на своїй лінії
+    with pytest.raises(backup.BackupError, match=seg(2, 15)):
+        walarchive.wal_status(out, 300, now=1000.0, since=15)
+    label = "20261201T000000000Z"
+    base = tmp_path / "base" / label
+    base.mkdir(parents=True)
+    (base / "manifest.json").write_text(json.dumps({"label": label, "created": 1.0, "suspect": False, "start_lsn": "0/F000000",
+                                                    "timeline": 2}))
+    assert backup.main(["check", "--out", str(tmp_path), "--wal-only", "--wal-max-age-s", "1e12"]) == 1
+    assert seg(2, 15) in capsys.readouterr().err
+
+
 def test_old_leader_activity_does_not_hide_a_stalled_new_timeline(tmp_path):
     out = switched(tmp_path, range(5, 14), range(11, 15), history=[[1, "0/B000123"]])
     put_archived(out, seg(1, 14), created=1500.0)

@@ -224,6 +224,8 @@ def wal_status(out_dir: Path, max_age_s: float, now: float | None = None, since:
         by_timeline.setdefault(timeline_of(n), []).append(number_of(n.removesuffix(".partial")))
     gaps: list[tuple[str, str]] = []
     last_line = timeline_of(newest[0])
+    if max(by_timeline[last_line]) < since:   # пропуску між сегментами тут не видно: після кінця архіву просто нічого немає
+        raise BackupError(f"архів WAL кінчається раніше, ніж починається базова копія: немає сегмента {segment_name(last_line, since)}")
     found = (_chain_gaps(by_timeline, last_line, ancestries[last_line], since) if last_line in ancestries
              else _line_gaps(by_timeline, since))
     for tl, a, b in found:
