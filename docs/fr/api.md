@@ -119,6 +119,20 @@ Si aucune image n'arrive pendant 3 secondes (ou 6 balayages, si c'est plus long)
 données en direct, la carte devient grise, un signal doux retentit et la page ouvre une nouvelle connexion. Une connexion ouverte
 ne suffit pas à prouver que les données sont en direct.
 
+## Carte d'alerte
+
+Une carte montre le niveau, le modèle et le camp, le numéro de la cible, l'heure, la zone et la vitesse, puis les deux boutons de
+décision. Un clic sur la carte, ou sur « ⋯ », ouvre le reste : les preuves, le commentaire et « ▶ Rejouer ». Si un seul type de
+capteur a confirmé la cible, les preuves sont toujours visibles.
+
+Après une décision, le panneau propose « Annuler » pendant 10 secondes. L'annulation réécrit la décision précédente ; les deux
+entrées restent dans l'historique et dans le journal d'audit. Le second clic d'un double-clic est ignoré : il ne peut pas décider
+de l'alerte suivante.
+
+Ordre : `CRITICAL` sans décision, `WARNING` sans décision, alertes décidées. Les alertes des cibles amies sont repliées à la fin en
+une ligne qui les compte ; elles comptent toujours comme sans décision et déclenchent toujours une notification. Une alerte sort de
+ce groupe si sa cible en direct n'est plus amie, si ses données RF se contredisent ou si elles ne sont plus à jour.
+
 ## Alertes sans décision
 
 Le panneau affiche les 30 alertes les plus récentes. Une alerte `CRITICAL` plus ancienne reste à l'écran tant qu'un opérateur ne l'a

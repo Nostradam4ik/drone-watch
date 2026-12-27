@@ -111,6 +111,19 @@ signal that falls into that second plays with the next frame.
 If no frame arrives for 3 seconds (or 6 scans, if that is longer), a red banner says that there is no live data, the map turns
 grey, one soft signal plays and the page opens a new connection. An open connection alone does not count as live.
 
+## Alert card
+
+A card shows the level, the model and side, the target number, the time, the zone and the speed, then the two decision buttons.
+A click on the card, or "⋯", opens the rest: the evidence, the note field and "▶ Replay". When only one type of sensor confirmed
+the target, the evidence is always visible.
+
+After a decision the panel offers "Undo" for 10 seconds. Undo writes the previous decision back; both entries stay in the history
+and in the audit log. The second click of a double click is ignored, so it cannot decide the next alert.
+
+Order: undecided `CRITICAL`, undecided `WARNING`, decided. Alerts of friendly targets are folded into one line at the end that
+counts them; they still count as awaiting a decision and still raise a notification. An alert leaves the fold if its live target is
+no longer friendly, if its RF data conflict, or if they are out of date.
+
 ## Undecided alerts
 
 The panel shows the 30 newest alerts. An older `CRITICAL` alert stays on screen until an operator confirms or dismisses it, and

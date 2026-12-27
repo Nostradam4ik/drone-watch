@@ -1,5 +1,5 @@
 :root {
-  --ink: #060a10; --panel: #0b131c; --line: #1c2b38; --text: #dce7ee; --muted: #64808f;
+  --ink: #060a10; --panel: #0b131c; --line: #1c2b38; --text: #dce7ee; --muted: #64808f; --soft: #a9bcc8;
   --ok: #33e6c2; --warn: #ffb020; --crit: #ff3b63; --sensor: #4fc3ff;
   --face-label: "Space Grotesk", "Segoe UI", sans-serif;
   --face-data: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
@@ -19,12 +19,10 @@ header { display: flex; flex-wrap: wrap; gap: 7px 20px; align-items: center; pad
 @keyframes ping { 0% { transform: scale(.5); opacity: .9; } 100% { transform: scale(2.1); opacity: 0; } }
 header h1 { font: 700 17px/1 var(--face-label); margin: 0; letter-spacing: -.01em; color: var(--text); }
 
-/* HUD-текстура на всій сторінці: скляні сканлайни + вінʼєтка по краях. Один глобальний шар атмосфери,
-   а не ефект на кожному елементі — свідомо один акцент на весь екран. */
+/* Вінʼєтка по краях, один шар на всю сторінку. Смужок тут нема свідомо: вони псували дрібний текст. */
 #hud {
   position: fixed; inset: 0; pointer-events: none; z-index: 9;
   background:
-    repeating-linear-gradient(0deg, #000 0px, #000 1px, transparent 1px, transparent 3px),
     radial-gradient(ellipse at center, transparent 55%, #000a 100%);
   opacity: .5; mix-blend-mode: overlay;
 }
@@ -114,22 +112,36 @@ h2.hd-alerts { --accent: var(--crit); } h2.hd-sensors { --accent: var(--sensor);
 h2.hd-tracks { --accent: var(--ok); } h2.hd-ai { --accent: var(--ok); }
 
 #alerts { overflow-y: auto; min-height: 0; }
-.alert { padding: 9px 16px 9px 13px; border-bottom: 1px solid var(--line); border-left: 3px solid var(--line); display: grid; gap: 3px; }
+.alert { padding: 7px 12px 8px 11px; border-bottom: 1px solid var(--line); border-left: 3px solid var(--line); display: grid; gap: 3px; }
 .alert.CRITICAL { border-left-color: var(--crit); } .alert.WARNING { border-left-color: var(--warn); }
-.alert .lvl { font: 600 11.5px var(--face-label); letter-spacing: .03em; }
+.alert .top { font: 600 13.5px/1.3 var(--face-label); }
+.alert .lvl { font: 700 13px var(--face-label); letter-spacing: .03em; }
 .alert.CRITICAL .lvl { color: var(--crit); } .alert.WARNING .lvl { color: var(--warn); }
-.alert.friend { opacity: .6; }
-.alert.reviewed { opacity: .55; }
-.alert .rv { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 2px; cursor: default; }
-.alert .rv button { font: 600 11px var(--face-label); padding: 2px 8px; border: 1px solid var(--line); background: transparent; color: var(--muted); border-radius: 3px; cursor: pointer; }
-.alert .rv button:hover { color: var(--text, #dde); border-color: var(--muted); }
-.alert .rv button.on { color: var(--text, #dde); border-color: var(--muted); }
-.alert .rv input { flex: 1 1 100%; font: 11.5px var(--face-label); padding: 3px 6px; background: transparent; color: inherit; border: 1px solid var(--line); border-radius: 3px; }
-.alert .rv .st { font: 600 11px var(--face-label); color: var(--muted); }
+.alert.friend { opacity: .85; }
+.alert.reviewed { opacity: .7; }
+.alert .rv { display: flex; align-items: center; gap: 6px 14px; flex-wrap: wrap; margin-top: 3px; cursor: default; }
+.alert .rv button { font: 600 13px var(--face-label); padding: 4px 10px; min-height: 28px; border: 1px solid #3d5768; background: #13212d; color: var(--text); border-radius: 3px; cursor: pointer; }
+.alert .rv button:hover { border-color: var(--soft); background: #1a2c3a; }
+.alert .rv button.on { border-color: var(--soft); }
+.alert .rv button.more { margin-left: auto; min-width: 34px; background: transparent; }
+.alert.reviewed:not(.open) .rv [data-review] { display: none; }   /* уже вирішене: змінити рішення можна в розгорнутій картці */
+.alert:not(.open) :is([data-note], .rpbtn, .evidence:not(.weak)) { display: none; }
+#alerts .friends { width: 100%; padding: 9px 12px; text-align: left; border: 0; border-bottom: 1px solid var(--line); background: var(--ink); color: var(--soft);
+                   font: 600 13px var(--face-label); cursor: pointer; }
+#alerts .friends::after { content: " ▸"; } #alerts .friends[aria-expanded="true"]::after { content: " ▾"; }
+#alerts .friends b { color: var(--crit); font-weight: 600; }
+#undo { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 12px; background: #13212d;
+        border-top: 1px solid var(--ok); font: 600 13px var(--face-label); }
+#undo button { font: 600 13px var(--face-label); min-height: 30px; padding: 4px 14px; border: 1px solid var(--ok); border-radius: 3px; background: transparent; color: var(--ok); cursor: pointer; }
+body #undo[hidden] { display: none; }
+body.panel-alerts #undo:not([hidden]) { display: flex; position: sticky; bottom: 0; }
+.alert .rv input { flex: 1 1 100%; font: 13px var(--face-label); padding: 3px 6px; background: transparent; color: inherit; border: 1px solid var(--line); border-radius: 3px; }
+.alert .rv .st { font: 600 13px var(--face-label); color: var(--soft); }
 #alerts-new { margin-left: 8px; font-weight: 600; color: var(--crit); }
-.alert .id { color: var(--muted); font-weight: 500; }
-.alert .meta { color: var(--muted); font-size: 11.5px; display: flex; align-items: center; gap: 7px; }
-.alert .meta .sep { width: 1px; height: 10px; background: var(--line); }
+.alert .id { color: var(--soft); font-weight: 500; }
+.alert .meta { color: var(--soft); font-size: 13px; line-height: 1.35; }
+.alert .line { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 10px; }
+.alert .evidence.weak { color: var(--warn); }
 .empty { padding: 18px 16px; color: var(--muted); font-size: 12px; }
 
 .sensor { display: flex; align-items: center; gap: 9px; padding: 6px 16px 6px 13px; font-size: 12.5px; border-left: 3px solid transparent; }
@@ -242,6 +254,7 @@ td.NONE, dd.NONE { color: var(--ok); } td.WARNING, dd.WARNING { color: var(--war
   #header-details[aria-expanded="true"] { border-color: var(--ok); }
   header:has(#header-details[aria-expanded="false"]) .stat:not(:has(#s-tracks, #s-enemy)) { display: none; }
 }
+@media (max-width: 800px) { #alerts button, #undo button { min-height: 44px; } }
 @media (max-width: 800px) { #splitter { display: none; } main { grid-template-columns: 1fr; grid-template-rows: 55vh 1fr; } aside { border-left: 0; border-top: 1px solid var(--line); } }
 
 /* журнал дій (admin) */
@@ -254,8 +267,8 @@ td.NONE, dd.NONE { color: var(--ok); } td.WARNING, dd.WARNING { color: var(--war
 #ai-box[hidden] { display: none; }
 
 /* ---------- відтворення інциденту ---------- */
-.alert .rpbtn { margin-top: 6px; font: 600 11px var(--face-label); padding: 2px 8px; border: 1px solid var(--line); background: transparent;
-  color: var(--muted); border-radius: 3px; cursor: pointer; }
+.alert .rpbtn { margin-top: 4px; font: 600 13px var(--face-label); padding: 4px 10px; border: 1px solid #3d5768; background: transparent;
+  color: var(--text); border-radius: 3px; cursor: pointer; }
 .alert .rpbtn:hover { color: var(--text); border-color: var(--muted); }
 #replay { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 6; display: flex; align-items: center; gap: 10px;
   padding: 8px 12px; background: #060a10ee; border: 1px solid var(--warn); border-left: 3px solid var(--warn); border-radius: 3px;
@@ -290,7 +303,7 @@ body.panel #alerts, body.panel #tracks { max-height: none; overflow: visible; }
 
 /* Бокова панель: тривоги завжди зверху, під ними вкладки (треки, датчики, AI, журнал), одна відкрита на всю решту висоти */
 aside > .sec-alerts { flex: none; }
-aside > #alerts { flex: 1 1 38%; min-height: 110px; }
+aside > #alerts { flex: 1 1 48%; min-height: 110px; }
 #tabs { flex: none; display: flex; gap: 2px; padding: 0 8px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); background: var(--ink); }
 #tabs button { appearance: none; background: none; border: 0; border-bottom: 2px solid transparent; color: var(--muted); cursor: pointer;
                font: 600 12.5px var(--face-label); padding: 9px 12px 7px; }

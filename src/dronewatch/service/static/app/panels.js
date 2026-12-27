@@ -90,16 +90,13 @@ export function render(msg) {
   const unreviewed = msg.alerts.filter(a => a.status === "new").length;
   counter.hidden = !unreviewed; counter.textContent = unreviewed ? t("alerts.unreviewed", { n: unreviewed }) + (msg.alerts_hidden ? " " + t("alerts.hidden", { n: msg.alerts_hidden }) : "") : "";
   if (msg.alerts.length) {
-    const ordered = msg.alerts.map((a, i) => [a, i]).sort((x, y) => urgency(x[0]) - urgency(y[0]) || x[1] - y[1]).map(x => x[0]);
     const live = new Map(msg.tracks.map(track => [track.id, track]));
-    const liveHint = a => {
-      const hint = a.restored ? null : radarHint(live.get(a.track_id));
-      return hint ? `<span class="meta">${esc(t("radar_hint.label"))} · ${esc(hint)}</span>` : "";
-    };
-    const alertsHtml = ordered.map(a =>
-      `<div class="alert ${a.level}${a.side === "friend" ? " friend" : ""}${a.status !== "new" ? " reviewed" : ""}" data-track="${a.track_id}"${a.restored ? " data-old" : ""} title="${esc(t("alert.show"))}"><span><span class="lvl">${esc(a.level === "CRITICAL" ? t("alert.critical") : t("alert.warning"))}</span> <span class="id">#${a.track_id} · ${esc(serverText(a.zone))}</span>${alertTag(msg, a)}</span>` +
-      `<span class="meta"><span>${whenText(a.ts)}</span><span class="sep"></span><span>${a.speed} ${t("unit.ms")}</span><span class="sep"></span><span>${esc(evidenceText(a.sensors, a.model))}</span></span>` +
-      liveHint(a) + reviewHtml(a) + (a.id ? `<button type="button" class="rpbtn" data-replay="${a.id}" title="${esc(t("alert.replay_tip"))}">${esc(t("alert.replay"))}</button>` : "") + `</div>`).join("");
+    const ordered = msg.alerts.map((a, i) => [a, i]).sort((x, y) => urgency(x[0]) - urgency(y[0]) || x[1] - y[1]).map(x => x[0]);
+    const ours = ordered.filter(a => surelyFriend(a, live.get(a.track_id))), others = ordered.filter(a => !ours.includes(a));
+    const undecided = ours.filter(a => a.status === "new").length;
+    const alertsHtml = others.map(a => cardHtml(msg, a, live)).join("") + (ours.length
+      ? `<button type="button" class="friends" title="${esc(t("alerts.friends_tip"))}">${esc(t("alerts.friends", { n: ours.length }))}${undecided ? ` <b>${esc(t("alerts.unreviewed", { n: undecided }))}</b>` : ""}</button>` +
+        `<div class="friends-list">${ours.map(a => cardHtml(msg, a, live)).join("")}</div>` : "");
     if (alertsHtml !== lastAlerts) { lastAlerts = alertsHtml; rebuildAlerts(box, alertsHtml); }   // чернетка коментаря не входить у HTML: набір тексту не перебудовує список
     const current = new Set();
     msg.alerts.forEach(a => {
@@ -138,6 +135,31 @@ document.getElementById("lost-list").addEventListener("click", e => {
 // Після відтворення таблиця цілей має перемалюватись, навіть якщо живий кадр не змінився
 export function invalidateTable() { lastTbody = null; }
 
+// Картка: два рядки тексту й рядок рішення. Коментар, докази й повтор відкриває «⋯» або клік по картці.
+// Докази лише одного типу датчика видно завжди: рішення за одним радаром ризиковане, це треба знати до кліку.
+function cardHtml(msg, a, live) {
+  const hint = a.restored ? null : radarHint(live.get(a.track_id));
+  const weak = new Set(a.sensors).size < 2;
+  return `<div class="alert ${a.level}${a.side === "friend" ? " friend" : ""}${a.status !== "new" ? " reviewed" : ""}" data-track="${a.track_id}"${a.restored ? " data-old" : ""} title="${esc(t("alert.show"))}">` +
+    `<span class="top"><span class="lvl">${esc(a.level === "CRITICAL" ? t("alert.critical") : t("alert.warning"))}</span> <span class="id">#${a.track_id}</span>${alertTag(msg, a)}</span>` +
+    `<span class="meta line"><span>${esc(serverText(a.zone))} · ${a.speed} ${t("unit.ms")}</span><span>${whenText(a.ts)}</span></span>` +
+    (hint ? `<span class="meta">${esc(t("radar_hint.label"))} · ${esc(hint)}</span>` : "") +
+    `<span class="meta evidence${weak ? " weak" : ""}">${esc(evidenceText(a.sensors, a.model))}</span>` +
+    reviewHtml(a) + (a.id ? `<button type="button" class="rpbtn" data-replay="${a.id}" title="${esc(t("alert.replay_tip"))}">${esc(t("alert.replay"))}</button>` : "") + `</div>`;
+}
+// Згортаємо лише певних «своїх»: якщо ціль тепер не «своя», RF-дані суперечать або застаріли, картка стоїть серед решти.
+const surelyFriend = (a, track) => a.side === "friend" && (a.restored || !track || (track.side === "friend" && !track.identity_conflict && !track.rf_stale));
+let openCard = null, friendsOpen = false;   // що розгорнуто: не входить у HTML, тож переживає перебудову списку
+function applyOpen(box) {
+  for (const card of box.querySelectorAll(".alert")) {
+    const more = card.querySelector("[data-more]"), open = !!more && +more.dataset.more === openCard;
+    card.classList.toggle("open", open);
+    if (more) more.setAttribute("aria-expanded", String(open));
+  }
+  const fold = box.querySelector(".friends");
+  if (fold) { fold.setAttribute("aria-expanded", String(friendsOpen)); fold.nextElementSibling.hidden = !friendsOpen; }
+}
+
 // Рішення оператора по тривозі. Усе від користувача (автор, коментар) іде через esc.
 let seenAlerts = new Set(), firstMsg = true, lastTbody = null, lastAlerts = null;
 const urgency = a => a.status !== "new" ? 2 : a.level === "CRITICAL" ? 0 : 1;   // нерозглянута загроза завжди зверху
@@ -150,11 +172,12 @@ const noteDraft = {};   // id тривоги -> незавершений ком�
 function reviewHtml(a) {
   const done = a.status !== "new";
   const tip = done ? `${REVIEW_TEXT[a.status]} · ${esc(a.reviewed_by || "")} · ${new Date(a.reviewed_at * 1000).toLocaleString(LOCALE)}${a.review_note ? " · " + esc(a.review_note) : ""}` : "";
-  if (!can("operator")) return `<span class="rv" data-id="${a.id}">${done ? `<span class="st" title="${tip}">${a.status === "confirmed" ? "✓" : "✕"} ${REVIEW_TEXT[a.status]}</span>` : ""}</span>`;
-  return `<span class="rv" data-id="${a.id}">` +
-    (done ? `<span class="st" title="${tip}">${a.status === "confirmed" ? "✓" : "✕"} ${REVIEW_TEXT[a.status]}</span>` : "") +
+  const state = done ? `<span class="st" title="${tip}">${a.status === "confirmed" ? "✓" : "✕"} ${REVIEW_TEXT[a.status]}</span>` : "";
+  const more = a.id ? `<button type="button" class="more" data-more="${a.id}" title="${esc(t("alert.more"))}" aria-label="${esc(t("alert.more"))}">⋯</button>` : "";
+  if (!can("operator")) return `<span class="rv" data-id="${a.id}">${state}${more}</span>`;
+  return `<span class="rv" data-id="${a.id}">` + state +
     `<button type="button" data-review="confirmed" class="${a.status === "confirmed" ? "on" : ""}">${esc(t("alert.confirm"))}</button>` +
-    `<button type="button" data-review="dismissed" class="${a.status === "dismissed" ? "on" : ""}">${esc(t("alert.dismiss"))}</button>` +
+    `<button type="button" data-review="dismissed" class="${a.status === "dismissed" ? "on" : ""}">${esc(t("alert.dismiss"))}</button>` + more +
     `<input type="text" maxlength="500" placeholder="${esc(t("alert.note"))}" data-note></span>`;
 }
 // Перебудова списку не повинна красти фокус у оператора, який пише коментар: зберігаємо поле й виділення, потім повертаємо
@@ -164,28 +187,66 @@ function rebuildAlerts(box, html) {
     ? { id: act.closest(".rv").dataset.id, s: act.selectionStart, e: act.selectionEnd } : null;
   box.innerHTML = html;
   paint(box);
+  applyOpen(box);
   box.querySelectorAll("input[data-note]").forEach(i => { const v = noteDraft[i.closest(".rv").dataset.id]; if (v) i.value = v; });
   if (keep) {
     const i = box.querySelector(`.rv[data-id="${keep.id}"] input[data-note]`);
     if (i) { i.focus(); i.setSelectionRange(keep.s, keep.e); }
   }
 }
-async function sendReview(id, status) {
+async function sendReview(id, status, note = noteDraft[id] || null) {   // true: сервер записав
   try {
     const r = await fetch(`/api/incidents/${id}/review`, { method: "POST", credentials: "same-origin",
-      headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status, note: noteDraft[id] || null }) });
-    if (r.status === 403) { toast({ level: "WARNING", text: t("alert.forbidden") }); return; }
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status, note }) });
+    if (r.status === 403) { toast({ level: "WARNING", text: t("alert.forbidden") }); return false; }
     if (!r.ok) throw new Error("HTTP " + r.status);
     delete noteDraft[id];   // новий стан прийде з наступним скан-повідомленням
     if (document.activeElement && document.activeElement.matches("input[data-note]")) document.activeElement.blur();   // інакше картка не перебудується
-  } catch (err) { toast({ level: "WARNING", text: t("alert.save_failed", { reason: err.message }) }); }
+    return true;
+  } catch (err) { toast({ level: "WARNING", text: t("alert.save_failed", { reason: err.message }) }); return false; }
 }
+
+// «Скасувати»: рішення вже на сервері, скасування записує поверх нього попереднє (обидва лишаються в історії й журналі дій).
+const UNDO_MS = 10000;
+let undo = null, undoTimer = 0;
+function offerUndo(next) {
+  clearTimeout(undoTimer);
+  undo = next;
+  const bar = document.getElementById("undo");
+  bar.hidden = !undo;
+  if (!undo) return;
+  bar.querySelector("span").textContent = t("review.done", { id: undo.track, what: REVIEW_TEXT[undo.status] });
+  undoTimer = setTimeout(() => offerUndo(null), UNDO_MS);
+}
+async function decide(id, status) {
+  const before = S.liveMsg && S.liveMsg.alerts.find(a => a.id === id), draft = noteDraft[id];
+  if (!await sendReview(id, status) || !before) return;
+  offerUndo({ id, status, track: before.track_id, was: before.status, wasNote: before.review_note || null, draft });
+}
+document.querySelector("#undo button").addEventListener("click", async () => {
+  const last = undo; if (!last) return;
+  if (!await sendReview(last.id, last.was, last.wasNote)) return;   // не записалось: кнопка лишається
+  if (last.draft) {   // набраний коментар повертаємо в поле
+    noteDraft[last.id] = last.draft;
+    const field = document.querySelector(`#alerts .rv[data-id="${last.id}"] input[data-note]`); if (field) field.value = last.draft;
+  }
+  if (undo === last) offerUndo(null);
+});
 document.getElementById("alerts").addEventListener("input", e => {
   const inp = e.target.closest("input[data-note]"); if (inp) noteDraft[inp.closest(".rv").dataset.id] = inp.value;
 });
 document.getElementById("alerts").addEventListener("click", e => {
-  const btn = e.target.closest("button[data-review]"); if (!btn) return;
-  sendReview(+btn.closest(".rv").dataset.id, btn.dataset.review);
+  if (e.target.closest(".friends")) { friendsOpen = !friendsOpen; applyOpen(e.currentTarget); return; }
+  const more = e.target.closest("button[data-more]");
+  if (more) { openCard = openCard === +more.dataset.more ? null : +more.dataset.more; applyOpen(e.currentTarget); return; }
+  const btn = e.target.closest("button[data-review]");
+  if (btn) {
+    if (e.detail > 1) return;   // подвійний клік: після першого під курсором уже наступна тривога
+    decide(+btn.closest(".rv").dataset.id, btn.dataset.review);
+    return;
+  }
+  const card = e.target.closest(".alert"), own = card && card.querySelector("[data-more]");
+  if (own && !e.target.closest(".rv, .rpbtn")) { openCard = +own.dataset.more; applyOpen(e.currentTarget); }
 });
 
 // Тип цілі в тривозі: беремо з поточного треку (тривога зберігає лише швидкість і зону)
@@ -268,7 +329,7 @@ document.getElementById("truth").addEventListener("change", pushData);
 
 // Клік по тривозі наводить карту на ціль і відкриває її досьє
 document.getElementById("alerts").addEventListener("click", e => {
-  if (e.target.closest(".rv")) return;   // кнопки й коментар рішення не наводять карту на ціль
+  if (e.target.closest(".rv, .friends")) return;   // кнопки й коментар рішення не наводять карту на ціль
   const rp = e.target.closest("button[data-replay]");
   if (rp) { if (PANEL) sendToMain({ replay: +rp.dataset.replay }); else startReplay(+rp.dataset.replay); return; }
   if (PANEL) { const c = e.target.closest(".alert[data-track]"); if (c && !("old" in c.dataset)) sendToMain({ select: +c.dataset.track }); return; }
