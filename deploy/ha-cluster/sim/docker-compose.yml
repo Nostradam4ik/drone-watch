@@ -78,34 +78,45 @@ x-broker-cmd: &broker-cmd
     install -m 0600 -o mosquitto -g mosquitto /run/broker-src/broker.key /mosquitto/certs-server/server.key
     exec /docker-entrypoint.sh /usr/sbin/mosquitto -c /mosquitto/config/mosquitto.conf
 
+# Журнал кожного контейнера має межу (5 файлів по 10 МБ): без неї балакучий контейнер заповнив би диск
+x-logging: &logging
+  driver: json-file
+  options: {max-size: "10m", max-file: "5"}
+
 services:
   # ---------- машини ----------
   node-a:
+    logging: *logging
     <<: *holder
     networks: {dwsim: {ipv4_address: 10.77.0.11}}
     ports: ["127.0.0.1:8101:8000"]
   node-b:
+    logging: *logging
     <<: *holder
     networks: {dwsim: {ipv4_address: 10.77.0.12}}
     ports: ["127.0.0.1:8102:8000"]
   witness:
+    logging: *logging
     <<: *holder
     networks: {dwsim: {ipv4_address: 10.77.0.13}}
 
   # ---------- etcd ----------
   etcd-a:
+    logging: *logging
     image: quay.io/coreos/etcd:v3.5.37
     network_mode: "service:node-a"
     restart: "no"
     environment: {<<: *etcd-env, ETCD_NAME: node-a, ETCD_ADVERTISE_CLIENT_URLS: "https://${A_IP}:2379", ETCD_INITIAL_ADVERTISE_PEER_URLS: "https://${A_IP}:2380"}
     volumes: ["./certs/node-a:/certs:ro"]
   etcd-b:
+    logging: *logging
     image: quay.io/coreos/etcd:v3.5.37
     network_mode: "service:node-b"
     restart: "no"
     environment: {<<: *etcd-env, ETCD_NAME: node-b, ETCD_ADVERTISE_CLIENT_URLS: "https://${B_IP}:2379", ETCD_INITIAL_ADVERTISE_PEER_URLS: "https://${B_IP}:2380"}
     volumes: ["./certs/node-b:/certs:ro"]
   etcd-w:
+    logging: *logging
     image: quay.io/coreos/etcd:v3.5.37
     network_mode: "service:witness"
     restart: "no"
@@ -114,6 +125,7 @@ services:
 
   # ---------- PostgreSQL під Patroni ----------
   pg-a:
+    logging: *logging
     build: {context: ../patroni}
     image: dw-patroni:16
     network_mode: "service:node-a"
@@ -123,6 +135,7 @@ services:
     volumes: ["./certs/node-a:/certs:ro", "pg-a:/var/lib/postgresql/data"]
     depends_on: [etcd-a]
   pg-b:
+    logging: *logging
     image: dw-patroni:16
     pull_policy: never
     network_mode: "service:node-b"
@@ -134,6 +147,7 @@ services:
 
   # ---------- Redis і Sentinel ----------
   redis-a:
+    logging: *logging
     image: redis:8
     network_mode: "service:node-a"
     restart: "no"
@@ -141,6 +155,7 @@ services:
     environment: {NODE_IP: "${A_IP}", REDIS_PASSWORD: "${REDIS_PASSWORD}"}
     volumes: ["../redis/entrypoint.sh:/opt/dw/entrypoint.sh:ro", "redis-a:/data", "./certs/node-a:/certs:ro"]
   redis-b:
+    logging: *logging
     image: redis:8
     network_mode: "service:node-b"
     restart: "no"
@@ -148,6 +163,7 @@ services:
     environment: {NODE_IP: "${B_IP}", REDIS_PASSWORD: "${REDIS_PASSWORD}", REDIS_REPLICAOF: "${A_IP}"}
     volumes: ["../redis/entrypoint.sh:/opt/dw/entrypoint.sh:ro", "redis-b:/data", "./certs/node-b:/certs:ro"]
   sentinel-a:
+    logging: *logging
     image: redis:8
     network_mode: "service:node-a"
     restart: "no"
@@ -156,6 +172,7 @@ services:
     volumes: ["../sentinel/entrypoint.sh:/opt/dw/entrypoint.sh:ro", "sentinel-a:/data", "./certs/node-a:/certs:ro"]
     depends_on: [redis-a]
   sentinel-b:
+    logging: *logging
     image: redis:8
     network_mode: "service:node-b"
     restart: "no"
@@ -164,6 +181,7 @@ services:
     volumes: ["../sentinel/entrypoint.sh:/opt/dw/entrypoint.sh:ro", "sentinel-b:/data", "./certs/node-b:/certs:ro"]
     depends_on: [redis-b]
   sentinel-w:
+    logging: *logging
     image: redis:8
     network_mode: "service:witness"
     restart: "no"
@@ -173,6 +191,7 @@ services:
 
   # ---------- брокери й сервіси (стартують після схеми: sim.sh up) ----------
   mosquitto-a:
+    logging: *logging
     image: eclipse-mosquitto:2
     network_mode: "service:node-a"
     restart: "no"
@@ -186,6 +205,7 @@ services:
       - ./certs/node-a/broker.crt:/run/broker-src/broker.crt:ro
       - ./certs/node-a/broker.key:/run/broker-src/broker.key:ro
   mosquitto-b:
+    logging: *logging
     image: eclipse-mosquitto:2
     network_mode: "service:node-b"
     restart: "no"
@@ -200,6 +220,7 @@ services:
       - ./certs/node-b/broker.key:/run/broker-src/broker.key:ro
 
   service-a:
+    logging: *logging
     <<: *unprivileged
     build: {context: ../../.., dockerfile: docker/service.Dockerfile}
     image: dw-service:ha
@@ -209,6 +230,7 @@ services:
     volumes: ["./config.sim.yaml:/config/config.yaml:ro", "./certs/node-a/ca.crt:/certs/ca.crt:ro", "./certs/node-a/http.crt:/tls/http.crt:ro", "./certs/node-a/http.key:/tls/http.key:ro"]
     depends_on: [mosquitto-a]
   service-b:
+    logging: *logging
     <<: *unprivileged
     image: dw-service:ha
     pull_policy: never

@@ -560,6 +560,10 @@ in `config.example.yaml`). A normal swarm never hits them.
 flood (random detections from every sensor, three times the cap) and says whether a scan fits within `scan_dt` (exit code 1 if
 not). `dronewatch-bench --sweep` prints scan time against the caps.
 
+**Container logs.** Every service in the compose files keeps at most 5 log files of 10 MB (`json-file` driver), so a noisy container
+cannot fill the disk. Older lines are lost: if you must keep logs longer, ship them to another machine. The limit applies to
+containers created after the update: run `docker compose up -d` with the new files, a plain restart keeps the old setting.
+
 ## AI operator assistant
 
 A chat in the dashboard: the operator asks in natural language ("what is in zone A now?", "has this happened before?"), and an

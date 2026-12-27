@@ -3,8 +3,14 @@
 # Без PostgreSQL, брокера й сервісу. Порти лише на адресі WireGuard ${NODE_IP}.
 name: dw-witness
 
+# Журнал кожного контейнера має межу (5 файлів по 10 МБ): без неї балакучий контейнер заповнив би диск
+x-logging: &logging
+  driver: json-file
+  options: {max-size: "10m", max-file: "5"}
+
 services:
   etcd:
+    logging: *logging
     image: quay.io/coreos/etcd:v3.5.37
     restart: unless-stopped
     ports: ["${NODE_IP:?задайте NODE_IP у .env}:2379:2379", "${NODE_IP:?задайте NODE_IP у .env}:2380:2380"]
@@ -31,6 +37,7 @@ services:
       - ${CERTS_DIR:-./certs}:/certs:ro
 
   sentinel:
+    logging: *logging
     image: redis:8
     restart: unless-stopped
     entrypoint: ["/bin/sh", "/opt/dw/entrypoint.sh"]

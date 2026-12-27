@@ -272,3 +272,19 @@ def test_backup_healthcheck_uses_the_same_limits_as_the_environment():
     pairs = dict(pairwise(test))
     assert pairs["--base-max-age-hours"] == "${BACKUP_MAX_AGE_H:-26}"
     assert pairs["--wal-max-age-s"] == "${WAL_MAX_AGE_S:-300}"
+
+
+COMPOSE_FILES = sorted(p for p in [*ROOT.glob("docker-compose*.yml"), *(ROOT / "deploy").rglob("docker-compose*.yml")])
+
+
+@pytest.mark.parametrize("compose", COMPOSE_FILES, ids=lambda p: p.relative_to(ROOT).as_posix())
+def test_every_service_has_a_bounded_container_log(compose):
+    """json-file без max-size росте без межі: балакучий контейнер заповнив би диск, а з ним стали б база, журнал і копії."""
+    services = load(compose)["services"]
+    assert services
+    for name, svc in services.items():
+        log = svc.get("logging") or {}
+        options = log.get("options") or {}
+        assert log.get("driver") == "json-file", f"{compose.name}: {name}: журнал контейнера без межі"
+        assert re.fullmatch(r"[1-9]\d?m", str(options.get("max-size"))), f"{compose.name}: {name}: max-size"
+        assert re.fullmatch(r"[1-9]", str(options.get("max-file"))), f"{compose.name}: {name}: max-file"
