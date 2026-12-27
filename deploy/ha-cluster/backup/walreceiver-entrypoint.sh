@@ -11,6 +11,7 @@ set -eu
 for v in WALRECV_DSN DW_WALRECV_PASSWORD BACKUP_RECIPIENT; do
     eval "[ -n \"\${$v:-}\" ]" || { echo "walreceiver: змінна $v не задана" >&2; exit 2; }
 done
+case "$DW_WALRECV_PASSWORD" in *CHANGE_ME*) echo "walreceiver: DW_WALRECV_PASSWORD це заповнювач CHANGE_ME з env.example, він публічний: задайте свій пароль" >&2; exit 2 ;; esac
 : "${WAL_SHIP_INTERVAL_S:=5}" "${WAL_SLOT:=dw_wal}" "${WAL_IN:=/tmp/wal}"
 install -d -m 0700 "$WAL_IN"
 

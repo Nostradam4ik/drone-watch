@@ -1,6 +1,7 @@
 """Друга копія для PITR (wal/ і base/): джерело вважається зламаним. Передачу тут замінює копіювання з каталогу."""
 import hashlib
 import json
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -435,3 +436,45 @@ def test_a_clock_behind_the_stored_copies_stops_the_pull(dirs):
     pull(dirs)
     with pytest.raises(BackupError, match="відстає"):
         pull(dirs, now=NOW - 3 * DAY)
+
+
+def put_history(source: Path, **flaw) -> None:
+    folder = source / "wal" / "00000002"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "00000002.history.age").write_bytes(b"h")
+    (folder / "00000002.history.age.json").write_text(json.dumps(
+        {"file": "00000002.history.age", "created": NOW, "sha256": digest(b"h"), "size": 1, **flaw}), encoding="utf-8")
+
+
+def test_second_copy_sees_a_gap_after_the_switch(dirs):
+    source, _ = dirs
+    fill(source, first=2, last=7)       # старий лідер писав і після перемикання в сегменті 5
+    for n in (7, 8):
+        put_wal(source, n, tl="00000002")
+    put_history(source, history=[[1, "0/5000123"]])
+    with pytest.raises(BackupError, match=walarchive.segment_name("00000002", 5)):
+        pull(dirs)
+
+
+def test_second_copy_refuses_a_malformed_switch_point(dirs):
+    source, out = dirs
+    fill(source)
+    put_history(source, history=[[1, "not-an-lsn"]])
+    with pytest.raises(BackupError, match="поля опису не сходяться"):
+        pull(dirs)
+    assert not (out / "wal" / "00000002" / "00000002.history.age.json").exists()
+
+
+def test_second_copy_sees_that_the_new_timeline_stalled(dirs):
+    source, out = dirs
+    fill(source, first=2, last=7)
+    for n in range(5, 9):
+        put_wal(source, n, tl="00000002")
+    put_history(source, history=[[1, "0/5000123"]])
+    pull(dirs)
+    late = NOW + 3 * DAY
+    for path in (out / "wal").glob("*/*.age.json"):   # старий лідер шле й далі, а нова лінія стоїть
+        when = late if path.parent.name == TL else NOW
+        os.utime(path, (when, when))
+    with pytest.raises(BackupError, match="WAL отриманий"):
+        offsite_pitr.check_pitr(out, 26, 1e9, late)
