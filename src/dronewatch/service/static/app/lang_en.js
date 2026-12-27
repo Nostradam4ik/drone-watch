@@ -147,6 +147,8 @@ export const EN = {
   "audit.intact": "intact at start-up",
   "audit.damaged": "DAMAGED from record {id}",
   "audit.unavailable": "audit log unavailable",
+  "ai.step_limit": "I reached the step limit before I could answer.",
+  "ai.tool_limit": "This request needs too many tool calls. Try a more specific question.",
   "ai.title": "AI assistant",
   "ai.empty": "Ask about the current state or past incidents",
   "ai.placeholder": "E.g.: what is in the buffer zone now?",
