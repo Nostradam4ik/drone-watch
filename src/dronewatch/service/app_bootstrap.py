@@ -122,7 +122,8 @@ def refuse_placeholder_passwords(cfg: config.Config) -> None:
         found["mqtt.password"] = cfg.mqtt.password
     for env, key, url in (("DRONEWATCH_HA_REDIS_URL", "ha.redis_url", cfg.ha.redis_url),
                           ("DRONEWATCH_REDIS_URL", "dashboard.redis_url", cfg.dashboard.redis_url)):
-        found[env if os.environ.get(env) else key] = os.environ.get(env) or url
+        effective = os.environ.get(env) or url
+        found[env if os.environ.get(env) else key] = dashboard_redis.url_password(effective) if effective else None
     for name, value in found.items():
         if "CHANGE_ME" in (value or ""):
             raise ValueError(f"{name}: це заповнювач CHANGE_ME з env.example, він публічний: задайте свій пароль")

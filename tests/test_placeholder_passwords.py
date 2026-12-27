@@ -105,11 +105,18 @@ def test_service_refuses_the_placeholder_from_the_config_file(monkeypatch):
 
 @pytest.mark.parametrize(("section", "env"), [("ha", "DRONEWATCH_HA_REDIS_URL"), ("dashboard", "DRONEWATCH_REDIS_URL")])
 def test_service_refuses_the_placeholder_inside_a_redis_url(monkeypatch, section, env):
+    pytest.importorskip("redis")
     monkeypatch.delenv(env, raising=False)
     cfg = config.Config()
-    getattr(cfg, section).redis_url = "rediss://:CHANGE_ME@redis:6379"
-    with pytest.raises(ValueError, match="redis_url"):
+    for url in ("rediss://:CHANGE_ME@redis:6379", "rediss://:CHANGE%5FME@redis:6379", "rediss://redis:6379?password=CHANGE%5FME"):
+        getattr(cfg, section).redis_url = url
+        with pytest.raises(ValueError, match="redis_url") as e:
+            app_bootstrap.refuse_placeholder_passwords(cfg)
+        assert "redis:6379" not in str(e.value)
+    for url in ("rediss://:real%5Fpassword@redis:6379", "rediss://:real@CHANGE_ME:6379", "rediss://CHANGE_ME:real@redis:6379"):
+        getattr(cfg, section).redis_url = url   # закодований справжній пароль; заповнювач не в паролі
         app_bootstrap.refuse_placeholder_passwords(cfg)
+    getattr(cfg, section).redis_url = "rediss://:CHANGE_ME@redis:6379"
     monkeypatch.setenv(env, "rediss://:a-real-password@redis:6379")
     app_bootstrap.refuse_placeholder_passwords(cfg)
     monkeypatch.setenv(env, "rediss://:CHANGE_ME@redis:6379")
