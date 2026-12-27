@@ -149,6 +149,7 @@ capteurs, et les réflexions, les décalages dépendant de la direction ou une h
 
 Une case distincte, décochée par défaut (`/api/coverage?trees=true`), recalcule la couverture et les hauteurs comme si les
 arbres et les bois étaient opaques. Le fichier est généré à partir de la même carte hors ligne :
+En mode précision, si vous cochez les arbres, la légende indique aussi la hauteur supposée ou signale que les données sont indisponibles.
 
 ```sh
 dronewatch-trees --pmtiles data/map/paris.pmtiles --out data/map/trees.npz   # ~8 Mo pour Paris

@@ -127,7 +127,7 @@ function drawCoverage(c, askedTrees) {
     document.getElementById("cov-stats").innerHTML = ACC.map((f, i) =>
       `<div><i data-bg="${f.color}"></i>${esc(f.label)}<b>${a.stats[i]} %</b></div>`).join("") +
       `<div class="sub">${esc(t("cov.acc_median", { m: a.median_h_m === null ? "-" : a.median_h_m, alt: c.target_alt_m }))}</div>` +
-      `<div class="sub">${esc(t("cov.acc_limits"))}</div>`;
+      treeNote + `<div class="sub">${esc(t("cov.acc_limits"))}</div>`;
     paint(document.getElementById("cov-stats"));
     return true;
   }

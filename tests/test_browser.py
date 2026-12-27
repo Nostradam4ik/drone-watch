@@ -584,6 +584,8 @@ def test_trees_checkbox_asks_for_a_worst_case_and_never_pretends_trees_were_coun
                 "stats": {"blind": 0.0, "weak": 0.0, "good": 100.0, "strong": 0.0, "total": 1, "ident": 0.0}}
         if "floor=true" in url:
             body |= {"floor": [8], "floor_stats": [100.0, 0.0, 0.0, 0.0, 0.0, 0.0]}
+        if "accuracy=true" in url:
+            body["accuracy"] = {"h": [5], "stats": [100, 0, 0, 0, 0, 0], "median_h_m": 5}
         route.fulfill(json=body)
 
     dash.page.route("**/api/coverage*", answer)
@@ -605,6 +607,16 @@ def test_trees_checkbox_asks_for_a_worst_case_and_never_pretends_trees_were_coun
     have_file["yes"] = False
     trees.check()
     expect(stats).to_contain_text("Дерева НЕ враховано")
+    dash.page.locator("#cov-acc").check()
+    expect(stats).to_contain_text("Медіанна похибка")
+    expect(stats).to_contain_text("Дерева НЕ враховано", timeout=1500)
+    trees.uncheck()
+    expect(stats).to_contain_text("Медіанна похибка")
+    expect(stats).not_to_contain_text("Дерева НЕ враховано")
+    have_file["yes"] = True
+    trees.check()
+    expect(stats).to_contain_text("12 м: це припущення")
+    expect(stats).to_contain_text("Медіанна похибка")
 
 
 def test_legend_toggles(dash):
