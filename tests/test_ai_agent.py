@@ -1,4 +1,6 @@
 """Цикл tool-calling агента: обмежена кількість ітерацій, trace викликів, стійкість до невідомого тулу."""
+import pytest
+
 from dronewatch.fusion.sim import default_sensors
 from dronewatch.service import app
 from dronewatch.service.ai import agent
@@ -98,3 +100,18 @@ def test_tool_result_travels_as_tool_role_message_not_folded_into_prompt():
     non_tool_messages = [m for m in second_call_messages if m["role"] != "tool"]
     assert tool_messages, "очікувався хоча б один message з role=tool"
     assert all('"tracks"' not in m["content"] for m in non_tool_messages if isinstance(m.get("content"), str))
+
+
+@pytest.mark.parametrize(("lang", "steps", "tools"), [
+    ("uk", "Не вдалося", "Забагато"),
+    ("en", "step limit", "tool calls"),
+    ("fr", "limite d’étapes", "appels aux outils"),
+])
+@pytest.mark.parametrize("count", [1, agent.MAX_TOOL_CALLS_PER_ASK + 1])
+def test_limit_answers_follow_language(lang, steps, tools, count):
+    phrase = steps if count == 1 else tools
+    calls = [ToolCall(id=str(i), name="get_state", args={}) for i in range(count)]
+    llm = _ScriptedLlm([ChatResult(content=None, tool_calls=calls)])
+    result = agent.ask("?", llm=llm, rt=_runtime(), index=_FakeIndex(), max_iterations=1, lang=lang)
+    assert phrase in result.answer
+    assert len(result.tool_calls) == min(count, agent.MAX_TOOL_CALLS_PER_ASK)

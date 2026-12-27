@@ -197,7 +197,9 @@ les surveiller.
 
 **Disque.** Une machine de sauvegarde morte fait conserver aux nœuds au plus `WAL_SLOT_KEEP_MB` (10 Go) de WAL ; au-delà, le slot
 est invalidé et l'archive a un trou. Sur la machine de sauvegarde, les WAL sont gardés à partir de la plus ancienne des
-`BACKUP_KEEP` sauvegardes de base : surveillez l'espace libre les premiers jours.
+`BACKUP_KEEP` sauvegardes de base : surveillez l'espace libre les premiers jours. Une sauvegarde de base interrompue brutalement
+(coupure de courant, arrêt forcé) laisse son fichier chiffré ; une sauvegarde de base ultérieure le supprime dès que rien n'y a
+été écrit depuis 12 heures.
 
 **Restaurer à un instant** (sur une machine avec la clé privée, PostgreSQL 16, `age`, `gzip` et `dronewatch` ; l'image
 `dw-backup:16` a tout sauf la clé) :
