@@ -10,6 +10,8 @@
 - [Event floods and thread safety](#event-floods-and-thread-safety)
 - [AI operator assistant](#ai-operator-assistant)
 
+On phones, tap **Details** to show the candidate count, event total, time and signed-in user. Friendly track levels use a muted, high-contrast color.
+
 ## Audit log
 
 A separate `audit_log` table in the same database as the incidents: who (name, role), when, what, on what, with what result and
@@ -565,6 +567,7 @@ agent on Mistral AI decides which real data to look at, through four read-only t
 `get_incidents`, `search_similar_incidents`) over the same `Engine` as the HTTP API. `search_similar_incidents` is a semantic
 search for similar past alerts in Qdrant (`mistral-embed` embeddings), not a keyword search: new alerts are indexed in
 the background, usually within seconds, up to an hourly limit.
+If the assistant reaches its step or tool-call limit, the service explains the limit in the requested language.
 
 **Indexing limit.** An indexed alert costs a paid embedding and stays in Qdrant: nothing is deleted there automatically. Each
 running service therefore accepts at most `ai.max_indexed_per_hour` alerts (200 by default) in a one-hour window; `0` turns

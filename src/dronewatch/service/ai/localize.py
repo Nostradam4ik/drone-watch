@@ -24,6 +24,10 @@ def _dictionary(lang: str) -> dict[str, dict[str, str]]:
     return data
 
 
+def ui_text(lang: str, key: str) -> str:
+    return _dictionary(lang)["ui"][key]
+
+
 def _zones(text: str, ui: dict[str, str]) -> str:
     for prefix, key in ZONE_PREFIXES.items():
         text = text.replace(prefix, ui[key].replace("{rest}", ""))

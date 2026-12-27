@@ -19,6 +19,19 @@ PREFIX = "dw:"
 TIMEOUT_S = 2.0   # довше блокувати потік запиту немає сенсу: краще швидка відмова 503
 
 
+def url_password(url: str) -> str | None:
+    """Пароль з URL так, як його прочитає сам клієнт (розкодований, з урахуванням ?password=). None, якщо пароля нема, URL
+    непридатний чи пакета redis немає: з таким URL connect() однаково відмовить."""
+    try:
+        from redis.connection import parse_url
+    except ImportError:
+        return None
+    try:
+        return parse_url(url).get("password")
+    except ValueError:
+        return None
+
+
 def connect(url: str) -> Any:
     """Клієнт Redis із таймаутами; пінгує одразу: недоступний Redis не дає сервісу стартувати (fail-closed)."""
     try:

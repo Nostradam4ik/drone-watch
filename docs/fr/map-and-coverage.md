@@ -52,6 +52,7 @@ Les capteurs de la palette sont idéaux : sans biais ni retard. Chaque modificat
 5 km du centre, au moins un radar ou deux capteurs de relèvement), relance la simulation et ouvre une nouvelle session de
 pistage. En `mode: live`, l'éditeur est indisponible (409) : les capteurs réels ont des clés et des ACL sur le broker et sont
 définis dans la configuration.
+Les modifications sont enregistrées dans l’ordre. Vous pouvez continuer à modifier les capteurs pendant un enregistrement.
 
 Avec Docker, `docker compose --profile sandbox up -d --build` lance une démo sur https://localhost:8001 (profil `sandbox`,
 configuration `deploy/config.demo.yaml`, sans utilisateurs, donc en lecture seule) à côté du service réel sur le port 8000.
