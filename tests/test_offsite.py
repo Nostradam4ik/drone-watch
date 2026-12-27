@@ -410,6 +410,18 @@ def test_pull_between_two_local_directories(dirs):
     assert offsite.pull(fetch, out, now=NOW) == []
 
 
+@pytest.mark.skipif(not shutil.which("rsync"), reason="немає rsync")
+def test_a_pruned_copy_is_not_transferred_again(dirs, tmp_path):
+    source, out = dirs
+    gone, kept = put(source, 1), put(source, 2)
+    out.mkdir(exist_ok=True)
+    (out / offsite.PRUNED).write_text(gone + "\n*\n", encoding="utf-8")   # зайвий рядок не має стати правилом
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    offsite.rsync_fetch(str(source), out, ssh_key=None, known_hosts=None, ssh_port=22, max_size=1000)(staging)
+    assert sorted(p.name for p in staging.iterdir()) == [kept, kept + ".json"]
+
+
 # ---------- дрібниці з фінальної перевірки ----------
 def test_one_unreadable_file_does_not_stop_the_others(dirs, monkeypatch):
     source, out = dirs

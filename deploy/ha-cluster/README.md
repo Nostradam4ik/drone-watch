@@ -233,7 +233,7 @@ not on real servers.
 4. **On the second machine**, in `deploy/ha-cluster/backup/.env`: `PULL_SOURCE` (`dwexport@10.10.0.4:`), `PULL_SSH_KEY`,
    `PULL_KNOWN_HOSTS` (the two file paths); optionally `PULL_SSH_PORT` (2222, same as `EXPORT_PORT`), `PULL_INTERVAL_S`
    (3600), `PULL_KEEP_DAYS` (30), `PULL_MAX_AGE_H` (26), `PULL_PITR` (0; set 1 to also pull `wal/` and `base/`) and
-   `PULL_PITR_KEEP_DAYS` (14; not less than the backup machine keeps). Then:
+   `PULL_PITR_KEEP_DAYS` (14). Then:
    `docker compose -f docker-compose.pull.yml --env-file .env up -d --build`. The log shows an `OK:` line.
 
 **Notifications**, all optional, `http(s)` URLs in `.env`: on the backup machine `BACKUP_NOTIFY_URL` and

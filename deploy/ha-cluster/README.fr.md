@@ -253,7 +253,7 @@ limites : [Exploitation](../../docs/fr/operations.md#seconde-copie-sur-une-autre
 4. **Sur la seconde machine**, dans `deploy/ha-cluster/backup/.env` : `PULL_SOURCE` (`dwexport@10.10.0.4:`), `PULL_SSH_KEY`,
    `PULL_KNOWN_HOSTS` (les chemins des deux fichiers) ; au besoin `PULL_SSH_PORT` (2222, comme `EXPORT_PORT`),
    `PULL_INTERVAL_S` (3600), `PULL_KEEP_DAYS` (30), `PULL_MAX_AGE_H` (26), `PULL_PITR` (0 ; 1 pour tirer aussi `wal/` et `base/`)
-   et `PULL_PITR_KEEP_DAYS` (14 ; pas moins que ce que garde la machine de sauvegarde). Puis :
+   et `PULL_PITR_KEEP_DAYS` (14). Puis :
    `docker compose -f docker-compose.pull.yml --env-file .env up -d --build`. Le journal montre une ligne `OK:`.
 
 **Notifications**, toutes facultatives, URL `http(s)` dans `.env` : sur la machine de sauvegarde `BACKUP_NOTIFY_URL` et

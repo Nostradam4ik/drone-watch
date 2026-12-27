@@ -211,6 +211,28 @@ def _prune(out: Path, keep_days: float, now: float) -> None:
             (meta.parent / name).unlink(missing_ok=True)
 
 
+def _below(limit: str) -> list[str]:
+    """Шаблони rsync, що разом описують усі шістнадцяткові рядки тієї ж довжини, менші за limit: спільний початок, тоді менша цифра."""
+    return [limit[:i] + "[" + "0123456789ABCDEF"[:int(c, 16)] + "]" + "?" * (len(limit) - i - 1)
+            for i, c in enumerate(limit) if c != "0"]
+
+
+def _already_dropped(out: Path, part: str) -> list[str]:
+    """Правила rsync для того, що pull_pitr однаково не прийме: стерті за віком базові копії й WAL, старший за всі збережені.
+    --compare-dest знає лише те, що тут Є, тож без них джерело, яке зберігає довше, надсилало б стерте щоразу знову.
+    WAL описано шаблонами, а не поіменно: кількість правил не залежить від чисел, які назвало джерело."""
+    if part == "base":
+        return [f"--exclude=/{label}/" for label in sorted(_pruned_labels(out)) if LABEL.fullmatch(label)]
+    good = _good_bases(out)
+    if not good:
+        return []
+    # те саме, що _unneeded для КОЖНОЇ копії: лінія не пізніша за найранішу з ліній і номер менший за найменший початок
+    line = min(int(m["timeline"]) for m in good)
+    first = min(lsn_to_int(m["start_lsn"]) // SEGMENT_BYTES for m in good)
+    lines = _below(f"{min(line + 1, 0xFFFFFFFF):08X}")
+    return [f"--exclude=/{tl}/{'?' * 8}{number}.*" for tl in lines for number in _below(walarchive.segment_name("", first))]
+
+
 def _sub(source: str, part: str) -> str:
     return source + part + "/" if source.endswith(":") else source.rstrip("/") + "/" + part + "/"
 
@@ -224,7 +246,8 @@ def rsync_fetch_pitr(source: str, out: Path, *, ssh_key: Path | None, known_host
             held = out / part
             held.mkdir(parents=True, exist_ok=True)
             args = ["rsync", "--recursive", "--times", f"--compare-dest={held.resolve()}", f"--max-size={max_size}", "--timeout=300",
-                    "--chmod=F600", "--prune-empty-dirs", "--include=*/", *[f"--include={w}" for w in wanted], "--exclude=*"]
+                    "--chmod=F600", "--prune-empty-dirs", *_already_dropped(out, part),
+                    "--include=*/", *[f"--include={w}" for w in wanted], "--exclude=*"]
             if ssh_key is not None:
                 args += ["-e", shlex.join(["ssh", "-p", str(ssh_port), "-i", str(ssh_key), "-o", f"UserKnownHostsFile={known_hosts}",
                                            "-o", "StrictHostKeyChecking=yes", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes"])]

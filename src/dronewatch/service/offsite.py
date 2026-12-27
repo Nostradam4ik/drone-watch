@@ -60,6 +60,8 @@ def rsync_args(source: str, staging: Path, held: Path, *, ssh_key: Path | None, 
     """Лише нові чи змінені файли копій. Без --links і --delete: посилання не переносяться, на боці джерела нічого не чіпається."""
     args = ["rsync", "--recursive", "--times", f"--compare-dest={held.resolve()}", f"--max-size={max_size}", "--timeout=300",
             "--chmod=F600",
+            # стерте за віком: --compare-dest знає лише те, що тут є, і без цього джерело надсилало б його щоразу знову
+            *[f"--exclude=/{name}*" for name in sorted(_pruned(held)) if NAME.fullmatch(name)],
             "--exclude=*/", "--include=dronewatch-*.dump.age", "--include=dronewatch-*.dump.age.json", "--exclude=*"]
     if ssh_key is not None:
         args += ["-e", shlex.join(["ssh", "-p", str(ssh_port), "-i", str(ssh_key), "-o", f"UserKnownHostsFile={known_hosts}",
