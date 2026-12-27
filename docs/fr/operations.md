@@ -395,7 +395,9 @@ interpolation linéaire entre les points ; un trou plus long que `--max-gap` (5 
 `"kind"` indique que l'objet n'est pas un drone (`"bird"`, `"car"` ; par défaut `"drone"`) : ce n'est pas une cible pour les
 métriques, seulement une cause connue de fausses pistes et d'alertes. `--truth-offset` corrige le décalage d'horloge. Pour un
 enregistrement sans heartbeats : `--synthetic-heartbeat`. `dronewatch-gps2truth` convertit un journal GPS en CSV vers ce format.
-L'outil d'évaluation n'applique pas le relief. `--no-drones` remplace la vérité terrain pour un enregistrement où aucun drone n'a
+Avec une configuration réelle (`--config`), l’évaluation utilise `map.dem` et l’origine configurée. En démo ou sans fichier, le sol est plat.
+Le rapport JSON indique `terrain` et `terrain_error`. Si la grille est illisible ou ne couvre pas les capteurs, le rapport texte affiche aussi un avertissement.
+`--no-drones` remplace la vérité terrain pour un enregistrement où aucun drone n'a
 volé : chaque alerte y est alors fausse.
 
 **Métriques** (avec vérité terrain) : OSPA (`--cutoff` c, `-p` ; composantes de position et de cardinalité séparées), RMSE,
