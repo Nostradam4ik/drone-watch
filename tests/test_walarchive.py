@@ -378,6 +378,32 @@ def test_a_hole_inside_the_newest_timeline_is_still_seen(tmp_path):
         walarchive.wal_status(out, 300, now=1000.0)
 
 
+@pytest.mark.parametrize("extra", [{"history": [[1, "0/B000123"]]}, {}])   # {}: архів старішої версії, родоводу немає
+def test_wal_missing_from_the_start_of_the_needed_base_is_a_gap(tmp_path, extra):
+    """Базова копія починається в сегменті 10, а найстаріший в архіві 13: очищення такого не стирає."""
+    out = switched(tmp_path, range(0), range(13, 16), **extra)
+    with pytest.raises(backup.BackupError, match="пропуск"):
+        walarchive.wal_status(out, 300, now=1000.0, since=10)
+    assert walarchive.wal_status(out, 300, now=1000.0, since=13)["gaps"] == []
+    assert walarchive.wal_status(out, 300, now=1000.0)["gaps"] == []   # доброї базової копії ще немає: початок невідомий
+
+
+def test_old_leader_activity_does_not_hide_a_stalled_new_timeline(tmp_path):
+    out = switched(tmp_path, range(5, 14), range(11, 15), history=[[1, "0/B000123"]])
+    put_archived(out, seg(1, 14), created=1500.0)
+    with pytest.raises(backup.BackupError, match="застарів"):
+        walarchive.wal_status(out, 300, now=1500.0, since=5)
+
+
+def test_a_new_timeline_without_any_segment_goes_stale(tmp_path):
+    """Файл історії прийшов, а сегментів нової лінії немає: свіжі сегменти старої лінії цього не ховають."""
+    out = switched(tmp_path, range(5, 12), range(0), history=[[1, "0/B000123"]])
+    assert walarchive.wal_status(out, 300, now=1200.0)["gaps"] == []   # щойно перемкнулись: ще є час
+    put_archived(out, seg(1, 12), created=1500.0)
+    with pytest.raises(backup.BackupError, match="застарів"):
+        walarchive.wal_status(out, 300, now=1500.0)
+
+
 def test_history_without_the_switch_point_is_judged_as_before(tmp_path):
     """Архів, зібраний до цієї зміни: точки перемикання в описі немає."""
     assert walarchive.wal_status(switched(tmp_path, range(5, 11), range(11, 15)), 300, now=1000.0)["gaps"] == []

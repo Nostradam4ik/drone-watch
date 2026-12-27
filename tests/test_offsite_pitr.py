@@ -1,6 +1,7 @@
 """Друга копія для PITR (wal/ і base/): джерело вважається зламаним. Передачу тут замінює копіювання з каталогу."""
 import hashlib
 import json
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -462,3 +463,18 @@ def test_second_copy_refuses_a_malformed_switch_point(dirs):
     with pytest.raises(BackupError, match="поля опису не сходяться"):
         pull(dirs)
     assert not (out / "wal" / "00000002" / "00000002.history.age.json").exists()
+
+
+def test_second_copy_sees_that_the_new_timeline_stalled(dirs):
+    source, out = dirs
+    fill(source, first=2, last=7)
+    for n in range(5, 9):
+        put_wal(source, n, tl="00000002")
+    put_history(source, history=[[1, "0/5000123"]])
+    pull(dirs)
+    late = NOW + 3 * DAY
+    for path in (out / "wal").glob("*/*.age.json"):   # старий лідер шле й далі, а нова лінія стоїть
+        when = late if path.parent.name == TL else NOW
+        os.utime(path, (when, when))
+    with pytest.raises(BackupError, match="WAL отриманий"):
+        offsite_pitr.check_pitr(out, 26, 1e9, late)

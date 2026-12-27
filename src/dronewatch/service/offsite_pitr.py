@@ -269,7 +269,7 @@ def check_pitr(out: Path, max_age_hours: float, base_max_age_hours: float, now: 
         raise BackupError(f"файл базової копії {base['label']} відсутній або пошкоджений")
     since = lsn_to_int(base["start_lsn"]) // SEGMENT_BYTES   # від тієї самої копії, яку щойно перевірили
     w = walarchive.wal_status(out / "wal", math.inf, now=now, since=since)   # пропуски, розміри, хеш найновішого
-    newest = max((p.stat().st_mtime for p in (out / "wal").glob("*/*.age.json")), default=0.0)   # час запису тутешнього опису
+    newest = max((p.stat().st_mtime for p in (out / "wal" / w["timeline"]).glob("*.age.json")), default=0.0)   # час запису тутешнього опису
     if now - newest > max_age_hours * 3600:
         raise BackupError(f"найновіший сегмент WAL отриманий {(now - newest) / 3600:.1f} год тому, межа {max_age_hours:g}")
     return {"base": base["label"], "newest_wal": w["newest"], "segments": w["segments"], "gaps": w["gaps"]}

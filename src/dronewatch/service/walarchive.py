@@ -62,10 +62,10 @@ def _switch_segment(lsn: str) -> int:
     return ((int(high, 16) << 32) | int(low, 16)) // SEGMENT_BYTES
 
 
-def _chain_gaps(by_timeline: dict[str, list[int]], newest: str, ancestry: list[list[Any]]) -> list[tuple[str, int, int]]:
+def _chain_gaps(by_timeline: dict[str, list[int]], newest: str, ancestry: list[list[Any]], since: int) -> list[tuple[str, int, int]]:
     """Пропуски на шляху відновлення до найновішої лінії: (лінія, перший, останній сегмент). Кожна лінія відповідає лише за свій
     проміжок, від свого початку до перемикання: дописане старим лідером пізніше й чужі відгалуження нічого не замінюють.
-    Стерте очищенням (раніше за найстаріший сегмент архіву) пропуском не є."""
+    Стерте очищенням (раніше за найстаріший сегмент архіву) пропуском не є, але потрібне базовій копії (від since) не стирається."""
     spans, begin = [], 0
     for parent, lsn in ancestry:
         switch = _switch_segment(lsn)
@@ -73,6 +73,8 @@ def _chain_gaps(by_timeline: dict[str, list[int]], newest: str, ancestry: list[l
         begin = switch
     spans.append((newest, begin, max(by_timeline[newest])))
     oldest = min(n for tl, _, _ in spans for n in by_timeline.get(tl, []))
+    if since:
+        oldest = min(oldest, since)
     gaps = []
     for tl, first, last in spans:
         first = max(first, oldest)
@@ -81,11 +83,12 @@ def _chain_gaps(by_timeline: dict[str, list[int]], newest: str, ancestry: list[l
     return gaps
 
 
-def _line_gaps(by_timeline: dict[str, list[int]]) -> list[tuple[str, int, int]]:
+def _line_gaps(by_timeline: dict[str, list[int]], since: int) -> list[tuple[str, int, int]]:
     """Те саме без родоводу (архів зібрала старіша версія): нова лінія починається із сегмента, на якому перемкнулись, тобто
     не пізніше наступного після кінця старої."""
     gaps = []
-    previous: list[int] = []   # останній сегмент попередньої часової лінії
+    # останній сегмент попередньої часової лінії; для першої це початок потрібного базовій копії, якщо архів починається пізніше
+    previous = [since - 1] if 0 < since < min(n for numbers in by_timeline.values() for n in numbers) else []
     for tl, numbers in sorted(by_timeline.items()):
         gaps += [(tl, a + 1, b - 1) for a, b in pairwise([*previous, *sorted(numbers)]) if b - a > 1]
         previous = [max(numbers)]
@@ -191,7 +194,7 @@ def wal_status(out_dir: Path, max_age_s: float, now: float | None = None, since:
     """Для моніторингу: архів є, свіжий, без пропусків у ряді сегментів, файли цілі. BackupError з поясненням, якщо ні.
     Хеш звіряється лише в найновішого файлу (інакше кожна перевірка читала б увесь архів); у решти звіряється розмір.
     since: номер першого сегмента найновішої доброї базової копії. Пропуск, що закінчився раніше, вже не заважає відновленню
-    з неї: він не збій, а лише перелічується в "gaps"."""
+    з неї: він не збій, а лише перелічується в "gaps". Усе, починаючи з нього, має бути в архіві."""
     items: list[tuple[str, dict[str, Any]]] = []
     ancestries: dict[str, list[list[Any]]] = {}   # в архівах до цієї зміни родоводу немає
     for meta_path in sorted(out_dir.glob("*/*.age.json")):
@@ -221,7 +224,8 @@ def wal_status(out_dir: Path, max_age_s: float, now: float | None = None, since:
         by_timeline.setdefault(timeline_of(n), []).append(number_of(n.removesuffix(".partial")))
     gaps: list[tuple[str, str]] = []
     last_line = timeline_of(newest[0])
-    found = _chain_gaps(by_timeline, last_line, ancestries[last_line]) if last_line in ancestries else _line_gaps(by_timeline)
+    found = (_chain_gaps(by_timeline, last_line, ancestries[last_line], since) if last_line in ancestries
+             else _line_gaps(by_timeline, since))
     for tl, a, b in found:
         first, last = segment_name(tl, a), segment_name(tl, b)
         if b >= since:
@@ -230,7 +234,9 @@ def wal_status(out_dir: Path, max_age_s: float, now: float | None = None, since:
     for tl in sorted(by_timeline):
         if tl != "00000001" and not any(n == f"{tl}.history" for n, _ in items):
             raise BackupError(f"немає файлу історії {tl}.history: без нього відновлення через перемикання неможливе")
-    age = (time.time() if now is None else now) - max(m["created"] for _, m in segments)
+    # свіжість лише за найновішою лінією (хай від неї є тільки файл історії): старий лідер, що пише далі, застою не ховає
+    timeline = max(timeline_of(n) for n, _ in items)
+    age = (time.time() if now is None else now) - max(m["created"] for n, m in items if timeline_of(n) == timeline)
     if age > max_age_s:
         raise BackupError(f"архів WAL застарів: останній сегмент {age:.0f} с тому, межа {max_age_s:g} с")
-    return {"newest": newest[0], "age_s": age, "segments": len(segments), "gaps": gaps}
+    return {"newest": newest[0], "age_s": age, "segments": len(segments), "gaps": gaps, "timeline": timeline}
