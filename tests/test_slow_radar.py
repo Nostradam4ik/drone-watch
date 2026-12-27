@@ -81,17 +81,19 @@ def test_the_service_takes_the_period_from_the_config():
 
 
 # ---------- повільний радар разом із RF: пеленги приходять щоскану, а радар мовчить між оглядами ----------
-def with_rf(period, *, blind_after=None, radar_sees=True, seconds=60.0, seed=1):
-    """Один дрон, радар раз на period секунд і два RF щоскану. Повертає номери підтверджених треків по сканах."""
+def with_rf(period, *, blind_after=None, radar_sees=True, seconds=60.0, seed=1, fast=None):
+    """Один дрон, радар раз на period секунд і два RF щоскану. Повертає номери підтверджених треків по сканах.
+    fast: ще один радар на кожен скан, що цілі не бачить: "silent" (без звʼязку) чи "on air"."""
     rng = np.random.default_rng(seed)
     radar, rfs = slow_radar(period), [make_sensor("rf", "rf1", 500, -300), make_sensor("rf", "rf2", -500, -300)]
-    tracker, frames = Tracker([radar, *rfs]), []
+    others = [make_sensor("radar-mid", "fast", 0, 0)] if fast else []
+    tracker, frames = Tracker([radar, *others, *rfs]), []
     for k in range(int(seconds / DT)):
         t = k * DT
         pos = HERE + np.array([12.0 * t, 0, 0])
         looks = k % round(period / DT) == 0 and radar_sees and (blind_after is None or t < blind_after)
         dets = [(s.name, s.h(np.concatenate([pos, np.zeros(3)])) + rng.normal(0, s.sigma)) for s in ([radar] if looks else []) + rfs]
-        tracker.step(t, dets, heard={radar.name, "rf1", "rf2"})
+        tracker.step(t, dets, heard={radar.name, "rf1", "rf2"} | ({"fast"} if fast == "on air" else set()))
         frames.append([tr.id for tr in tracker.confirmed()])
     return frames
 
@@ -119,3 +121,13 @@ def test_a_crossing_of_bearings_the_slow_radar_never_saw_does_not_live_longer():
     """Хибний перетин пеленгів радар не бачив жодного разу: поблажка за розкладом не для нього."""
     lived = with_rf(4.0, radar_sees=False)
     assert not any(lived)
+
+
+def test_a_silent_fast_radar_is_no_evidence_against_a_track_of_the_slow_one():
+    """Радар без звʼязку нічого не доводить, доки його ще не визнано відмовленим."""
+    assert with_rf(4.0, seconds=16, fast="silent") == with_rf(4.0, seconds=16)
+
+
+def test_a_fast_radar_on_air_that_sees_nothing_still_kills_the_track():
+    frames = with_rf(4.0, seconds=16, blind_after=0.5, fast="on air")
+    assert not frames[-1]

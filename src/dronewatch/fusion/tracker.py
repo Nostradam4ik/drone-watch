@@ -613,7 +613,8 @@ class Tracker:
             elif any(self._radar_on_air(r, t) for r in cover_radars):
                 tr.radar_miss += 1  # радар на звʼязку й цілі не бачить
             # інакше радар цілком мовчав у цьому скані: лічильник заморожено, трек не вбиваємо
-            if tr.radar_miss >= RADAR_MISS_LIMIT and any(self._look_overdue(r, tr, t) for r in cover_radars):
+            # судить лише радар на звʼязку: без нього прострочений огляд нічого не каже про ціль
+            if tr.radar_miss >= RADAR_MISS_LIMIT and any(self._radar_on_air(r, t) and self._look_overdue(r, tr, t) for r in cover_radars):
                 continue  # у зоні радара, а той цілі не бачить: це ghost
             tr.misses = 0 if tr.updated else tr.misses + 1
             if tr.state == "TENTATIVE":
