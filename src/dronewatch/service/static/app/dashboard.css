@@ -102,7 +102,7 @@ main { display: grid; grid-template-columns: 1fr 6px var(--aside-w, 348px); min-
 #legend i.sw-ring-buffer { border: 2px solid var(--warn); } #legend i.sw-ring-critical { border: 2px solid var(--crit); }
 #legend i.sw-radar { background: #4fc3ff; } #legend i.sw-rf { background: #b48cff; } #legend i.sw-acoustic { background: #ffb86b; }
 /* Замість style="..." (його забороняє CSP). Селектори точні, щоб перебити загальні правила на кшталт `.stat b` */
-#s-enemy { color: var(--crit); } #tbody td b.t-crit { color: var(--crit); } #tbody td.dim { opacity: .55; }
+#s-enemy { color: var(--crit); } #tbody td b.t-crit { color: var(--crit); } #tbody td.dim { color: #a7bbc6; font-weight: 400; }
 #cov-stats .t-warn { color: var(--warn); }
 
 aside { border-left: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column;
@@ -231,6 +231,17 @@ td.NONE, dd.NONE { color: var(--ok); } td.WARNING, dd.WARNING { color: var(--war
          padding: 8px 12px; border-radius: 3px; font: 12px var(--face-data); }
 .toast.WARNING { border-color: var(--warn); border-left-color: var(--warn); }
 
+#header-details { display: none; }
+@media (max-width: 600px) {
+  header { gap: 5px 8px; padding: 6px 8px; }
+  header h1 { font-size: 14px; }
+  header .chip { padding: 4px 6px; overflow-wrap: anywhere; }
+  header .linkbtn { padding: 5px 8px; min-height: 30px; color: var(--text); }
+  header .spacer { display: none; }
+  #header-details { display: inline-block; }
+  #header-details[aria-expanded="true"] { border-color: var(--ok); }
+  header:has(#header-details[aria-expanded="false"]) .stat:not(:has(#s-tracks, #s-enemy)) { display: none; }
+}
 @media (max-width: 800px) { #splitter { display: none; } main { grid-template-columns: 1fr; grid-template-rows: 55vh 1fr; } aside { border-left: 0; border-top: 1px solid var(--line); } }
 
 /* журнал дій (admin) */

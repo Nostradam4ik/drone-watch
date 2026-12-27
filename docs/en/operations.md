@@ -10,6 +10,8 @@
 - [Event floods and thread safety](#event-floods-and-thread-safety)
 - [AI operator assistant](#ai-operator-assistant)
 
+On phones, tap **Details** to show the candidate count, event total, time and signed-in user. Friendly track levels use a muted, high-contrast color.
+
 ## Audit log
 
 A separate `audit_log` table in the same database as the incidents: who (name, role), when, what, on what, with what result and
