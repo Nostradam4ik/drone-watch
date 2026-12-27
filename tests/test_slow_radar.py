@@ -78,3 +78,44 @@ def test_the_service_takes_the_period_from_the_config():
                         "elevation_deg": math.degrees(float(z[2]))}] if k % 2 else [])
         engine.tick()
     assert len(engine.tracker.confirmed()) == 1
+
+
+# ---------- повільний радар разом із RF: пеленги приходять щоскану, а радар мовчить між оглядами ----------
+def with_rf(period, *, blind_after=None, radar_sees=True, seconds=60.0, seed=1):
+    """Один дрон, радар раз на period секунд і два RF щоскану. Повертає номери підтверджених треків по сканах."""
+    rng = np.random.default_rng(seed)
+    radar, rfs = slow_radar(period), [make_sensor("rf", "rf1", 500, -300), make_sensor("rf", "rf2", -500, -300)]
+    tracker, frames = Tracker([radar, *rfs]), []
+    for k in range(int(seconds / DT)):
+        t = k * DT
+        pos = HERE + np.array([12.0 * t, 0, 0])
+        looks = k % round(period / DT) == 0 and radar_sees and (blind_after is None or t < blind_after)
+        dets = [(s.name, s.h(np.concatenate([pos, np.zeros(3)])) + rng.normal(0, s.sigma)) for s in ([radar] if looks else []) + rfs]
+        tracker.step(t, dets, heard={radar.name, "rf1", "rf2"})
+        frames.append([tr.id for tr in tracker.confirmed()])
+    return frames
+
+
+@pytest.mark.parametrize("seed", range(1, 5))
+@pytest.mark.parametrize("period", [1.0, 2.0, 3.0, 4.0])
+def test_bearings_between_the_looks_of_a_slow_radar_do_not_kill_the_track(period, seed):
+    """Зайвий датчик не має шкодити: раніше радар раз на 4 с із RF губив трек через 3 с після кожного огляду."""
+    frames = with_rf(period, seed=seed)
+    first = next(k for k, f in enumerate(frames) if f)
+    assert first * DT <= 2 * period + 3
+    kept = max({i for f in frames for i in f}, key=lambda i: sum(i in f for f in frames))
+    assert sum(kept in f for f in frames[first:]) >= 0.95 * len(frames[first:])
+
+
+@pytest.mark.parametrize("period", [2.0, 4.0])
+def test_a_track_the_slow_radar_stopped_seeing_is_dropped_after_its_overdue_look(period):
+    frames = with_rf(period, blind_after=24.5)
+    last_look = 24.0
+    gone = next(k for k in range(int(last_look / DT), len(frames)) if not frames[k]) * DT
+    assert last_look + max(3.0, 1.25 * period) <= gone <= last_look + max(3.0, 1.25 * period) + 1   # 3 с: як за радара щоскану
+
+
+def test_a_crossing_of_bearings_the_slow_radar_never_saw_does_not_live_longer():
+    """Хибний перетин пеленгів радар не бачив жодного разу: поблажка за розкладом не для нього."""
+    lived = with_rf(4.0, radar_sees=False)
+    assert not any(lived)

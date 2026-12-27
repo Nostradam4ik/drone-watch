@@ -127,7 +127,8 @@ only `main.js`). Interface texts live in `lang_en.js`, `lang_fr.js` and `lang_uk
   simulated swarm (4.3 to 9.8 m) and causes more track ID changes.
 - A radar that reports less often than `scan_dt` must declare it: `period_s: 1.0` on that sensor in the config. Without it a
   radar-only track is never confirmed. In simulation a 1 Hz radar confirms a target after four sweeps (typically 3 s, 95 % of
-  runs within 9 s), against 1.5-2 s at 2 Hz.
+  runs within 9 s), against 1.5-2 s at 2 Hz. The slowest radar accepted is one look in 4 s: see
+  [slow radar](docs/en/operations.md#slow-radar-with-rf-or-acoustic-sensors).
 - The two-node cluster and its backups have been rehearsed on one machine, not on real servers.
 - The drone names shown in the demo are simulation profiles.
 - Passwords and keys in `docker-compose.yml` and `deploy/` are **public demo secrets**. Replace them for anything beyond a

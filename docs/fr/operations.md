@@ -538,6 +538,23 @@ sépare les cibles à toute distance ; un vrai radar confond les échos plus pro
 drone. Un radar qui signale souvent la même cible deux fois dans un balayage peut maintenant créer une seconde piste brève : avec 30 %
 de tels doublons, un drone seul avait 5,0 % de temps de piste en fausses pistes au lieu de 3,4 %.
 
+### Radar lent avec capteurs RF ou acoustiques
+
+Une piste que le radar ne confirme pas pendant 3 s dans sa couverture est supprimée. Avec un radar qui balaie une fois en 4 s
+(`period_s: 4`) et des capteurs RF ou acoustiques actifs à chaque cycle, de vraies pistes étaient ainsi supprimées entre deux
+balayages. Désormais, une piste déjà vue par le radar n'est supprimée que lorsque le balayage suivant est en retard (1,25 période).
+Une piste jamais vue par le radar, comme un faux croisement de relèvements, disparaît toujours après 3 s. Rien ne change pour les radars
+qui balaient au moins toutes les 2,4 s. Résultat en simulation, 12 essais par ligne sur les mêmes enregistrements, radar
+une fois en 4 s avec un détecteur RF et un microphone :
+
+| scène | manqué avant, % | après | drones sans alerte, avant | après | fausses alertes, avant | après |
+|---|---|---|---|---|---|---|
+| essaim de 8 | 63,3 | 7,5 | 60 sur 96 | 0 sur 96 | 30 | 18 |
+| drones en manœuvre | 65,4 | 12,2 | 58 sur 96 | 0 sur 96 | 28 | 22 |
+| un drone à 50 m/s | 86,0 | 23,8 | 9 sur 12 | 0 sur 12 | 7 | 8 |
+
+Un radar lent perd tout de même du temps sur les cibles rapides : un radar plus rapide est préférable quand le choix existe.
+
 ### Drone FPV à aile annulaire
 
 En 2026, un quadricoptère volant à l'intérieur d'une aile en anneau est apparu sur le front. Les sources ouvertes en disent peu :

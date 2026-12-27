@@ -134,7 +134,8 @@ figurer dans `APP_FILES` (`app.py`), sinon le serveur ne le sert pas ; un test l
   double à peu près l'erreur de position dans l'essaim simulé (de 4,3 à 9,8 m) et provoque plus de changements d'identifiant.
 - Un radar qui envoie moins souvent que `scan_dt` doit le déclarer : `period_s: 1.0` sur ce capteur dans la configuration.
   Sans cela, une piste vue par le seul radar n'est jamais confirmée. En simulation, un radar à 1 Hz confirme une cible après
-  quatre balayages (en général 3 s, 95 % des essais en moins de 9 s), contre 1,5 à 2 s à 2 Hz.
+  quatre balayages (en général 3 s, 95 % des essais en moins de 9 s), contre 1,5 à 2 s à 2 Hz. Le radar le
+  plus lent accepté balaie une fois en 4 s : voir [radar lent](docs/fr/operations.md#radar-lent-avec-capteurs-rf-ou-acoustiques).
 - Le cluster à deux nœuds et ses sauvegardes n'ont été testés que sur une seule machine, pas sur de vrais serveurs.
 - Les noms de drones affichés dans la démo sont des profils de simulation.
 - Les mots de passe et clés de `docker-compose.yml` et `deploy/` sont des **secrets de démonstration publics**. Remplacez-les
