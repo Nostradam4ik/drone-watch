@@ -579,7 +579,7 @@ seule acquisition.
 Le tampon est borné : `max_events_per_sensor_scan` événements par capteur et par balayage (150 par défaut), `max_tracks` pistes
 (200), 30 relèvements au plus par capteur et par balayage pour la triangulation, et un `POST /api/events` contient au plus 1000
 événements (sinon 422). Au-delà, les événements sont écartés et comptés (`stats.events_dropped`, `tracks_capped`,
-`bearings_truncated`), et le tableau de bord affiche un badge de surcharge. Un échec d'écriture d'un scan dans la base est compté dans
+`bearings_truncated`), et le tableau de bord affiche les pertes par catégorie des dix dernières secondes. La première trame en direct sert de référence. Le badge disparaît dix secondes après la dernière hausse. Un échec d'écriture d'un scan dans la base est compté dans
 `stats.write_errors` et journalisé.
 
 **Disque SQLite plein ou verrouillé.** Le balayage continue et l'écran reste à jour. Les nouvelles alertes restent à l'écran sans
@@ -604,6 +604,7 @@ arrivé ? »), et un agent sur Mistral AI choisit les données réelles à consu
 `get_sensors`, `get_incidents`, `search_similar_incidents`) sur le même `Engine` que l'API HTTP. `search_similar_incidents` est une
 recherche sémantique d'alertes passées similaires dans Qdrant (plongements `mistral-embed`), et non une recherche par mots-clés :
 les nouvelles alertes sont indexées en arrière-plan, en général en quelques secondes, dans la limite d'un plafond horaire.
+Si l’assistant atteint la limite d’étapes ou d’appels aux outils, le service l’explique dans la langue demandée.
 
 **Plafond d'indexation.** Une alerte indexée coûte un plongement payant et reste dans Qdrant : rien n'y est supprimé
 automatiquement. Chaque service en marche accepte donc au plus `ai.max_indexed_per_hour` alertes (200 par défaut) par fenêtre
@@ -776,3 +777,7 @@ par Göksel Keskin, Olivier Duriez, Pedro Lacerda, Andrea Flack et Mate Nagy.
 Les deux jeux sont sous licence [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 Le manifeste cite les sources initiales. Les trajectoires ont été sélectionnées, converties si nécessaire
 en mètres locaux, découpées et déplacées par rotation ou translation comme indiqué ci-dessus.
+
+## Clients WebSocket lents
+
+Les balayages continuent pendant l’envoi d’une trame d’état. Le serveur saute les trames intermédiaires pour ce client et coupe la connexion si l’envoi reste bloqué une seconde.

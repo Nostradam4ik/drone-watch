@@ -20,11 +20,12 @@ Everything is set in YAML, with no code changes. The configuration files ship in
 
 Your own file: `CONFIG=path/to/file.yaml python -m uvicorn dronewatch.service.app:app --port 8000`.
 
-In `mode: live` there is no simulator; events arrive at `POST /api/events`. In `mode: demo` the `sensors` block is ignored (the
-simulator provides the sensors), while zones and alert settings are read from the file.
+In `mode: live` there is no simulator; events arrive at `POST /api/events`. In `mode: demo` the `sensors` and `zones`
+blocks are checked but not used: the simulator provides the sensors, and the zones are derived from its radars (see
+[map and coverage](map-and-coverage.md)). Alert settings are read from the file in both modes.
 
-The configuration is validated at start-up: an unknown sensor type, duplicate ids, a negative range, missing zones, or no radar
-(when there are not two bearing sensors either) produce a clear error instead of a silent failure. So do an unknown field (a typo; the
+The configuration is validated at start-up: an unknown sensor type, duplicate ids, a negative range and, in live mode, missing zones or no
+radar (when there are not two bearing sensors either) produce a clear error instead of a silent failure. So do an unknown field (a typo; the
 message suggests the closest name), a key (or a YAML merge `<<`) given twice in one block, NaN or infinity, and a zone `center`
 that is not exactly two numbers. A file with leftover unknown fields that older versions ignored must be cleaned up before the upgrade.
 

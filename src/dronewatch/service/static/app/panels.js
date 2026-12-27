@@ -1,6 +1,6 @@
 // ---------- кадр стану з сервера: шапка, таблиця треків, тривоги, список датчиків ----------
 import { LOCALE, serverText, t } from "./i18n.js";
-import { KIND_TEXT, LEVEL_TEXT, LOST_TEXT, PANEL, S, SENSOR_TEXT, SIDE, altText, can, esc, evidenceText, paint, radarHint, trails } from "./core.js";
+import { KIND_TEXT, LEVEL_TEXT, LOST_TEXT, PANEL, S, SENSOR_TEXT, SIDE, altText, altWarning, can, esc, evidenceText, paint, radarHint, trails } from "./core.js";
 import { select, toast, updateDossier } from "./dossier.js";
 import { realInfoHtml, reloadConfig, sensorSpec, typeInfo } from "./editor.js";
 import { isSector, pushData, shortName, toLL } from "./map.js";
@@ -9,7 +9,25 @@ import { soundCheck } from "./sound.js";
 import { startReplay } from "./replay.js";
 import { stopViewer } from "./viewer3d.js";
 
+const OVERLOAD_MS = 10000;
+const recent = { events: 0, tracks: 0, bearings: 0 };
+
+// Кожен приріст лічильників бачимо десять секунд, навіть якщо нових кадрів немає.
+function updateLosses(events, tracks, bearings) {
+  recent.events += events;
+  recent.tracks += tracks;
+  recent.bearings += bearings;
+  const cuts = [];
+  if (recent.events) cuts.push(t("head.overload_events", { n: recent.events }));
+  if (recent.tracks) cuts.push(t("head.overload_tracks", { n: recent.tracks }));
+  if (recent.bearings) cuts.push(t("head.overload_bearings", { n: recent.bearings }));
+  const ov = document.getElementById("overload");
+  ov.hidden = !cuts.length;
+  ov.textContent = cuts.length ? t("head.overload", { cuts: cuts.join(", ") }) : "";
+}
+
 export function render(msg) {
+  const previous = S.liveMsg;
   S.liveMsg = msg;
   if (!S.replay) S.state = msg;   // під час відтворення карта показує запис, а тривоги, тости й звук лишаються живими
   document.getElementById("s-tracks").textContent = msg.tracks.filter(trk => !trk.coasting).length;
@@ -39,12 +57,20 @@ export function render(msg) {
     tw.hidden = !msg.terrain_error;
     tw.textContent = msg.terrain_error ? t("terrain.banner", { reason: serverText(msg.terrain_error) }) : "";
   }
-  const st = msg.stats, ov = document.getElementById("overload"), shed = st.events_dropped + st.tracks_capped + st.bearings_truncated;
+  const st = msg.stats;
   const dn = document.getElementById("denied");
   dn.hidden = !st.events_unauthorized;   // події без ключа: або хибно налаштований датчик, або чужий намагається підкинути дані
   if (st.events_unauthorized) dn.textContent = t("head.denied", { n: st.events_unauthorized });
-  ov.hidden = !shed;
-  if (shed) ov.textContent = t("head.overload", { n: st.events_dropped }) + (st.tracks_capped ? t("head.overload_tracks", { n: st.tracks_capped }) : "");
+  if (previous !== msg) {   // повторне малювання після перегляду запису не є новим кадром
+    const before = previous?.stats ?? st;
+    const events = Math.max(0, st.events_dropped - before.events_dropped);
+    const tracks = Math.max(0, st.tracks_capped - before.tracks_capped);
+    const bearings = Math.max(0, st.bearings_truncated - before.bearings_truncated);
+    if (events || tracks || bearings) {
+      updateLosses(events, tracks, bearings);
+      setTimeout(() => updateLosses(-events, -tracks, -bearings), OVERLOAD_MS);
+    }
+  }
 
   const ids = new Set(msg.tracks.map(trk => trk.id));
   if (!S.replay) msg.tracks.forEach(trk => {
@@ -56,7 +82,7 @@ export function render(msg) {
   const tbodyHtml = rows.map(tr =>
     `<tr data-id="${tr.id}" class="${tr.id === S.selected ? "sel" : ""}"><td>#${tr.id}</td>` +
     `<td class="l"><i class="sd" data-bg="${(SIDE[tr.side] || SIDE.unknown).color}"></i>${esc(tr.model_name ? shortName(tr) : "—")}${tr.diving ? ' <b class="t-crit">⬇</b>' : ""}</td>` +
-    `<td class="${tr.level}${tr.side === "friend" ? " dim" : ""}"${tr.side === "friend" ? ` title="${esc(t("track.friend_tip"))}"` : ""}>${LEVEL_TEXT[tr.level]}</td><td>${tr.speed}</td><td${tr.alt_known === false ? ` title="${esc(t("track.alt_tip"))}"` : ""}>${altText(tr)}</td></tr>`).join("");
+    `<td class="${tr.level}${tr.side === "friend" ? " dim" : ""}"${tr.side === "friend" ? ` title="${esc(t("track.friend_tip"))}"` : ""}>${LEVEL_TEXT[tr.level]}</td><td>${tr.speed}</td><td${tr.alt_known === false ? ` title="${esc(t("track.alt_tip"))}"` : altWarning(tr) ? ` title="${esc(altWarning(tr))}"` : ""}>${altText(tr)}</td></tr>`).join("");
   if (!S.replay && tbodyHtml !== lastTbody) { lastTbody = tbodyHtml; const body = document.getElementById("tbody"); body.innerHTML = tbodyHtml; paint(body); }   // не чіпаємо DOM, коли нічого не змінилось
 
   const box = document.getElementById("alerts");
