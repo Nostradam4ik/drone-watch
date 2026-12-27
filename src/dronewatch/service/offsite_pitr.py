@@ -8,6 +8,7 @@
 
 Каталог другої машини має ту саму розкладку, що на машині копій (wal/<ЛІНІЯ>/..., base/<МІТКА>/...), тож відновлення на мить
 робить та сама команда pitr-restore з --out на цей каталог і приватним ключем age."""
+import contextlib
 import json
 import math
 import os
@@ -16,7 +17,7 @@ import shlex
 import shutil
 import subprocess
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -218,13 +219,28 @@ def _below(limit: str) -> list[str]:
             for i, c in enumerate(limit) if c != "0"]
 
 
-def _already_dropped(out: Path, part: str) -> list[str]:
+def _arriving(staging: Path, out: Path, max_size: int) -> list[dict[str, Any]]:
+    """Описи добрих базових копій, що щойно прийшли й можуть бути прийняті цим забором. Файл самої копії тут не звіряється:
+    якщо її не приймуть, найгірше, що буде, це кілька зайвих сегментів у передачі."""
+    pruned, found = _pruned_labels(out), []
+    for path in (staging / "base").glob("*/manifest.json"):
+        label = path.parent.name
+        if path.parent.is_symlink() or not LABEL.fullmatch(label) or label in pruned:
+            continue
+        with contextlib.suppress(BackupError):   # про непридатний опис скаже приймання
+            found.append(_base_manifest(path, label, max_size))
+    return [m for m in found if not m["suspect"]]
+
+
+def _already_dropped(out: Path, part: str, arriving: Sequence[dict[str, Any]] = ()) -> list[str]:
     """Правила rsync для того, що pull_pitr однаково не прийме: стерті за віком базові копії й WAL, старший за всі збережені.
     --compare-dest знає лише те, що тут Є, тож без них джерело, яке зберігає довше, надсилало б стерте щоразу знову.
-    WAL описано шаблонами, а не поіменно: кількість правил не залежить від чисел, які назвало джерело."""
+    WAL описано шаблонами, а не поіменно: кількість правил не залежить від чисел, які назвало джерело.
+    arriving: копії, що приходять цим самим забором. Їхній WAL теж потрібен: перевірка дивиться від найновішої копії й про
+    дірку під старішою не скаже, а джерело могло б стерти ті сегменти до наступного забору."""
     if part == "base":
         return pruned_rules(out / PRUNED_BASES, LABEL, "/")
-    good = _good_bases(out)
+    good = [*_good_bases(out), *arriving]
     if not good:
         return []
     # те саме, що _unneeded для КОЖНОЇ копії: лінія не пізніша за найранішу з ліній і номер менший за найменший початок
@@ -240,14 +256,15 @@ def _sub(source: str, part: str) -> str:
 
 def rsync_fetch_pitr(source: str, out: Path, *, ssh_key: Path | None, known_hosts: Path | None, ssh_port: int,
                      max_size: int) -> Callable[[Path], None]:
-    """Дві передачі: wal/ (файли .age й .age.json) і base/ (base.tar.age й manifest.json). Без --links і --delete."""
+    """Дві передачі: base/ (base.tar.age й manifest.json), тоді wal/ (файли .age й .age.json). Без --links і --delete.
+    Копії першими: від них залежить, який WAL потрібен."""
     def fetch(staging: Path) -> None:
         failure: BackupError | None = None
-        for part, wanted in (("wal", ["*.age", "*.age.json"]), ("base", [BASE_FILE, "manifest.json"])):
+        for part, wanted in (("base", [BASE_FILE, "manifest.json"]), ("wal", ["*.age", "*.age.json"])):
             held = out / part
             held.mkdir(parents=True, exist_ok=True)
             args = ["rsync", "--recursive", "--times", f"--compare-dest={held.resolve()}", f"--max-size={max_size}", "--timeout=300",
-                    "--chmod=F600", "--prune-empty-dirs", *_already_dropped(out, part),
+                    "--chmod=F600", "--prune-empty-dirs", *_already_dropped(out, part, _arriving(staging, out, max_size)),
                     "--include=*/", *[f"--include={w}" for w in wanted], "--exclude=*"]
             if ssh_key is not None:
                 args += ["-e", shlex.join(["ssh", "-p", str(ssh_port), "-i", str(ssh_key), "-o", f"UserKnownHostsFile={known_hosts}",

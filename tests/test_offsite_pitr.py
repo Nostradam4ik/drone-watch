@@ -345,6 +345,45 @@ def test_exactly_the_unneeded_wal_is_left_out(dirs, tmp_path, start, line):
     assert got == wanted
 
 
+@pytest.mark.skipif(not shutil.which("rsync"), reason="немає rsync")
+def test_an_older_base_arriving_together_with_a_newer_one_brings_its_wal(dirs):
+    """Перевірка судить від НАЙНОВІШОЇ копії, тож про відсутній WAL старішої, прийнятої тим самим забором, ніхто б не сказав."""
+    source, out = dirs
+
+    def rsync(staging: Path) -> None:
+        offsite_pitr.rsync_fetch_pitr(str(source), out, ssh_key=None, known_hosts=None, ssh_port=22, max_size=1000)(staging)
+
+    fill(source, first=10, last=11, label="20261231T000000000Z")
+    put_base(source, "20261231T000000000Z", start_segment=10)
+    offsite_pitr.pull_pitr(rsync, out, now=NOW)
+    put_base(source, "20261230T000000000Z", start_segment=5)
+    put_base(source, "20270101T000000000Z", start_segment=12, flaw={"created": NOW})
+    for n in [*range(3, 10), 12, 13, 14]:
+        put_wal(source, n)
+    offsite_pitr.pull_pitr(rsync, out, now=NOW + 60)
+    held = {walarchive.number_of(p.name.removesuffix(".age")) for p in (out / "wal" / TL).glob("*.age")}
+    assert held == set(range(5, 15))   # від початку найстарішої копії; 3 і 4 не потрібні жодній
+
+
+@pytest.mark.parametrize("flaw", [{"suspect": True, "problem": "x"}, {"start_lsn": "bad"}, {"label": "20260101T000000000Z"}])
+def test_only_usable_arriving_bases_widen_the_wal(dirs, flaw):
+    source, out = dirs
+    put_base(source, "20261231T000000000Z", start_segment=9)
+    shutil.copytree(source / "base", out / "base")
+    before = offsite_pitr._already_dropped(out, "wal")
+    put_base(source, "20261230T000000000Z", start_segment=2, flaw=flaw)
+    assert offsite_pitr._already_dropped(out, "wal", offsite_pitr._arriving(source, out, 1000)) == before
+
+
+def test_a_pruned_label_does_not_widen_the_wal(dirs):
+    source, out = dirs
+    out.mkdir()
+    put_base(source, "20261230T000000000Z", start_segment=2)
+    assert [m["label"] for m in offsite_pitr._arriving(source, out, 1000)] == ["20261230T000000000Z"]
+    (out / offsite_pitr.PRUNED_BASES).write_text("20261230T000000000Z\n", encoding="utf-8")
+    assert offsite_pitr._arriving(source, out, 1000) == []
+
+
 def test_wal_is_left_out_only_when_no_good_base_needs_it(dirs):
     source, out = dirs
     assert offsite_pitr._already_dropped(out, "wal") == []   # ще жодної копії: беремо все
