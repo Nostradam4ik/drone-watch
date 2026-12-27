@@ -182,7 +182,9 @@ tout le répertoire de données PostgreSQL. Première sauvegarde de base à la m
 la suite des segments a un trou ou qu'un fichier est abîmé. Le conteneur `backup` vérifie aussi que la dernière sauvegarde de base
 est récente (`BACKUP_MAX_AGE_H`) et bonne. Après un trou, refaites une sauvegarde de base : les instants postérieurs au trou ne
 sont pas atteignables depuis les anciennes. Dès qu'une bonne sauvegarde de base commence après le trou, la vérification repasse au
-vert et se contente de le signaler. Avec `BACKUP_WAL=1`, le signal « vivant » (heartbeat) n'est envoyé que si l'export et la
+vert et se contente de le signaler. Après des bascules, la vérification suit le chemin de restauration à travers toutes les timelines : les
+segments écrits par l'ancien leader après une bascule ne masquent donc pas un trou (sauf si la dernière bascule a été archivée par
+une version antérieure). Avec `BACKUP_WAL=1`, le signal « vivant » (heartbeat) n'est envoyé que si l'export et la
 sauvegarde de base d'un même cycle programmé ont tous deux réussi.
 
 **Ce qu'un redémarrage peut perdre.** Le cluster considère un segment comme livré dès que le récepteur l'a reçu, avant son

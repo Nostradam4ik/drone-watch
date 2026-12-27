@@ -146,7 +146,7 @@ def poisson(rng: random.Random, lam: float) -> int:
 
 def measure(rng: random.Random, sensor: SensorInfo, pos: Point, bias: Bias, noise: Noise) -> Event:
     """Одне вимірювання цілі датчиком: істина + bias + шум."""
-    dx, dy, dz = pos[0] - sensor["pos"][0], pos[1] - sensor["pos"][1], pos[2]
+    dx, dy, dz = pos[0] - sensor["pos"][0], pos[1] - sensor["pos"][1], pos[2] - sensor.get("height", 0.0)
     rng_h = math.hypot(dx, dy)
     sr, sa, se = noise
     b = bias.get(sensor["id"], (0.0, 0.0, 0.0))
@@ -470,7 +470,7 @@ def heard_at(sensor: SensorInfo, tg: Target, el: float) -> float:
     t = el
     for _ in range(8):
         p = tg.pos(max(t, tg.wp[0][0]))
-        t = el - math.dist(p, (sensor["pos"][0], sensor["pos"][1], 0.0)) / SOUND_SPEED
+        t = el - math.dist(p, (sensor["pos"][0], sensor["pos"][1], sensor.get("height", 0.0))) / SOUND_SPEED
     return t
 
 
@@ -505,12 +505,12 @@ def send_scan(a: argparse.Namespace, sensors: list[SensorInfo], keys: dict[str, 
               events: list[Event], totals: Totals) -> None:
     """Надсилає події скану по датчиках: ключ належить одному датчику, тож окрема публікація чи запит на кожен.
     Ключ додається лише в момент відправки, тому в dry-run і виводі його немає."""
-    try:
-        for s in sensors:
-            batch = [e for e in events if e["sensor_id"] == s["id"]]
-            if not batch:
-                continue
-            key = keys.get(s["id"])
+    for s in sensors:
+        batch = [e for e in events if e["sensor_id"] == s["id"]]
+        if not batch:
+            continue
+        key = keys.get(s["id"])
+        try:
             if pubs:
                 pubs[s["id"]].publish(f"{a.topic}/{s['id']}", [{**e, "key": key} for e in batch] if key else batch)
                 totals.sent += len(batch)
@@ -518,12 +518,12 @@ def send_scan(a: argparse.Namespace, sensors: list[SensorInfo], keys: dict[str, 
                 r = http(a.url + "/api/events", batch, key=key)
                 totals.sent += r["accepted"]
                 totals.rejected += r["rejected"]
-    except urllib.error.HTTPError as e:
-        if e.code == 401:
-            sys.exit("Сервіс відхилив ключ датчика (401). Перевірте --key / DRONEWATCH_KEYS і key_sha256 у конфігу сервісу.")
-        print(f"  помилка відправки: {e}")
-    except (urllib.error.URLError, OSError) as e:
-        print(f"  помилка відправки: {e}")
+        except urllib.error.HTTPError as e:
+            if e.code == 401:
+                sys.exit("Сервіс відхилив ключ датчика (401). Перевірте --key / DRONEWATCH_KEYS і key_sha256 у конфігу сервісу.")
+            print(f"  помилка відправки {s['id']}: {e}")
+        except (urllib.error.URLError, OSError) as e:
+            print(f"  помилка відправки {s['id']}: {e}")
 
 
 def report_progress(a: argparse.Namespace, el: float, totals: Totals) -> None:
