@@ -448,3 +448,65 @@ def test_shipped_history_records_its_ancestry(env):
     env.ship()
     meta = lambda tl: json.loads((env.out / tl / f"{tl}.history.age.json").read_text())   # noqa: E731
     assert meta("00000002")["history"] == [[1, "0/B000123"]] and "history" not in meta("00000003")
+
+
+# ---------- базова копія поза шляхом відновлення ----------
+def base_at(lsn: str, line: int = 1, last: int | None = None, **exact) -> dict:
+    return {"label": "20261201T000000000Z", "start_lsn": lsn, "timeline": line,
+            "last_wal": None if last is None else seg(line, last), **exact}
+
+
+@pytest.mark.parametrize("base", [
+    base_at("0/C000028"),            # почата старим лідером уже після перемикання (сегмент 11)
+    base_at("0/B000124"),            # у тому самому сегменті, але після точки перемикання
+    base_at("0/B000123", last=11),   # рівно на ній: стара лінія кінчається ПЕРЕД точкою перемикання
+    base_at("0/B000028", last=11, checkpoint_lsn="0/B000123", end_lsn="0/B000123"),   # контрольна точка вже не на старій лінії
+    base_at("0/B000028", last=11, checkpoint_lsn="0/B000180", end_lsn="0/B000200"),
+    base_at("0/B000028", last=11, checkpoint_lsn="0/B000060", end_lsn="0/B000124"),   # кінець копії після перемикання
+    base_at("0/A000028", last=12)])  # почата до перемикання, а скінчилась на старій лінії після нього
+def test_base_from_a_stale_leader_after_the_switch_is_a_failure(tmp_path, base):
+    out = switched(tmp_path, range(5, 14), range(11, 15), history=[[1, "0/B000123"]])
+    with pytest.raises(backup.BackupError, match="поза шляхом відновлення"):
+        walarchive.wal_status(out, 300, now=1000.0, base=base)
+
+
+@pytest.mark.parametrize("base", [base_at("0/A000028", last=11), base_at("0/B000122"), base_at("0/C000028", 2, 13),
+                                  # кінець рівно на точці перемикання придатний: сам запис із цієї точки копії вже не потрібен
+                                  base_at("0/B000028", last=11, checkpoint_lsn="0/B000060", end_lsn="0/B000123"),
+                                  # точний кінець відомий, тож сегмент із запасом (last_wal) не судить
+                                  base_at("0/B000028", last=12, checkpoint_lsn="0/B000060", end_lsn="0/B000100")])
+def test_base_on_the_recovery_path_is_accepted(tmp_path, base):
+    out = switched(tmp_path, range(5, 14), range(11, 15), history=[[1, "0/B000123"]])
+    assert walarchive.wal_status(out, 300, now=1000.0, base=base)["gaps"] == []
+
+
+def test_base_on_a_timeline_the_newest_one_does_not_descend_from_is_a_failure(tmp_path):
+    out = switched(tmp_path, range(5, 12), [11, 12], history=[[1, "0/B000123"]])
+    put_archived(out, "00000003.history", history=[[1, "0/B000123"]])
+    for n in range(11, 15):
+        put_archived(out, seg(3, n))
+    with pytest.raises(backup.BackupError, match="поза шляхом відновлення"):
+        walarchive.wal_status(out, 300, now=1000.0, base=base_at("0/B000200", 2))
+
+
+def test_stale_base_is_seen_as_soon_as_the_history_file_arrives(tmp_path):
+    """Сегментів нової лінії ще немає, але відновлення на «latest» уже піде на неї."""
+    out = switched(tmp_path, range(5, 14), range(0), history=[[1, "0/B000123"]])
+    with pytest.raises(backup.BackupError, match="поза шляхом відновлення"):
+        walarchive.wal_status(out, 300, now=1000.0, base=base_at("0/C000028"))
+
+
+def test_base_on_a_timeline_missing_from_the_archive_is_a_failure(tmp_path):
+    for n in range(5, 14):
+        put_archived(tmp_path, seg(1, n))
+    with pytest.raises(backup.BackupError, match="немає"):
+        walarchive.wal_status(tmp_path, 300, now=1000.0, base=base_at("0/B000200", 2))
+
+
+def test_check_command_reports_a_base_off_the_recovery_path(tmp_path, capsys):
+    switched(tmp_path / "wal", range(5, 14), range(11, 15), history=[[1, "0/B000123"]])
+    folder = tmp_path / "base" / "20261201T000000000Z"
+    folder.mkdir(parents=True)
+    (folder / "manifest.json").write_text(json.dumps({**base_at("0/C000028"), "created": 1.0, "suspect": False}))
+    assert backup.main(["check", "--out", str(tmp_path), "--wal-only", "--wal-max-age-s", "1e12"]) == 1
+    assert "поза шляхом відновлення" in capsys.readouterr().err

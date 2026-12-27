@@ -57,6 +57,22 @@ def parse_backup_label(text: str) -> tuple[str, int]:
     return start.group(1), int(timeline.group(1))
 
 
+def recovery_bounds(label_text: str, pg_manifest: Path, timeline: int) -> dict[str, str]:
+    """Контрольна точка й точний кінець копії (перевірка порівнює їх із точкою перемикання). Чого не знайшлось, того немає:
+    здогад гірший, бо перевірка тоді судить обережніше, за номером останнього сегмента."""
+    found = {}
+    checkpoint = re.search(r"^CHECKPOINT LOCATION: ([0-9A-F]+/[0-9A-F]+)", label_text, re.M)
+    if checkpoint:
+        found["checkpoint_lsn"] = checkpoint.group(1)
+    try:
+        ranges = json.loads(pg_manifest.read_text(encoding="utf-8"))["WAL-Ranges"]
+        ends = [r["End-LSN"] for r in ranges if r["Timeline"] == timeline]
+        found["end_lsn"] = max((e for e in ends if walarchive.LSN.fullmatch(e)), key=lsn_to_int)
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return found
+
+
 def segments_between(timeline: int, start_lsn: str, end_segment: str) -> list[str]:
     """Імена сегментів від того, що містить start_lsn, до end_segment включно."""
     first = lsn_to_int(start_lsn) // SEGMENT_BYTES
@@ -121,10 +137,10 @@ def prune_abandoned_bases(out: Path) -> None:
                 folder.rmdir()
 
 
-def first_needed_segment(out: Path) -> int:
-    """Номер сегмента, з якого починається найновіша добра базова копія (0, якщо такої немає)."""
+def newest_good_base(out: Path) -> Manifest | None:
+    """Опис найновішої доброї базової копії: від неї залежить, який WAL ще потрібен."""
     good = [m for m in read_base_manifests(out) if not m["suspect"]]
-    return lsn_to_int(good[-1]["start_lsn"]) // SEGMENT_BYTES if good else 0
+    return good[-1] if good else None
 
 
 def prune_wal(out: Path, oldest: Manifest) -> None:
@@ -278,7 +294,9 @@ def run_basebackup(dsn: str, password: str | None, out: Path, recipient: str, *,
             work = Path(tmp)
             data = _fetch_base(dsn, password, work)
             finished = time.time()   # з цієї миті копія узгоджена: раніше на неї не відновитись
-            start_lsn, timeline = parse_backup_label((data / "backup_label").read_text(encoding="utf-8"))
+            label_text = (data / "backup_label").read_text(encoding="utf-8")
+            start_lsn, timeline = parse_backup_label(label_text)
+            bounds = recovery_bounds(label_text, work / "tar" / "backup_manifest", timeline)
             last_wal = max((p.name for p in (data / "pg_wal").iterdir() if walarchive.SEGMENT.fullmatch(p.name)), default=None)
             if last_wal is None:
                 raise BackupError("у базовій копії немає сегментів WAL")
@@ -313,7 +331,7 @@ def run_basebackup(dsn: str, password: str | None, out: Path, recipient: str, *,
         manifest: Manifest = {"label": label, "file": name, "created": created, "finished": finished,
                               "suspect": problem is not None, "problem": problem, "wal_only": wal_only,
                               "sha256": sha256_of(folder / name), "size": (folder / name).stat().st_size, "recipient": recipient,
-                              "start_lsn": start_lsn, "timeline": timeline, "last_wal": last_wal,
+                              "start_lsn": start_lsn, "timeline": timeline, "last_wal": last_wal, **bounds,
                               "audit_rows": info["audit_rows"], "audit_head": info["audit_head"], "rows": info["rows"]}
         (folder / "manifest.json.tmp").write_text(json.dumps(manifest, indent=1), encoding="utf-8")
         (folder / "manifest.json.tmp").replace(folder / "manifest.json")
@@ -443,7 +461,7 @@ def pitr_restore(out: Path, target: datetime, key_file: Path, into: Path, *, bas
         _write_fresh(work / "postgresql.conf",
                      f"listen_addresses = ''\nunix_socket_directories = '{sock}'\nunix_socket_permissions = 0700\nssl = off\n"
                      "archive_mode = off\nshared_preload_libraries = ''\nhot_standby = off\n")
-        when = target.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S+00")
+        when = target.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S.%f+00")   # з дробом: інакше мить стала б ранішою за кінець копії
         _write_fresh(work / "postgresql.auto.conf",
                      f"restore_command = '{script} %f %p'\nrecovery_target_time = '{when}'\nrecovery_target_action = 'promote'\n"
                      "recovery_target_timeline = 'latest'\n")

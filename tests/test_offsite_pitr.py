@@ -478,3 +478,55 @@ def test_second_copy_sees_that_the_new_timeline_stalled(dirs):
         os.utime(path, (when, when))
     with pytest.raises(BackupError, match="WAL отриманий"):
         offsite_pitr.check_pitr(out, 26, 1e9, late)
+
+
+def test_second_copy_sees_a_base_taken_from_a_stale_leader(dirs):
+    source, _ = dirs
+    fill(source, first=2, last=9)
+    for n in range(5, 9):
+        put_wal(source, n, tl="00000002")
+    put_history(source, history=[[1, "0/5000123"]])
+    pull(dirs)
+    put_base(source, "20270101T000000000Z", start_segment=7, flaw={"created": NOW})
+    with pytest.raises(BackupError, match="поза шляхом відновлення"):
+        pull(dirs, now=NOW + 60)
+
+
+def test_the_exact_bounds_of_a_base_reach_the_second_copy(dirs):
+    source, out = dirs
+    fill(source)
+    put_base(source, "20261231T000000000Z", flaw={"checkpoint_lsn": "0/2000060", "end_lsn": "0/2000100"})
+    pull(dirs)
+    m = json.loads((out / "base" / "20261231T000000000Z" / "manifest.json").read_text(encoding="utf-8"))
+    assert (m["checkpoint_lsn"], m["end_lsn"]) == ("0/2000060", "0/2000100")
+
+
+@pytest.mark.parametrize("field", ["checkpoint_lsn", "end_lsn"])
+@pytest.mark.parametrize("value", [5, None, "x", "0/2000060; rm"])
+def test_malformed_bounds_of_a_base_are_refused(dirs, field, value):
+    source, out = dirs
+    fill(source)
+    put_base(source, "20261231T000000000Z", flaw={field: value})
+    with pytest.raises(BackupError, match="поля опису не сходяться"):
+        pull(dirs)
+    assert not (out / "base" / "20261231T000000000Z" / "manifest.json").exists()
+
+
+@pytest.mark.parametrize("received", [None, "soon", True, float("nan")])
+@pytest.mark.parametrize("label", ["20261201T000000000Z", "20261231T000000000Z"])   # стара й найновіша
+def test_a_base_without_a_receive_time_is_a_clear_failure_and_nothing_is_pruned(dirs, received, label):
+    """Теку скопіювали руками з машини копій: у її описі немає часу отримання, тож судити про вік нема за чим."""
+    source, out = dirs
+    three_old_bases(source)
+    pull(dirs)
+    path = out / "base" / label / "manifest.json"
+    m = json.loads(path.read_text(encoding="utf-8"))
+    m.pop("received")
+    path.write_text(json.dumps(m if received is None else {**m, "received": received}), encoding="utf-8")
+    with pytest.raises(BackupError, match=f"{label}.*часу отримання"):
+        offsite_pitr.check_pitr(out, 26, 26, NOW)
+    put_wal(source, 22)
+    with pytest.raises(BackupError, match="часу отримання"):
+        pull(dirs, now=NOW + 60, keep_days=0.0001)
+    assert len(list((out / "base").iterdir())) == 3
+    assert (out / "wal" / TL / (walarchive.segment_name(TL, 22) + ".age")).exists()   # новий WAL при цьому береться
