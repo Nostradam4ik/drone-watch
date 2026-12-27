@@ -174,7 +174,9 @@ below.
    volume **on the same disk**, which does not help if that disk dies, and `docker compose down -v` deletes them.
 3. `docker compose --profile backup up -d --build db-backup`. One copy now, then one a day.
 
-The container becomes **unhealthy** when there is no fresh good copy. It sees the live database read-only. One copy by hand:
+The container becomes **unhealthy** when there is no fresh good copy. It sees the live database read-only. The health check
+only looks at the copies: a run that could not remove an unencrypted leftover fails, but its new copy is good, so the container
+stays healthy. Watch the log or set `BACKUP_NOTIFY_URL` for that. One copy by hand:
 `docker compose --profile backup run --rm db-backup once`.
 
 | Variable | Default | Meaning |
@@ -229,10 +231,11 @@ docker compose run --rm --no-deps --entrypoint sh data-owner -c '
 - Everything written after the last copy is lost. There is no restore to a chosen moment; use PostgreSQL for that.
 - Each copy is as large as the database, and there are 14 of them. The tool refuses to start without room for the copy plus
   200 MB, so that it does not fill the disk the service writes to.
-- While it runs, an unencrypted copy lies in the working folder (`--work-dir`; the `backup-work` volume in docker), which is as
-  sensitive as the database. On Linux a folder others can write to is
-  refused; on Windows this is not checked, so choose a private one. It is removed at the end. If a run was killed, the next run removes it, and
-  leaves alone a run that is still going. If one of these copies cannot be removed, the run fails and says so, even when the new backup itself is good.
+- While it runs, an unencrypted copy lies in the working folder (`--work-dir`; the `backup-work` volume in docker), which is
+  as sensitive as the database. On Linux the folder is refused if others can write to it or to any folder above it (a shared
+  `/tmp` is fine); on Windows this is not checked, so choose a private one. It is removed at the end. If a run was killed, the
+  next run removes it, and leaves alone a run that is still going. If one of these copies cannot be removed, the run fails and
+  says so, even when the new backup itself is good.
 - Alerts and the log are of one moment; replay recordings of those alerts may be a little newer, or already expired. One still
   being written is saved as incomplete.
 - The alerts and the log are held in memory during the copy (about 25 MB for 80,000 alerts).

@@ -184,6 +184,8 @@ Les règles sur les copies suspectes, `--accept-history-change`, `check` et `pul
 3. `docker compose --profile backup up -d --build db-backup`. Une copie tout de suite, puis une par jour.
 
 Le conteneur passe à l'état **unhealthy** quand il n'y a pas de copie valide récente. Il voit la base active en lecture seule.
+Ce contrôle ne regarde que les copies : une exécution qui n'a pas pu supprimer un reste non chiffré échoue, mais sa nouvelle
+copie est bonne et le conteneur reste sain. Pour cela, surveillez le journal ou définissez `BACKUP_NOTIFY_URL`.
 Une copie à la main : `docker compose --profile backup run --rm db-backup once`.
 
 | Variable | Défaut | Sens |
@@ -239,11 +241,11 @@ docker compose run --rm --no-deps --entrypoint sh data-owner -c '
   PostgreSQL.
 - Chaque copie est aussi grande que la base, et il y en a 14. L'outil refuse de démarrer sans la place pour la copie plus
   200 Mo, afin de ne pas remplir le disque où écrit le service.
-- Pendant l'exécution, une copie non chiffrée se trouve dans le dossier de travail (`--work-dir` ; le volume `backup-work` avec
-  docker), aussi sensible que la base. Sous Linux, un dossier où d'autres peuvent écrire est refusé ; sous Windows ce
-  n'est pas contrôlé, choisissez un dossier privé. Elle est supprimée à la fin. Si une exécution a été tuée, la suivante la
-  supprime, sans toucher à une exécution encore en cours. Si l'une de ces copies ne peut pas être supprimée, l'exécution échoue
-  et le dit, même quand la nouvelle sauvegarde est bonne.
+- Pendant l'exécution, une copie non chiffrée se trouve dans le dossier de travail (`--work-dir` ; le volume `backup-work`
+  avec docker), aussi sensible que la base. Sous Linux, le dossier est refusé si d'autres peuvent y écrire, ou dans un dossier
+  au-dessus (un `/tmp` partagé convient) ; sous Windows ce n'est pas contrôlé, choisissez un dossier privé. Elle est supprimée
+  à la fin. Si une exécution a été tuée, la suivante la supprime, sans toucher à une exécution encore en cours. Si l'une de
+  ces copies ne peut pas être supprimée, l'exécution échoue et le dit, même quand la nouvelle sauvegarde est bonne.
 - Les alertes et le journal sont d'un même instant ; les rejeux de ces alertes peuvent être un peu plus récents, ou déjà expirés.
   Un rejeu encore en cours d'écriture est sauvegardé comme incomplet.
 - Les alertes et le journal sont gardés en mémoire pendant la copie (environ 25 Mo pour 80 000 alertes).
