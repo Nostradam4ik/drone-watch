@@ -73,7 +73,7 @@ def src(tmp_path, monkeypatch):
 
 
 def leftovers(root: Path) -> list[Path]:
-    return [p for p in root.rglob("*") if not p.is_dir() or p.name.startswith("run-")]
+    return [p for p in root.rglob("*") if not p.is_dir()]
 
 
 def dump(conn: sqlite3.Connection) -> list[str]:
@@ -202,33 +202,142 @@ def test_a_broken_table_does_not_hide_a_forged_journal(src):
     assert len(list(src.out.glob("*-suspect.dump.age"))) == 1
 
 
+RUN = "run-0123456789abcdef"
+
+
+def work_area(src: Source) -> Path:
+    src.run()
+    return src.work / sqlite_backup.WORK_AREA
+
+
+def abandoned(area: Path, run: str = RUN) -> tuple[Path, Path]:
+    copy, lock = area / f"{run}.db", area / f"{run}.lock"
+    copy.write_text("secret")
+    lock.write_bytes(sqlite_backup.LOCK_MARK)
+    return copy, lock
+
+
+def test_an_abandoned_run_is_removed(src):
+    copy, lock = abandoned(work_area(src))
+    src.run()
+    assert not copy.exists() and not lock.exists()
+
+
 def test_cleanup_never_touches_what_is_not_an_abandoned_run(src):
-    """Каталог зі схожою назвою, без замка чи з чужим замком, може бути чиїмось: стирати його не можна."""
+    """Файли без замка, з чужим замком чи з іншою назвою можуть бути чиїмись: стирати їх не можна."""
+    area = work_area(src)
+    no_lock = area / "run-aaaaaaaaaaaaaaaa.db"
+    no_lock.write_text("x")
+    foreign, foreign_lock = abandoned(area, "run-bbbbbbbbbbbbbbbb")
+    foreign_lock.write_bytes(b"not ours")
+    named = abandoned(area, "run-exports")
+    outside = abandoned(src.work)
+    folder = area / RUN
+    folder.mkdir()
+    (folder / "keep.txt").write_text("x")
     src.run()
-    area = next(src.work.iterdir())
-    keep = []
-    for folder, lock in ((src.work / "dw-sqlite-exports", None), (src.work / "run-exports", None), (area / "run-exports", None),
-                         (area / "run-0123456789abcdef", None), (area / "run-fedcba9876543210", b"not ours")):
-        folder.mkdir()
-        (folder / "keep.txt").write_text("x")
-        (folder / "copy.db").write_text("x")
-        if lock is not None:
-            folder.with_name(folder.name + ".lock").write_bytes(lock)
-        keep += [folder / "keep.txt", folder / "copy.db"]
-    src.run()
-    assert all(f.exists() for f in keep)
+    assert all(f.exists() for f in (no_lock, foreign, foreign_lock, *named, *outside, folder / "keep.txt"))
 
 
-def test_an_abandoned_run_loses_only_its_copy(src):
+def link_folder(link: Path, target: Path) -> None:
+    """Посилання на каталог; на Windows junction, бо для нього не треба особливих прав."""
+    if sys.platform == "win32":
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True)
+    else:
+        link.symlink_to(target)
+
+
+def test_a_link_never_leads_cleanup_to_other_files(src, tmp_path):
+    area = work_area(src)
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    victims = [victim / "copy.db", *abandoned(victim)]
+    victims[0].write_text("x")
+    abandoned(area)[0].unlink()
+    link_folder(area / f"{RUN}.db", victim)   # замість копії
+    link_folder(area / RUN, victim)           # каталог запуску, як у попередній версії
     src.run()
-    area = next(src.work.iterdir())
-    run = area / "run-0123456789abcdef"
-    run.mkdir()
-    run.with_name(run.name + ".lock").write_bytes(sqlite_backup.LOCK_MARK)
-    (run / "copy.db").write_text("secret")
-    (run / "keep.txt").write_text("x")   # хтось поклав сюди своє: копію стерти, чуже лишити
+    assert all(f.exists() for f in victims)
+    for f in area.iterdir():
+        f.rmdir() if sys.platform == "win32" and f.is_junction() else f.unlink()
+    area.rmdir()
+    link_folder(area, victim)                 # замість усього робочого каталогу
+    with pytest.raises(backup.BackupError, match="робочий каталог"):
+        src.run()
+    assert all(f.exists() for f in victims)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="символьні посилання потребують прав на Windows")
+def test_a_linked_lock_is_not_opened(src, tmp_path):
+    area = work_area(src)
+    copy, lock = abandoned(area)
+    lock.replace(tmp_path / "elsewhere")
+    lock.symlink_to(tmp_path / "elsewhere")
     src.run()
-    assert not (run / "copy.db").exists() and (run / "keep.txt").exists()
+    assert copy.exists() and (tmp_path / "elsewhere").exists()
+
+
+def test_a_copy_that_could_not_be_removed_is_removed_next_time(src, monkeypatch):
+    """Windows не дає стерти файл, поки його хтось читає (антивірус). Без замка цей залишок уже ніхто б не впізнав."""
+    area = work_area(src)
+    real = os.unlink
+
+    def busy(path, *args, **kw):
+        if str(path).endswith(".db"):
+            raise PermissionError(13, "зайнято")
+        real(path, *args, **kw)
+
+    monkeypatch.setattr(sqlite_backup, "UNLINK_PAUSE_S", 0.0)
+    with monkeypatch.context() as m:
+        m.setattr(os, "unlink", busy)
+        with pytest.raises(backup.BackupError, match="незашифрован"):   # мовчати про відкриту копію не можна
+            src.run()
+    assert sorted(p.suffix for p in area.iterdir()) == [".db", ".lock"]
+    src.run()
+    assert list(area.iterdir()) == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="відкритий файл не стирається лише у Windows")
+def test_an_open_handle_does_not_leave_the_copy_forever(src, monkeypatch):
+    monkeypatch.setattr(sqlite_backup, "UNLINK_PAUSE_S", 0.0)
+    held = []
+
+    def leave_open() -> None:
+        with sqlite_backup._workspace(src.work) as copy:
+            copy.write_text("secret")
+            held.append((copy, copy.open("rb")))
+
+    with pytest.raises(backup.BackupError, match="незашифрован"):
+        leave_open()
+    copy, handle = held[0]
+    handle.close()
+    assert copy.exists()
+    with sqlite_backup._workspace(src.work):
+        assert not copy.exists()
+
+
+def test_the_reason_of_a_failure_is_not_hidden_by_a_failed_cleanup(src, monkeypatch, capsys):
+    monkeypatch.setattr(sqlite_backup, "UNLINK_PAUSE_S", 0.0)
+    monkeypatch.setattr(sqlite_backup, "_unlink", lambda *_: (_ for _ in ()).throw(PermissionError(13, "зайнято")))
+    with pytest.raises(backup.BackupError, match="перша причина"), sqlite_backup._workspace(src.work):
+        raise backup.BackupError("перша причина")
+    assert "незашифрован" in capsys.readouterr().err
+
+
+def test_a_name_collision_does_not_delete_the_other_lock(src, monkeypatch):
+    area = work_area(src)
+    lock = area / f"{RUN}.lock"
+    lock.write_bytes(b"somebody else")
+    monkeypatch.setattr(sqlite_backup.secrets, "token_hex", lambda _n: RUN.removeprefix("run-"))
+    with pytest.raises(backup.BackupError):
+        src.run()
+    assert lock.read_bytes() == b"somebody else"
+    lock.unlink()
+    copy = area / f"{RUN}.db"
+    copy.write_text("somebody else")
+    with pytest.raises(backup.BackupError):
+        src.run()
+    assert copy.read_text() == "somebody else" and not lock.exists()
 
 
 def test_copies_may_lie_next_to_the_work_folder(src):
@@ -236,27 +345,6 @@ def test_copies_may_lie_next_to_the_work_folder(src):
     first = src.run()
     src.run()
     assert (src.out / first["file"]).exists()
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="посилання POSIX")
-def test_a_planted_link_is_not_followed(src, tmp_path):
-    src.run()
-    area = next(src.work.iterdir())
-    victim = tmp_path / "victim"
-    victim.mkdir()
-    (victim / "copy.db").write_text("x")
-    (area / "run-0123456789abcdef").symlink_to(victim)
-    (area / "run-0123456789abcdef.lock").write_bytes(sqlite_backup.LOCK_MARK)
-    (area / "run-fedcba9876543210").mkdir()
-    (area / "run-fedcba9876543210.lock").symlink_to(tmp_path / "absent")
-    src.run()
-    assert (victim / "copy.db").exists() and not (tmp_path / "absent").exists()
-    for f in area.iterdir():
-        f.rmdir() if f.is_dir() and not f.is_symlink() else f.unlink()
-    area.rmdir()
-    area.symlink_to(victim)
-    with pytest.raises(backup.BackupError, match="робочий каталог"):
-        src.run()
 
 
 @pytest.mark.parametrize("key", ["BIGINT PRIMARY KEY NOT NULL", "BIGINT PRIMARY KEY", "INTEGER PRIMARY KEY"])
@@ -300,15 +388,15 @@ def test_a_database_from_an_older_version_is_accepted(src):
 def test_plaintext_of_a_killed_run_is_removed_but_a_running_one_is_kept(src):
     code = ("import sys, time; from pathlib import Path; from dronewatch.service import sqlite_backup as b\n"
             "with b._workspace(Path(sys.argv[1])) as d:\n"
-            "    (d / 'copy.db').write_text('secret'); print(d, flush=True); time.sleep(120)")
+            "    d.write_text('secret'); print(d, flush=True); time.sleep(120)")
     runs = [subprocess.Popen([sys.executable, "-c", code, str(src.work)], stdout=subprocess.PIPE, text=True) for _ in range(2)]
     try:
         killed, alive = [Path(p.stdout.readline().strip()) for p in runs]
         runs[0].kill()
         runs[0].wait()
-        assert (killed / "copy.db").exists()
+        assert killed.exists()
         src.run()
-        assert not killed.exists() and (alive / "copy.db").exists()
+        assert not killed.exists() and alive.exists()
     finally:
         for p in runs:
             p.kill()
@@ -440,7 +528,7 @@ def test_a_big_chunk_does_not_eat_the_reserve(src, monkeypatch):
     room = {"total": 10**12}
 
     def written() -> int:
-        return sum(p.stat().st_size for p in src.work.rglob("copy.db"))
+        return sum(p.stat().st_size for p in src.work.rglob("run-*.db"))
 
     def free(path: Path) -> int:
         sizes.append(written())

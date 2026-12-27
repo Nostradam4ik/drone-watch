@@ -42,9 +42,9 @@ CHUNK_S = 0.05           # бажана тривалість читання шм
 CHUNK_ROWS = 200
 PAGE_LIMIT = 4096          # сторінка бази в памʼяті (типова для SQLite)
 WORK_AREA = "dronewatch-sqlite-backup"
-RUN_NAME = re.compile(r"run-[0-9a-f]{16}")
+LOCK_NAME = re.compile(r"run-[0-9a-f]{16}\.lock")
 LOCK_MARK = b"dronewatch-backup run --db\n"
-COPY_NAME = "copy.db"
+UNLINK_TRIES, UNLINK_PAUSE_S = 5, 0.5
 # Найбільший номер тривоги, виданий до миті копії. Номери не повторюються (AUTOINCREMENT), тож більший номер = новіша тривога
 LAST_INCIDENT = ("SELECT max(COALESCE((SELECT seq FROM main.sqlite_sequence WHERE name = 'incidents'), 0), "
                  "COALESCE((SELECT max(id) FROM main.incidents), 0))")
@@ -92,67 +92,115 @@ def _mine(info: os.stat_result) -> bool:
     return sys.platform == "win32" or info.st_uid == os.geteuid()
 
 
-def _work_area(root: Path | None) -> Path:
-    """Каталог лише для наших запусків, 0700. У спільному /tmp під цією назвою могли підкласти посилання чи чужий каталог."""
+def _is_own_folder(path: Path) -> bool:
+    """Справжній каталог, не посилання. Junction у Windows має вигляд каталогу, його видає мітка (біт «заміняє іншу назву»)."""
+    info = path.lstat()
+    return stat.S_ISDIR(info.st_mode) and _mine(info) and not getattr(info, "st_reparse_tag", 0) & 0x20000000
+
+
+@contextlib.contextmanager
+def _work_area(root: Path | None) -> Iterator[tuple[Path, int | None]]:
+    """Каталог лише для наших запусків, 0700: (шлях, відкритий каталог). У спільному /tmp під цією назвою могли підкласти посилання.
+    На POSIX усе далі йде через відкритий каталог, тож підміна назви посеред роботи нікуди не заведе. У Windows такого нема, зате
+    каталог не можна перейменувати, поки в ньому відкрито файл: там перевіряємо ще раз, уже тримаючи замок."""
     area = (Path(tempfile.gettempdir()) if root is None else root).resolve() / WORK_AREA
     with contextlib.suppress(FileExistsError):
         area.mkdir(mode=0o700)
-    info = area.lstat()
-    if not stat.S_ISDIR(info.st_mode) or not _mine(info):
-        raise BackupError(f"робочий каталог {area} не наш: приберіть його або задайте інший --work-dir")
-    return area
+    wrong = BackupError(f"робочий каталог {area} не наш: приберіть його або задайте інший --work-dir")
+    if not _is_own_folder(area):
+        raise wrong
+    if sys.platform == "win32":
+        yield area, None
+        return
+    fd = os.open(area, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        if not _mine(os.fstat(fd)):
+            raise wrong
+        yield area, fd
+    finally:
+        os.close(fd)
 
 
-def _open_lock(path: Path) -> IO[bytes]:
-    """Наявний замок, без переходу за посиланням. Нового не створює: сам лише вільний замок ще не доказ покинутого запуску."""
-    return os.fdopen(os.open(path, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-                             | getattr(os, "O_BINARY", 0)), "r+b")
+def _open(area: Path, fd: int | None, name: str, flags: int) -> IO[bytes]:
+    flags |= os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    return os.fdopen(os.open(area / name if fd is None else name, flags, 0o600, dir_fd=fd), "r+b")
 
 
-def _remove_orphans(area: Path) -> None:
-    """Незашифровані копії вбитих запусків. Покинутий запуск = каталог з нашою назвою, поруч замок із нашою міткою, і його ніхто
-    не тримає. Стирається лише файл копії й порожній каталог, нічого рекурсивно: помилка тут не має коштувати чужих даних."""
-    for left in area.iterdir():
-        if not RUN_NAME.fullmatch(left.name) or not stat.S_ISDIR(left.lstat().st_mode):
+def _unlink(area: Path, fd: int | None, name: str) -> None:
+    """Стирає саме цю назву в робочому каталозі: посилання зникає само, а не те, на що воно вказує."""
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(area / name if fd is None else name, dir_fd=fd)
+
+
+def _remove_orphans(area: Path, fd: int | None) -> None:
+    """Незашифровані копії вбитих запусків. Покинутий запуск = замок з нашою назвою й міткою, якого ніхто не тримає; стирається
+    лише файл копії поруч, потім замок. Каталогів ця програма не стирає взагалі."""
+    for name in os.listdir(area if fd is None else fd):   # noqa: PTH208  (iterdir не вміє відкритий каталог)
+        if not LOCK_NAME.fullmatch(name):
             continue
-        lock = left.with_name(left.name + ".lock")
+        copy = name.removesuffix(".lock") + ".db"
         try:
-            with _open_lock(lock) as f:
+            with _open(area, fd, name, 0) as f:
                 if not _try_lock(f):
                     continue
                 f.seek(0)
-                if f.read(len(LOCK_MARK) + 1) != LOCK_MARK:
+                if f.read(len(LOCK_MARK) + 1) != LOCK_MARK or not _is_own_folder(area):
                     continue
-                (left / COPY_NAME).unlink(missing_ok=True)
-                left.rmdir()
-            lock.unlink(missing_ok=True)
-        except FileNotFoundError:   # замка нема: це не покинутий запуск, або той щойно закінчився сам
+                _unlink(area, fd, copy)
+            _unlink(area, fd, name)
+        except FileNotFoundError:   # запуск щойно закінчився сам
             continue
         except OSError as e:
-            print(f"увага: не вдалося прибрати залишок {left}: {e.strerror}", file=sys.stderr)
+            print(f"увага: не вдалося прибрати незашифрований залишок {area / copy}: {e.strerror}", file=sys.stderr)
+
+
+def _remove_copy(area: Path, fd: int | None, name: str) -> str | None:
+    """Чому копію не стерто, або None. Файл може на мить тримати антивірус, тож пробуємо кілька разів."""
+    why = None
+    for attempt in range(UNLINK_TRIES):
+        if attempt:
+            time.sleep(UNLINK_PAUSE_S)
+        try:
+            _unlink(area, fd, name)
+            return None
+        except OSError as e:
+            why = f"незашифрована копія {area / name} не стирається: {e.strerror}. Її прибере наступний запуск"
+    return why
 
 
 @contextlib.contextmanager
 def _workspace(root: Path | None) -> Iterator[Path]:
-    """Свій каталог 0700 на один запуск. Замок лежить поруч і береться ДО створення каталогу, а зникає після нього."""
-    area = _work_area(root)
-    _remove_orphans(area)
-    work = area / f"run-{secrets.token_hex(8)}"
-    lock = work.with_name(work.name + ".lock")
-    try:
-        with lock.open("xb") as f:
-            f.write(LOCK_MARK)
-            f.flush()
-            if not _try_lock(f):
-                raise BackupError(f"не вдалося взяти замок {lock}")
-            work.mkdir(mode=0o700)
-            try:
-                yield work
-            finally:
-                (work / COPY_NAME).unlink(missing_ok=True)
-                work.rmdir()
-    finally:
-        lock.unlink(missing_ok=True)
+    """Порожній файл для незашифрованої копії. Замок лежить поруч: з'являється раніше за копію, зникає лише коли її вже нема."""
+    with _work_area(root) as (area, fd):
+        _remove_orphans(area, fd)
+        run = f"run-{secrets.token_hex(8)}"
+        lock, copy = run + ".lock", run + ".db"
+        left = None
+        held = _open(area, fd, lock, os.O_CREAT | os.O_EXCL)   # зайнята назва: помилка ще до будь-якого стирання
+        try:
+            with held:
+                for _ in range(100):   # інший запуск міг саме заглядати в цей замок
+                    if _try_lock(held):
+                        break
+                    time.sleep(0.01)
+                else:
+                    raise BackupError(f"не вдалося взяти замок {area / lock}")
+                held.seek(0)
+                held.write(LOCK_MARK)   # мітка вже під замком: запуск без неї ще не має чого прибирати
+                held.flush()
+                _open(area, fd, copy, os.O_CREAT | os.O_EXCL).close()
+                try:
+                    yield area / copy
+                finally:
+                    left = _remove_copy(area, fd, copy)
+        finally:
+            if left is None:   # копії нема, то й замок не потрібен; якщо його саме взяв інший запуск, той і прибере
+                with contextlib.suppress(OSError):
+                    _unlink(area, fd, lock)
+            else:
+                print(f"увага: {left}", file=sys.stderr)
+        if left is not None:   # сюди доходимо лише без іншої помилки: її причину не ховаємо
+            raise BackupError(left)
 
 
 def _attach(conn: sqlite3.Connection, source: Path) -> None:
@@ -333,11 +381,10 @@ def run_sqlite_backup(source: Path, out: Path, recipient: str, *, keep: int = 14
     previous = backup.begin(out, recipient, keep, "sqlite")
     created = time.time()
     try:
-        with _workspace(work_dir) as work:
+        with _workspace(work_dir) as plain:
             size = source.stat().st_size if replays else 0
-            _need_room(work, size)
+            _need_room(plain.parent, size)
             _need_room(out, size)
-            plain = work / COPY_NAME
             copy_live(source, plain, replays=replays)
             info, problem = _inspect(plain, previous, accept_history_change)
             _need_room(out, plain.stat().st_size * 1001 // 1000 + 4096)   # age додає 16 байт на кожні 64 КБ

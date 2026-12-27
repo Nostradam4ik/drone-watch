@@ -84,7 +84,7 @@ ok "копію зроблено під час запису: рядків $before
 tool db-backup -c '[ -z "$(ls -A /work/dronewatch-sqlite-backup)" ] && ! touch /data/x 2>/dev/null' || fail "лишилась незашифрована копія, або контейнер копій може писати в /data"
 ok "незашифрованого не лишилось, база для контейнера копій лише для читання"
 
-tool db-backup -c 'r=/work/dronewatch-sqlite-backup/run-0123456789abcdef; mkdir $r && echo secret > $r/copy.db && echo "dronewatch-backup run --db" > $r.lock'   # залишок убитого запуску
+tool db-backup -c 'r=/work/dronewatch-sqlite-backup/run-0123456789abcdef; echo secret > $r.db && echo "dronewatch-backup run --db" > $r.lock'   # залишок убитого запуску
 dc run -d --no-deps --name "$loop" -e BACKUP_INTERVAL_S=3600 db-backup >/dev/null
 tries=0
 until docker exec "$loop" sh -c '[ "$(ls /backups/*.json | wc -l)" = 2 ] && [ -z "$(ls -A /work/dronewatch-sqlite-backup)" ] && dronewatch-backup check --out /backups' 2>/dev/null; do

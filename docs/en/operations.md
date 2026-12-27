@@ -231,7 +231,7 @@ docker compose run --rm --no-deps --entrypoint sh data-owner -c '
   200 MB, so that it does not fill the disk the service writes to.
 - While it runs, an unencrypted copy lies in the working folder (`--work-dir`; the `backup-work` volume in docker), which is as
   sensitive as the database. It is removed at the end. If a run was killed, the next run removes it, and
-  leaves alone the folder of a run that is still going.
+  leaves alone a run that is still going. If the copy cannot be removed, the run fails and says so.
 - Alerts and the log are of one moment; replay recordings of those alerts may be a little newer, or already expired. One still
   being written is saved as incomplete.
 - The alerts and the log are held in memory during the copy (about 25 MB for 80,000 alerts).

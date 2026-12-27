@@ -241,7 +241,7 @@ docker compose run --rm --no-deps --entrypoint sh data-owner -c '
   200 Mo, afin de ne pas remplir le disque où écrit le service.
 - Pendant l'exécution, une copie non chiffrée se trouve dans le dossier de travail (`--work-dir` ; le volume `backup-work` avec
   docker), aussi sensible que la base. Elle est supprimée à la fin. Si une exécution a été tuée, la suivante
-  la supprime, sans toucher au dossier d'une exécution encore en cours.
+  la supprime, sans toucher à une exécution encore en cours. Si la copie ne peut pas être supprimée, l'exécution échoue et le dit.
 - Les alertes et le journal sont d'un même instant ; les rejeux de ces alertes peuvent être un peu plus récents, ou déjà expirés.
   Un rejeu encore en cours d'écriture est sauvegardé comme incomplet.
 - Les alertes et le journal sont gardés en mémoire pendant la copie (environ 25 Mo pour 80 000 alertes).
