@@ -14,7 +14,7 @@ def _fake_embed(dim: int):
 
 def test_index_then_search_finds_it():
     idx = IncidentIndex("unused", _fake_embed(4), client=QdrantClient(location=":memory:"))
-    idx.index("1", {"track_id": 7, "zone": "A", "level": "CRITICAL", "speed": 45.0, "sensors": "radar1,rf1", "ts": 1.0})
+    idx.index_many([{"track_id": 7, "zone": "A", "level": "CRITICAL", "speed": 45.0, "sensors": "radar1,rf1", "ts": 1.0}])
     hits = idx.search("трек 7 зона A", k=3)
     assert hits and "трек 7" in hits[0]
 
@@ -29,7 +29,7 @@ def test_index_propagates_ai_unavailable_from_embed():
         raise AiUnavailable("down")
     idx = IncidentIndex("unused", broken_embed, client=QdrantClient(location=":memory:"))
     with pytest.raises(AiUnavailable):
-        idx.index("1", {"track_id": 1, "zone": "A", "level": "WARNING", "speed": 1.0, "sensors": "radar1", "ts": 1.0})
+        idx.index_many([{"track_id": 1, "zone": "A", "level": "WARNING", "speed": 1.0, "sensors": "radar1", "ts": 1.0}])
 
 
 class _BrokenQdrantClient:
@@ -41,7 +41,7 @@ class _BrokenQdrantClient:
 def test_index_wraps_raw_qdrant_errors_as_ai_unavailable():
     idx = IncidentIndex("unused", _fake_embed(4), client=_BrokenQdrantClient())
     with pytest.raises(AiUnavailable):
-        idx.index("1", {"track_id": 1, "zone": "A", "level": "WARNING", "speed": 1.0, "sensors": "radar1", "ts": 1.0})
+        idx.index_many([{"track_id": 1, "zone": "A", "level": "WARNING", "speed": 1.0, "sensors": "radar1", "ts": 1.0}])
 
 
 def test_search_wraps_raw_qdrant_errors_as_ai_unavailable():
@@ -68,7 +68,7 @@ def test_concurrent_index_calls_on_fresh_index_do_not_lose_incidents():
     def worker(i: int) -> None:
         barrier.wait()
         try:
-            idx.index(str(i), {"track_id": i, "zone": "A", "level": "WARNING", "speed": 1.0, "sensors": "radar1", "ts": float(i)})
+            idx.index_many([{"track_id": i, "zone": "A", "level": "WARNING", "speed": 1.0, "sensors": "radar1", "ts": float(i)}])
         except Exception as e:
             errors.append(e)
 
@@ -78,3 +78,39 @@ def test_concurrent_index_calls_on_fresh_index_do_not_lose_incidents():
     for t in threads:
         t.join()
     assert not errors, f"індексація не повинна падати через паралельне створення колекції: {errors}"
+
+
+ROW = {"track_id": 1, "zone": "A", "level": "WARNING", "speed": 1.0, "sensors": "radar1", "ts": 1.0}
+
+
+def test_many_alerts_take_one_embedding_call():
+    calls = []
+
+    def embed(texts):
+        calls.append(len(texts))
+        return _fake_embed(4)(texts)
+
+    client = QdrantClient(location=":memory:")
+    idx = IncidentIndex("unused", embed, client=client)
+    idx.index_many([{**ROW, "track_id": n} for n in range(5)])
+    assert calls == [1, 5]   # перша: розмір вектора для нової колекції
+    assert client.count("incidents").count == 5
+
+
+def test_nothing_is_paid_while_qdrant_is_down():
+    """Вектор без сховища нікуди покласти: спершу Qdrant, потім платний виклик."""
+    paid = []
+    client = QdrantClient(location=":memory:")
+    idx = IncidentIndex("unused", lambda texts: paid.append(texts) or _fake_embed(4)(texts), client=client)
+    idx.index_many([ROW])
+    paid.clear()
+    idx._client = _BrokenQdrantClient()   # упав уже після успішної роботи
+    with pytest.raises(AiUnavailable):
+        idx.index_many([ROW])
+    assert paid == []
+
+
+def test_an_answer_with_missing_vectors_is_an_error():
+    idx = IncidentIndex("unused", lambda texts: _fake_embed(4)(texts[:1]), client=QdrantClient(location=":memory:"))
+    with pytest.raises(AiUnavailable):
+        idx.index_many([ROW, ROW])

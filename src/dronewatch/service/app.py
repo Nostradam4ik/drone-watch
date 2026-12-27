@@ -90,6 +90,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if runtime.ha:
         runtime.ha.shutdown()
     runtime.engine.close()
+    if runtime.ai:
+        await asyncio.to_thread(runtime.ai.indexer.close, 3.0)
 
 
 app = FastAPI(title="Drone Watch", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)   # схема API не публічна

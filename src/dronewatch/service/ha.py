@@ -183,7 +183,7 @@ class Elector:
 
     def is_valid(self) -> bool:
         """Чинна оренда саме зараз за нашим годинником (не за останнім step): працює й тоді, коли потік поновлення завис.
-        Лише довідка: нічого в сервісі від неї не залежить. Записи від старого лідера відсікає epoch у БД, а не цей термін."""
+        Від неї залежить лише платна індексація тривог (Runtime.leads). Записи від старого лідера відсікає epoch у БД, а не цей термін."""
         return self.role is Role.LEADER and self.clock() < self._valid_until
 
     def step(self) -> None:
@@ -271,13 +271,14 @@ class Elector:
         log.warning("HA: я лідер, epoch %d", epoch)
 
     def stop(self) -> None:
-        """Чистий вихід: звільнити оренду, щоб резерв не чекав ttl."""
-        if self.epoch is not None:
+        """Чистий вихід: звільнити оренду, щоб резерв не чекав ttl. Спершу перестаємо бути лідером самі: сховище може звільнити
+        оренду раніше, ніж дійде його відповідь."""
+        epoch, self.epoch, self.role = self.epoch, None, Role.STANDBY
+        if epoch is not None:
             try:
-                self.store.release(self.owner, self.epoch)
+                self.store.release(self.owner, epoch)
             except LeaseStoreError:
                 log.warning("HA: не вдалося звільнити оренду при виході, резерв чекатиме ttl")
-        self.epoch, self.role = None, Role.STANDBY
 
 
 def run_forever(elector: Elector, stop: threading.Event) -> None:

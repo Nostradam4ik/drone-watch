@@ -153,8 +153,7 @@ def test_hint_failure_does_not_break_scan(rig, method, monkeypatch, tmp_path, ca
 
     monkeypatch.setattr(RadarHints, method, fail)
     monkeypatch.setattr(scanning, "broadcast", record)
-    monkeypatch.setattr(scanning, "_schedule_ai_indexing", lambda rt, alert: indexed.append(alert))
-    rt.ai = object()
+    rt.ai = SimpleNamespace(indexer=SimpleNamespace(submit=lambda row, allowed: indexed.append(row)))
     app = FastAPI()
     try:
         for _ in range(12):
@@ -166,7 +165,8 @@ def test_hint_failure_does_not_break_scan(rig, method, monkeypatch, tmp_path, ca
         assert len(frames) == 12
         track, = frames[-1]["tracks"]
         assert track["level"] == "CRITICAL" and "radar_hint" not in track
-        assert frames[-1]["alerts"] == indexed == engine.alerts == baseline.alerts
+        assert frames[-1]["alerts"] == engine.alerts == baseline.alerts
+        assert indexed == [{**a, "sensors": ",".join(a["sensors"])} for a in engine.alerts]
         assert len(indexed) == 1 and indexed[0]["level"] == "CRITICAL"
         assert read_incidents(path)[0]["track_id"] == track["id"]
     finally:

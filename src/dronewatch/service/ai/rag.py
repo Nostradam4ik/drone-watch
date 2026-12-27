@@ -2,7 +2,7 @@
 відв'язана від LLM-наративу (Фаза 2): інцидент потрапляє сюди одразу при появі тривоги, незалежно від того,
 чи вдасться потім написати наратив — інакше збій Mistral назавжди вилучав би інцидент з майбутнього пошуку.
 
-Колекція створюється лениво (перший реальний index()/search()), ніколи при старті сервісу: розмір вектора не
+Колекція створюється лениво (перший реальний index_many()), ніколи при старті сервісу: розмір вектора не
 знаємо заздалегідь (залежить від моделі ембедингів), а чіпати мережу під час lifespan суперечить принципу
 «AI недоступний не повинен заважати старту сервісу»."""
 import threading
@@ -28,23 +28,19 @@ class IncidentIndex:
         # check_compatibility=False: за замовчуванням конструктор QdrantClient сам ходить у мережу перевірити
         # версію сервера — для нас це мережевий виклик у build_ai()/lifespan, саме те, чого AI-шар обіцяє не
         # робити при старті сервісу. Лінива колекція (нижче) все одно перевірить реальну доступність при першому
-        # справжньому index()/search().
+        # справжньому index_many()/search().
         self._client = client or QdrantClient(url=qdrant_url, check_compatibility=False)
         self._embed = embed
         self._collection = collection
-        self._ensured = False
         # check collection_exists() потім create_collection() — дві окремі мережеві дії без цього замка: кілька
-        # паралельних index() на щойно піднятому стенді (саме тоді, коли це найбільше шкодить) усі бачать
+        # паралельних index_many() на щойно піднятому стенді (саме тоді, коли це найбільше шкодить) усі бачать
         # «колекції нема» й намагаються створити, і всі, крім першого, падали з «already exists» — інцидент
         # губився з майбутнього RAG-пошуку, хоча embed() для нього вже відбувся.
         self._ensure_lock = threading.Lock()
 
     def _ensure_collection(self) -> None:
-        if self._ensured:
-            return
+        """Питає Qdrant щоразу: коли він лежить, це видно до платного виклику, а видалену колекцію створить наново."""
         with self._ensure_lock:
-            if self._ensured:
-                return
             try:
                 if not self._client.collection_exists(self._collection):
                     dim = len(self._embed(["."])[0])
@@ -58,20 +54,20 @@ class IncidentIndex:
                 raise
             except Exception as e:   # непередбачена помилка самого клієнта Qdrant (мережа, протокол) — не лише embed
                 raise AiUnavailable(f"Qdrant: не вдалося підготувати колекцію «{self._collection}»: {e}") from e
-            self._ensured = True
 
-    def index(self, point_id: str, row: dict[str, Any]) -> None:
-        text = incident_text(row)
-        vector = self._embed([text])[0]   # може підняти AiUnavailable — пропускаємо далі як є
+    def index_many(self, rows: list[dict[str, Any]]) -> None:
+        """Записує інциденти одним платним викликом. Спершу Qdrant: вектори без сховища нікуди покласти."""
         self._ensure_collection()
-        # Qdrant приймає лише unsigned int чи UUID як id точки, а point_id (ключ з викличного боку — рядок SQLite
-        # id, uuid4 тощо) довільний рядок; детерміновано мапимо його в UUID5, щоб той самий point_id завжди бив
-        # в ту саму точку (повторний index() того самого інциденту оновлює запис, а не дублює).
-        qid = str(uuid.uuid5(uuid.NAMESPACE_OID, point_id))
+        texts = [incident_text(row) for row in rows]
+        vectors = self._embed(texts)   # може підняти AiUnavailable — пропускаємо далі як є
+        if len(vectors) != len(rows):
+            raise AiUnavailable(f"ембединги: на {len(rows)} текстів прийшло {len(vectors)} векторів")
+        points = [PointStruct(id=str(uuid.uuid4()), vector=vector, payload={"text": text, **row})
+                  for vector, text, row in zip(vectors, texts, rows, strict=True)]
         try:
-            self._client.upsert(self._collection, points=[PointStruct(id=qid, vector=vector, payload={"text": text, **row})])
+            self._client.upsert(self._collection, points=points)
         except Exception as e:
-            raise AiUnavailable(f"Qdrant: не вдалося записати інцидент: {e}") from e
+            raise AiUnavailable(f"Qdrant: не вдалося записати інциденти: {e}") from e
 
     def search(self, query: str, k: int = 3) -> list[str]:
         try:

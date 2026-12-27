@@ -7,6 +7,7 @@ from typing import Any
 
 from dronewatch.fusion.models import Sensor
 from dronewatch.service import config, dashboard_redis, ha, layout
+from dronewatch.service.ai.indexer import AlertIndexer
 from dronewatch.service.ai.llm import MistralClient
 from dronewatch.service.ai.rag import IncidentIndex
 from dronewatch.service.app_runtime import AiRuntime, Runtime, default_db_path
@@ -79,7 +80,8 @@ def build_ai(cfg: config.Config) -> AiRuntime | None:
     llm = MistralClient(api_key, model=cfg.ai.model, embedding_model=cfg.ai.embedding_model)
     index = IncidentIndex(cfg.ai.qdrant_url, llm.embed)
     return AiRuntime(llm=llm, index=index, max_iterations=cfg.ai.max_tool_iterations,
-                     limiter=LoginLimiter(max_failures=10, window_s=60.0))
+                     limiter=LoginLimiter(max_failures=10, window_s=60.0),
+                     indexer=AlertIndexer(index, cfg.ai.max_indexed_per_hour))
 
 
 def load_line_of_sight(cfg: config.Config) -> LineOfSight | None:

@@ -131,6 +131,7 @@ class AiCfg(Strict):
     embedding_model: str = "mistral-embed"
     qdrant_url: str = "http://localhost:6333"
     max_tool_iterations: int = Field(default=4, ge=1, le=10)
+    max_indexed_per_hour: int = Field(default=200, ge=0)   # кожна тривога в пошуку схожих платна; 0: не індексувати
 
 
 class MqttCfg(Strict):

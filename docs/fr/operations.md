@@ -601,7 +601,32 @@ Un chat dans le tableau de bord : l'opérateur pose des questions en langage nat
 arrivé ? »), et un agent sur Mistral AI choisit les données réelles à consulter via quatre outils en lecture seule (`get_state`,
 `get_sensors`, `get_incidents`, `search_similar_incidents`) sur le même `Engine` que l'API HTTP. `search_similar_incidents` est une
 recherche sémantique d'alertes passées similaires dans Qdrant (plongements `mistral-embed`), et non une recherche par mots-clés :
-chaque nouvelle alerte est indexée dès son apparition.
+les nouvelles alertes sont indexées en arrière-plan, en général en quelques secondes, dans la limite d'un plafond horaire.
+
+**Plafond d'indexation.** Une alerte indexée coûte un plongement payant et reste dans Qdrant : rien n'y est supprimé
+automatiquement. Chaque service en marche accepte donc au plus `ai.max_indexed_per_hour` alertes (200 par défaut) par fenêtre
+d'une heure ; `0` désactive l'indexation, mais le chat et la recherche dans ce qui est déjà indexé continuent de fonctionner. Les
+alertes autres que CRITICAL peuvent occuper au plus la moitié de la fenêtre (arrondie au-dessus) ; le reste est laissé aux CRITICAL.
+
+Ce que ce plafond ne promet pas :
+
+- Le plafond compte les alertes acceptées dans la file, par fenêtres fixes et non glissantes : au passage de l'une à l'autre,
+  jusqu'à deux fois le plafond peut être accepté en peu de temps. Après un blocage, des alertes acceptées dans plusieurs fenêtres
+  peuvent partir ensemble ; la taille de la file, ci-dessous, en fixe la borne. Le compteur est en mémoire : un redémarrage ouvre une nouvelle fenêtre, et chaque serveur d'un cluster a le sien.
+- Jusqu'à 256 alertes attendent quand Mistral ou Qdrant est lent. Si cette file est pleine, les nouvelles alertes sont écartées,
+  CRITICAL comprises, même si le plafond n'est pas atteint. Le délai d'indexation n'est pas garanti.
+- Les alertes en attente partent par groupes de 32 au plus, avec un appel de plongement par groupe. La création de la
+  collection demande un petit appel de plus.
+
+Dans un cluster, seul le leader indexe. Juste avant chaque groupe, il vérifie de nouveau chaque alerte : elle est écartée si, à
+cet instant, le serveur n'est pas leader, l'est sous une autre époque (`epoch`) qu'à l'apparition de l'alerte, ou n'a pas de bail
+valide. Un groupe déjà en cours de traitement est mené à terme.
+
+Les alertes écartées, quelle qu'en soit la raison, manquent uniquement à la recherche de cas similaires : le journal des alertes,
+la carte et le son ne sont pas touchés. Le journal du service avertit quand des alertes commencent à être écartées. À la reprise
+des alertes dans une fenêtre ultérieure, il donne aussi le nombre de pertes enregistrées dans la précédente ; ce nombre est
+indicatif, car il est perdu si le service s'arrête avant. Sur notre plateforme de démonstration, une alerte indexée occupait
+environ 5 ko dans Qdrant : 200 alertes ajoutent donc environ 1 Mo.
 
 **Ce que reçoit le modèle.** Les décomptes par zone sont calculés par le serveur et fournis tout faits au modèle, avec les noms
 des drones et des zones dans la langue de la réponse ; il lui est demandé de ne pas compter les listes lui-même. Cela réduit les
@@ -612,7 +637,8 @@ la question), pour qu'une ancienne réponse ne soit pas prise pour la situation 
 **Une couche entièrement facultative.** `ai.enabled: true` sans `MISTRAL_API_KEY` n'empêche pas le service de démarrer et de
 pister : l'assistant est simplement désactivé et `/api/ai/ask` répond 503 avec une explication. De même, l'indisponibilité de
 Qdrant ou de Mistral en cours d'exécution (réseau, clé épuisée) ne compte jamais comme une erreur de balayage et n'affecte ni
-`/api/state`, ni `/ws`, ni le journal des alertes : la couche IA tourne dans des tâches de fond séparées.
+`/api/state`, ni `/ws`, ni le journal des alertes : la couche IA tourne en arrière-plan. Les alertes
+qui n'ont pas pu être indexées à cause d'une telle panne ne sont pas réessayées.
 
 **Menaces.** L'agent ne dispose que d'outils de lecture : il n'écrit rien (ni confirmation d'alerte, ni modification de
 configuration, ni pilotage de capteurs). Les données des outils (état des capteurs, texte des incidents) sont toujours transmises

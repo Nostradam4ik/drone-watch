@@ -3,12 +3,10 @@ import asyncio
 import contextlib
 import logging
 import time
-import uuid
 from typing import Any
 
 from fastapi import FastAPI, WebSocket
 
-from dronewatch.service.ai.rag import IncidentIndex
 from dronewatch.service.app_runtime import Runtime
 from dronewatch.service.dashboard_auth import SessionStoreError
 from dronewatch.service.dashboard_web import DashboardAccess
@@ -21,24 +19,6 @@ SCAN_ERRORS_BEFORE_RESET = 5   # стільки збоїв скану поспі
 def _scan_task_done(task: asyncio.Task[None]) -> None:
     if not task.cancelled():
         log.critical("цикл сканів завершився: %r. Трекінг не працює, /api/health повертає 503", task.exception())
-
-
-async def _index_alert_in_background(index: IncidentIndex, alert: Alert) -> None:
-    """Qdrant/ембединги — мережевий виклик; asyncio.to_thread не дає йому заблокувати event loop (WebSocket, HTTP)
-    на час запиту. Ловимо геть усе (не лише AiUnavailable): непередбачена помилка самого клієнта Qdrant не має
-    права дійти до scan_step і порахуватись помилкою скану чи спричинити скидання трекера."""
-    row = {**alert, "sensors": ",".join(alert["sensors"])}
-    try:
-        await asyncio.to_thread(index.index, str(uuid.uuid4()), row)
-    except Exception as e:
-        log.warning("AI: не вдалося проіндексувати інцидент у Qdrant: %s", e)
-
-
-def _schedule_ai_indexing(rt: Runtime, alert: Alert) -> None:
-    assert rt.ai is not None
-    task = asyncio.create_task(_index_alert_in_background(rt.ai.index, alert))
-    rt.ai_tasks.add(task)
-    task.add_done_callback(rt.ai_tasks.discard)
 
 
 SEND_TIMEOUT_S = 1.0   # клієнт, що не прийняв кадр за цей час, відстає надто: відключаємо, а не гальмуємо скани решти
@@ -74,6 +54,17 @@ async def broadcast(rt: Runtime, access: DashboardAccess, payload: dict[str, Any
         await asyncio.gather(*sends)
 
 
+def _submit_for_indexing(rt: Runtime, alerts: list[Alert], epoch: int | None) -> None:
+    """Збій тут не помилка скану: пошук схожих не варто скидання трекера."""
+    assert rt.ai is not None
+    for alert in alerts:
+        try:
+            rt.ai.indexer.submit({**alert, "sensors": ",".join(alert["sensors"])}, lambda: rt.leads(epoch))
+        except Exception as e:   # лог звідси міг би затримати скан, тож пише його потік черги
+            with contextlib.suppress(Exception):
+                rt.ai.indexer.reject(f"не вдалося поставити тривогу в чергу ({type(e).__name__}: {e})")
+
+
 async def scan_step(app: FastAPI, rt: Runtime) -> None:
     """Один скан. Будь-який збій тут не має зупиняти трекінг: ловимо, рахуємо, логуємо й живемо далі."""
     sh = rt.scan
@@ -86,12 +77,12 @@ async def scan_step(app: FastAPI, rt: Runtime) -> None:
                 rt.engine.reset()
                 rt.demo_src.restart()
         new_alerts = rt.engine.tick()
+        leading, epoch = rt.engine.active, rt.engine.epoch   # хто ми зараз, а не після розсилки
         payload = {"type": "state", **rt.engine.state(truth), **rt.engine.alert_frame(),
                    "mqtt": rt.mqtt.status() if rt.mqtt else None}
         await broadcast(rt, getattr(app.state, "access", None) or DashboardAccess(), payload)
-        if rt.ai is not None:
-            for alert in new_alerts:
-                _schedule_ai_indexing(rt, alert)
+        if rt.ai is not None and leading:   # резерв бачить ті самі тривоги: платить і пише лише лідер
+            _submit_for_indexing(rt, new_alerts, epoch)
     except Exception as e:  # CancelledError сюди не потрапляє (це BaseException), тож зупинка сервісу працює
         sh.errors += 1
         sh.consecutive += 1

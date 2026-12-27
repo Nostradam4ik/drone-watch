@@ -39,11 +39,13 @@ def _client(*, ai, logged_in):
 def _ai_runtime(llm):
     from qdrant_client import QdrantClient
 
+    from dronewatch.service.ai.indexer import AlertIndexer
     from dronewatch.service.ai.rag import IncidentIndex
     from dronewatch.service.app import AiRuntime
     from dronewatch.service.dashboard_auth import LoginLimiter
-    return AiRuntime(llm=llm, index=IncidentIndex("unused", llm.embed, client=QdrantClient(location=":memory:")),
-                     max_iterations=4, limiter=LoginLimiter(max_failures=10, window_s=60.0))
+    index = IncidentIndex("unused", llm.embed, client=QdrantClient(location=":memory:"))
+    return AiRuntime(llm=llm, index=index, max_iterations=4, limiter=LoginLimiter(max_failures=10, window_s=60.0),
+                     indexer=AlertIndexer(index, 0))
 
 
 def test_ask_without_ai_configured_returns_503():

@@ -287,8 +287,20 @@ def test_a_work_folder_open_to_others_is_refused(src):
     src.work.chmod(0o777)
     with pytest.raises(backup.BackupError, match="можуть писати інші"):
         src.run()
+    src.work.chmod(0o770)   # запис для групи: так само чужий
+    with pytest.raises(backup.BackupError, match="можуть писати інші"):
+        src.run()
     src.work.chmod(0o1777)   # як /tmp: чуже там не перейменувати
     src.run()
+
+
+@pytest.mark.skipif(sys.platform == "win32" or os.geteuid() != 0, reason="змінити власника може лише root")
+def test_a_sticky_folder_of_another_user_is_refused(src):
+    """Липкий біт не стримує власника каталогу: той перейменує в ньому будь-що."""
+    src.work.chmod(0o1777)
+    os.chown(src.work, 12345, -1)
+    with pytest.raises(backup.BackupError, match="можуть писати інші"):
+        src.run()
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="права POSIX")

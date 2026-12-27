@@ -563,8 +563,32 @@ not). `dronewatch-bench --sweep` prints scan time against the caps.
 A chat in the dashboard: the operator asks in natural language ("what is in zone A now?", "has this happened before?"), and an
 agent on Mistral AI decides which real data to look at, through four read-only tools (`get_state`, `get_sensors`,
 `get_incidents`, `search_similar_incidents`) over the same `Engine` as the HTTP API. `search_similar_incidents` is a semantic
-search for similar past alerts in Qdrant (`mistral-embed` embeddings), not a keyword search: each new alert is indexed as it
-appears.
+search for similar past alerts in Qdrant (`mistral-embed` embeddings), not a keyword search: new alerts are indexed in
+the background, usually within seconds, up to an hourly limit.
+
+**Indexing limit.** An indexed alert costs a paid embedding and stays in Qdrant: nothing is deleted there automatically. Each
+running service therefore accepts at most `ai.max_indexed_per_hour` alerts (200 by default) in a one-hour window; `0` turns
+indexing off, while the chat and the search over what is already indexed keep working. Alerts other than CRITICAL may take at
+most half of the window (rounded up), so the rest is left for CRITICAL ones.
+
+What the limit does not promise:
+
+- The limit counts alerts accepted into the queue, in fixed windows, not sliding ones: around the change from one window to the
+  next, up to twice the limit can be accepted within a short time. After a stall, alerts accepted in several windows can be
+  sent together; the queue size below bounds that. The count is kept in memory, so a restart begins a new window, and each server of a cluster counts its own.
+- Up to 256 alerts wait while Mistral or Qdrant is slow. When that queue is full, new alerts are left out, CRITICAL ones
+  included, even if the limit is not reached. Indexing has no guaranteed delay.
+- Waiting alerts are sent in groups of up to 32, one embedding call per group. Creating the collection takes one more
+  small call.
+
+In a cluster only the leader indexes. Right before each group it checks every alert again: an alert is left out if, at that
+moment, the server is not the leader, leads under another epoch than when the alert was raised, or has no valid lease. A group
+already being processed is finished.
+
+Alerts left out, for any of these reasons, are missing from the similar-case search only: the alert log, the map and the sound
+are not affected. The service log warns when alerts start being left out. Once alerts resume in a later window it also gives
+the number of losses it recorded in the earlier one; treat it as an indication, since it is lost if the service stops first. On our demo
+stand an indexed alert took about 5 kB in Qdrant, so 200 alerts add about 1 MB.
 
 **What the model receives.** Zone counts are computed by the server and handed to the model ready-made, with drone and zone
 names in the language of the answer; the model is told not to count lists itself. This reduces mistakes but cannot rule them
@@ -575,7 +599,7 @@ question was sent), so an old answer is not mistaken for the current situation.
 **A fully optional layer.** `ai.enabled: true` without `MISTRAL_API_KEY` does not stop the service from starting and tracking:
 the assistant is simply off, and `/api/ai/ask` answers 503 with an explanation. Likewise, Qdrant or Mistral being unavailable at
 run time (network, exhausted key) never counts as a scan error and does not affect `/api/state`, `/ws` or the alert log: the AI
-layer runs in separate background tasks, not in the scan loop.
+layer runs in the background, not in the scan loop. Alerts that could not be indexed because of such a failure are not retried.
 
 **Threats.** The agent has read tools only: it writes nothing (no alert confirmation, no configuration changes, no sensor
 control). Tool data (sensor state, incident text) always goes to the model as a separate `role: tool` message, and the system
