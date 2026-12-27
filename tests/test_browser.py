@@ -322,9 +322,11 @@ def test_overload_counts_recent_cuts_and_clears(dash):
     expect(chip).to_have_text("Перевантаження: пеленгів 7", timeout=2500)
     frame["stats"].update(events_dropped=2, tracks_capped=1, bearings_truncated=10)
     dash.push(frame)
-    expect(chip).to_have_text("Перевантаження: подій 2, треків 1, пеленгів 3")
+    expect(chip).to_have_text("Перевантаження: подій 2, треків 1, пеленгів 10")
     dash.push(frame)
-    expect(chip).to_be_hidden()
+    dash.page.wait_for_timeout(600)
+    expect(chip).to_be_visible()
+    expect(chip).to_be_hidden(timeout=12000)
     dash.push(dash.state())
     expect(chip).to_be_hidden()
 
@@ -995,7 +997,12 @@ def test_nothing_in_ukrainian_is_left_on_screen_in_english_and_french(server, br
     ctx, d = open_in(server, browser, locale)
     page = d.page
     frame = server_made_frame(d)
+    d.push(d.state())
+    frame["stats"]["bearings_truncated"] = 7
     d.push(frame)
+    expected_badge = ("Overload, dropped: events: 5, tracks: 1, bearings: 7" if lang == "en"
+                      else "Surcharge, rejets : événements : 5, pistes : 1, relèvements : 7")
+    expect(page.locator("#overload")).to_have_text(expected_badge)
     expect(page.locator("#alerts .alert").first).to_be_visible()
     page.locator("#legend-toggle").click()
     tab(page, "sensors")

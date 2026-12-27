@@ -9,6 +9,23 @@ import { soundCheck } from "./sound.js";
 import { startReplay } from "./replay.js";
 import { stopViewer } from "./viewer3d.js";
 
+const OVERLOAD_MS = 10000;
+const recent = { events: 0, tracks: 0, bearings: 0 };
+
+// Кожен приріст лічильників бачимо десять секунд, навіть якщо нових кадрів немає.
+function updateLosses(events, tracks, bearings) {
+  recent.events += events;
+  recent.tracks += tracks;
+  recent.bearings += bearings;
+  const cuts = [];
+  if (recent.events) cuts.push(t("head.overload_events", { n: recent.events }));
+  if (recent.tracks) cuts.push(t("head.overload_tracks", { n: recent.tracks }));
+  if (recent.bearings) cuts.push(t("head.overload_bearings", { n: recent.bearings }));
+  const ov = document.getElementById("overload");
+  ov.hidden = !cuts.length;
+  ov.textContent = cuts.length ? t("head.overload", { cuts: cuts.join(", ") }) : "";
+}
+
 export function render(msg) {
   const previous = S.liveMsg;
   S.liveMsg = msg;
@@ -40,21 +57,19 @@ export function render(msg) {
     tw.hidden = !msg.terrain_error;
     tw.textContent = msg.terrain_error ? t("terrain.banner", { reason: serverText(msg.terrain_error) }) : "";
   }
-  const st = msg.stats, ov = document.getElementById("overload");
+  const st = msg.stats;
   const dn = document.getElementById("denied");
   dn.hidden = !st.events_unauthorized;   // події без ключа: або хибно налаштований датчик, або чужий намагається підкинути дані
   if (st.events_unauthorized) dn.textContent = t("head.denied", { n: st.events_unauthorized });
   if (previous !== msg) {   // повторне малювання після перегляду запису не є новим кадром
     const before = previous?.stats ?? st;
-    const events = st.events_dropped - before.events_dropped;
-    const tracks = st.tracks_capped - before.tracks_capped;
-    const bearings = st.bearings_truncated - before.bearings_truncated;
-    const cuts = [];
-    if (events > 0) cuts.push(t("head.overload_events", { n: events }));
-    if (tracks > 0) cuts.push(t("head.overload_tracks", { n: tracks }));
-    if (bearings > 0) cuts.push(t("head.overload_bearings", { n: bearings }));
-    ov.hidden = !cuts.length;
-    ov.textContent = cuts.length ? t("head.overload", { cuts: cuts.join(", ") }) : "";
+    const events = Math.max(0, st.events_dropped - before.events_dropped);
+    const tracks = Math.max(0, st.tracks_capped - before.tracks_capped);
+    const bearings = Math.max(0, st.bearings_truncated - before.bearings_truncated);
+    if (events || tracks || bearings) {
+      updateLosses(events, tracks, bearings);
+      setTimeout(() => updateLosses(-events, -tracks, -bearings), OVERLOAD_MS);
+    }
   }
 
   const ids = new Set(msg.tracks.map(trk => trk.id));
