@@ -67,12 +67,14 @@ def _common(m: dict[str, Any], name: str, limit: int) -> None:
 
 def _wal_manifest(path: Path, name: str) -> dict[str, Any]:
     m = _load(path, name)
-    plain = m.get("plain_sha256")
+    plain, switch = m.get("plain_sha256"), m.get("switch_lsn")
     if m.get("file") != name or (plain is not None and not (isinstance(plain, str) and HEX64.fullmatch(plain))):
+        raise BackupError(f"{name}: поля опису не сходяться")
+    if "switch_lsn" in m and not (isinstance(switch, str) and walarchive.LSN.fullmatch(switch)):
         raise BackupError(f"{name}: поля опису не сходяться")
     _common(m, name, WAL_MAX)
     return {"file": name, "created": float(str(m["created"])), "sha256": m["sha256"], "size": m["size"],
-            **({"plain_sha256": plain} if plain else {})}
+            **({"plain_sha256": plain} if plain else {}), **({"switch_lsn": switch} if switch else {})}
 
 
 def _base_manifest(path: Path, label: str, limit: int) -> dict[str, Any]:

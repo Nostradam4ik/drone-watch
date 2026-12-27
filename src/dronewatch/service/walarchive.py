@@ -18,6 +18,8 @@ from dronewatch.service.backup import BackupError, _tool, sha256_of
 
 SEGMENT = re.compile(r"[0-9A-F]{24}")
 HISTORY = re.compile(r"[0-9A-F]{8}\.history")
+LSN = re.compile(r"([0-9A-F]{1,8})/([0-9A-F]{1,8})")
+SEGMENT_BYTES = 16 * 1024 * 1024
 SEG_PER_LOG = 256   # сегментів по 16 МБ у «логічному файлі» WAL (4 ГБ)
 
 
@@ -32,6 +34,20 @@ def number_of(name: str) -> int:
 
 def segment_name(timeline: str, number: int) -> str:
     return f"{timeline}{number // SEG_PER_LOG:08X}{number % SEG_PER_LOG:08X}"
+
+
+def switch_lsn_of(history: Path) -> str | None:
+    """Де лінія відгалузилась: LSN з останнього рядка файлу .history. None, якщо файл нерозбірливий."""
+    lines = [ln.split() for ln in history.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip() and ln.strip()[0] != "#"]
+    return lines[-1][1] if lines and len(lines[-1]) > 1 and LSN.fullmatch(lines[-1][1]) else None
+
+
+def _switch_segment(lsn: Any) -> int:
+    """Номер сегмента, з якого починається нова лінія. ValueError, якщо це не LSN."""
+    m = LSN.fullmatch(lsn) if isinstance(lsn, str) else None
+    if not m:
+        raise ValueError("switch_lsn")
+    return ((int(m[1], 16) << 32) | int(m[2], 16)) // SEGMENT_BYTES
 
 
 def archived(out_dir: Path) -> set[str]:
@@ -76,6 +92,8 @@ def _encrypt(plain: Path, out_dir: Path, name: str, recipient: str) -> None:
         tmp.chmod(0o600)
         meta = {"file": dest.name, "created": time.time(), "sha256": sha256_of(tmp), "size": tmp.stat().st_size,
                 "plain_sha256": sha256_of(plain)}
+        if HISTORY.fullmatch(name) and (switch := switch_lsn_of(plain)):
+            meta["switch_lsn"] = switch   # перевірка не має ключа й сам файл історії прочитати не зможе
         _fsync(tmp)
         tmp.replace(dest)
     finally:
@@ -133,10 +151,13 @@ def wal_status(out_dir: Path, max_age_s: float, now: float | None = None, since:
     since: номер першого сегмента найновішої доброї базової копії. Пропуск, що закінчився раніше, вже не заважає відновленню
     з неї: він не збій, а лише перелічується в "gaps"."""
     items: list[tuple[str, dict[str, Any]]] = []
+    switches: dict[str, int] = {}   # часова лінія -> сегмент, з якого вона починається (в архівах до цієї зміни невідомий)
     for meta_path in sorted(out_dir.glob("*/*.age.json")):
         try:
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
             meta["created"], meta["size"], meta["sha256"] = float(meta["created"]), int(meta["size"]), str(meta["sha256"])
+            if "switch_lsn" in meta:
+                switches[timeline_of(meta_path.name)] = _switch_segment(meta["switch_lsn"])
         except (OSError, ValueError, KeyError, TypeError) as e:
             raise BackupError(f"пошкоджений опис файлу архіву WAL {meta_path.name}") from e
         items.append((meta_path.name[:-len(".age.json")], meta))
@@ -155,10 +176,15 @@ def wal_status(out_dir: Path, max_age_s: float, now: float | None = None, since:
     for n, _ in segments:
         by_timeline.setdefault(timeline_of(n), []).append(number_of(n.removesuffix(".partial")))
     gaps: list[tuple[str, str]] = []
+    oldest = min((n for numbers in by_timeline.values() for n in numbers), default=0)
     previous: int | None = None   # останній сегмент попередньої часової лінії
     for tl, numbers in sorted(by_timeline.items()):
         numbers.sort()
-        # нова лінія починається із сегмента, на якому перемкнулись, тобто не пізніше наступного після кінця старої
+        # нова лінія починається із сегмента, на якому перемкнулись, тобто не пізніше наступного після кінця старої. Старий лідер
+        # міг писати й після точки перемикання: ті його сегменти нової лінії не замінюють. Стерте очищенням (раніше за найстаріший
+        # сегмент архіву) пропуском не є
+        if previous is not None and tl in switches:
+            previous = min(previous, max(switches[tl], oldest) - 1)
         for a, b in pairwise(numbers if previous is None else [previous, *numbers]):
             if b - a > 1:
                 first, last = segment_name(tl, a + 1), segment_name(tl, b - 1)
