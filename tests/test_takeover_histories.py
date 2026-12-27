@@ -7,7 +7,7 @@ import random
 
 import pytest
 
-from dronewatch.service.journal import DEDUP_NEAR_M
+from dronewatch.service.journal import DEDUP_NEAR_M, DEDUP_WINDOW_S
 from dronewatch.service.store import StoreError
 from test_ha_engine import rows
 from test_open_critical import ALERT, build
@@ -34,7 +34,7 @@ class History:
         self.promote(1, 0)
 
     def step(self) -> None:
-        self.now += self.rnd.choice([0, 0, 0.5, 2])
+        self.now += self.rnd.choice([0, 0, 0.5, 2, DEDUP_WINDOW_S + 1])
         for n in self.nodes:
             n.clock.now = self.now
         action = self.rnd.choices([self.alert, self.promote, self.identify, self.review, self.crash], [1, 4, 4, 4, 2])[0]
@@ -112,16 +112,17 @@ class History:
             return
         journal = self.nodes[self.leader].journal
         stored = {}
-        for rid, track, x, model, side, status in rows(self.path, "SELECT id, track_id, x, model, side, status FROM incidents"):
-            target, stored[rid] = track % 1000, status
+        for rid, track, x, model, side, status, ts in rows(self.path, "SELECT id, track_id, x, model, side, status, ts FROM incidents"):
+            target, stored[rid] = track % 1000, (status, ts)
             assert x == self.targets[target][0] and (model, side) in (UNKNOWN, self.targets[target][1]), f"рядок {rid} описує дві цілі"
             assert self.allowed(rid, status, target, (model, side)), f"рядок {rid} має рішення про іншу ціль"
         journal.retry_pending()   # це робить кожен скан: після невдалого читання журнал читається знову
         shown = {a["id"]: a for a in journal.frame()["alerts"]}
-        assert {rid for rid, status in stored.items() if status == "new"} <= set(shown), "на екрані не все нерозглянуте"
+        assert {rid for rid, (status, _) in stored.items() if status == "new"} <= set(shown), "на екрані не все нерозглянуте"
         for rid, a in shown.items():
             if rid:
-                assert a["status"] == stored[rid], f"картка {rid} розійшлась із журналом"
+                assert a["status"] == stored[rid][0], f"картка {rid} розійшлась із журналом"
+                assert abs(a["ts"] - stored[rid][1]) <= DEDUP_WINDOW_S, f"картка {rid} привʼязана до давнішої тривоги"
                 assert self.allowed(rid, a["status"], a["track_id"] % 1000, (a["model"], a["side"])), f"картка {rid}: чуже рішення"
 
 

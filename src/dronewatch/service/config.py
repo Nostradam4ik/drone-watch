@@ -171,6 +171,7 @@ class ReplayCfg(Strict):
     after_s: float = Field(default=60.0, ge=0, le=600)
     step_s: float = Field(default=1.0, ge=0.25, le=10)
     retention_days: float = Field(default=30.0, gt=0, le=3650)   # старші записи прибираються
+    max_mb: float = Field(default=5000.0, ge=10)   # стеля для всіх записів разом: понад неї прибираються найстаріші
 
 
 class HaCfg(Strict):

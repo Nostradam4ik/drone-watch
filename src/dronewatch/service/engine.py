@@ -152,6 +152,7 @@ class Engine:
         db = open_leader_db(target, epoch)   # без замка: чекати на сховище не мають ні сканування, ні прийом
         with self.journal.db_lock:
             self.journal.adopt(db, epoch)
+        self._skip_known_numbers()   # до першого скану лідера, а не після нього
 
     def deactivate(self) -> None:
         """Більше не лідер: назад на :memory:. Тривоги далі йдуть у pending і показуються, але нічого не пишеться у файл."""
@@ -316,8 +317,16 @@ class Engine:
             if work.rf_changes and self.active:
                 self.journal.record_rf_changes(work.rf_changes)
             failed = self.journal.write_failures - failures
+        self._skip_known_numbers()
         if failed:   # уже без db_lock: лічильник бере замок рушія
             self.count("write_errors", failed)
+
+    def _skip_known_numbers(self) -> None:
+        """Журнал міг прочитатись не при старті, а пізніше, або прийти від іншого лідера: нова ціль не має взяти номера старої."""
+        top = max((a["track_id"] for a in self.journal.alerts), default=0)
+        if top >= self.tracker.next_id:
+            with self.lock:
+                self.tracker.next_id = max(self.tracker.next_id, top + 1)
 
     def _record_replay(self, work: ScanWork) -> None:
         """Кадр для відтворення інцидентів (у потоці запису). Збій запису лише в лог: трекінг від нього не залежить."""

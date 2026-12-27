@@ -44,7 +44,8 @@ def build_engine(cfg: config.Config, sensors: list[Sensor], db_path: str, zones:
                   max_coast=cfg.alerts.max_coast_scans, sensor_timeout_s=cfg.sensor_timeout_s,
                   max_events_per_sensor=cfg.max_events_per_sensor_scan, max_tracks=cfg.max_tracks, auth=auth,
                   origin=(cfg.origin.lat, cfg.origin.lon),
-                  replay=ReplayOptions(cfg.replay.before_s, cfg.replay.after_s, cfg.replay.step_s, cfg.replay.retention_days)
+                  replay=ReplayOptions(cfg.replay.before_s, cfg.replay.after_s, cfg.replay.step_s, cfg.replay.retention_days,
+                                       max_mb=cfg.replay.max_mb)
                   if cfg.replay.enabled else None, standby=standby, terrain=terrain, terrain_error=terrain_error,
                   write_wait_s=WRITE_WAIT_S)
 

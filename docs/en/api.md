@@ -85,7 +85,9 @@ The engine keeps a ring buffer of frames in memory (one every `step_s`, all conf
 affiliation). When an alert fires, the `before_s` snapshot is written to the `incident_replays` table at once (so a crash does
 not lose it), then `after_s` more seconds are appended; the sensor layout and zones are stored with the frames. Nothing is
 written in quiet periods. Each record is bounded (frames, up to 100 targets per frame), and records older than `retention_days`
-are removed. A failed write is only logged: tracking is unaffected. Incidents older than this feature have no record.
+are removed. All records together take at most `max_mb`: above that the oldest are removed early, whatever the decision on their
+alert, and the log says so once. Alerts, decisions and the audit log are never removed. A SQLite file does not shrink, but the freed
+space is reused. A failed write is only logged: tracking is unaffected. Incidents older than this feature have no record.
 
 ```yaml
 replay:
@@ -94,6 +96,7 @@ replay:
   after_s: 60
   step_s: 1.0
   retention_days: 30
+  max_mb: 5000
 ```
 
 ## Alarm sounds and a frozen screen
