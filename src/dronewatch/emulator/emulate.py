@@ -505,12 +505,12 @@ def send_scan(a: argparse.Namespace, sensors: list[SensorInfo], keys: dict[str, 
               events: list[Event], totals: Totals) -> None:
     """Надсилає події скану по датчиках: ключ належить одному датчику, тож окрема публікація чи запит на кожен.
     Ключ додається лише в момент відправки, тому в dry-run і виводі його немає."""
-    try:
-        for s in sensors:
-            batch = [e for e in events if e["sensor_id"] == s["id"]]
-            if not batch:
-                continue
-            key = keys.get(s["id"])
+    for s in sensors:
+        batch = [e for e in events if e["sensor_id"] == s["id"]]
+        if not batch:
+            continue
+        key = keys.get(s["id"])
+        try:
             if pubs:
                 pubs[s["id"]].publish(f"{a.topic}/{s['id']}", [{**e, "key": key} for e in batch] if key else batch)
                 totals.sent += len(batch)
@@ -518,12 +518,12 @@ def send_scan(a: argparse.Namespace, sensors: list[SensorInfo], keys: dict[str, 
                 r = http(a.url + "/api/events", batch, key=key)
                 totals.sent += r["accepted"]
                 totals.rejected += r["rejected"]
-    except urllib.error.HTTPError as e:
-        if e.code == 401:
-            sys.exit("Сервіс відхилив ключ датчика (401). Перевірте --key / DRONEWATCH_KEYS і key_sha256 у конфігу сервісу.")
-        print(f"  помилка відправки: {e}")
-    except (urllib.error.URLError, OSError) as e:
-        print(f"  помилка відправки: {e}")
+        except urllib.error.HTTPError as e:
+            if e.code == 401:
+                sys.exit("Сервіс відхилив ключ датчика (401). Перевірте --key / DRONEWATCH_KEYS і key_sha256 у конфігу сервісу.")
+            print(f"  помилка відправки {s['id']}: {e}")
+        except (urllib.error.URLError, OSError) as e:
+            print(f"  помилка відправки {s['id']}: {e}")
 
 
 def report_progress(a: argparse.Namespace, el: float, totals: Totals) -> None:
