@@ -1,5 +1,5 @@
 # Збирати з кореня репозиторію: docker build -f docker/service.Dockerfile .
-FROM python:3.15-slim
+FROM python:3.15-slim AS service
 WORKDIR /app
 # Залежності: лише зафіксовані версії з перевіркою хешів (requirements-lock.txt), тож новий чи підмінений реліз у збірку сам
 # не зайде. Окремий шар: перезбирається лише при зміні lock, а не коду. У lock є extra redis (спільні сесії, HA) і postgres (HA
@@ -22,3 +22,19 @@ EXPOSE 8000
 # HTTPS: сертифікат і ключ сервісу задаються TLS_CERT_FILE / TLS_KEY_FILE (див. docker-compose.yml); без них сервіс не стартує
 HEALTHCHECK --interval=10s --timeout=3s --start-period=15s CMD ["python", "-m", "dronewatch.service.healthcheck"]
 CMD ["python", "-m", "dronewatch.service.serve"]
+
+# Копії бази SQLite (сервіс db-backup у docker-compose.yml, --target backup): той самий код і uid плюс програма age.
+# /work тримає незашифровану копію лише на час роботи
+FROM service AS backup
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends age && rm -rf /var/lib/apt/lists/* \
+    && install -d -m 0700 -o 10001 -g 10001 /backups /work
+COPY docker/sqlite-backup.sh /usr/local/bin/sqlite-backup.sh
+RUN chmod 0755 /usr/local/bin/sqlite-backup.sh
+USER 10001:10001
+HEALTHCHECK NONE
+ENTRYPOINT ["/usr/local/bin/sqlite-backup.sh"]
+CMD []
+
+# Останній етап = те, що збирається без --target: сервіс
+FROM service

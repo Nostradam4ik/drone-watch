@@ -4,6 +4,7 @@
 
 - [Journal d'audit](#journal-daudit)
 - [Haute disponibilité](#haute-disponibilité)
+- [Sauvegardes SQLite](#sauvegardes-sqlite)
 - [Sauvegardes PostgreSQL](#sauvegardes-postgresql)
 - [Évaluer la qualité du pistage](#évaluer-la-qualité-du-pistage)
 - [Afflux d'événements et sûreté des threads](#afflux-dévénements-et-sûreté-des-threads)
@@ -150,6 +151,106 @@ broker : deux processus produiraient des bruits différents sous un même `senso
 
 Étapes complètes : [guide du cluster HA](../../deploy/ha-cluster/README.fr.md). Il n'a été testé que sur une seule machine,
 pas sur de vrais serveurs.
+
+## Sauvegardes SQLite
+
+Pour l'installation par défaut sur un seul serveur. Ne copiez pas `incidents.db` à la main pendant que le service tourne : le
+résultat peut être corrompu. `dronewatch-backup run --db` fait une copie cohérente **sans arrêter le service** :
+
+1. les alertes, les décisions et le journal d'audit sont lus comme un seul instant. Une écriture du service
+   peut l'attendre (mesuré sur un portable : 0,8 s au pire avec une base de 1 Go et 80 000 alertes). Au bout de 2 secondes de lecture, l'outil lâche prise et réessaie, car un verrou plus
+   long ferait perdre des écritures au service. Ce n'est pas une limite stricte : si le disque de la base elle-même se bloque
+   pendant une lecture, le verrou attend avec lui. Un disque de sauvegarde lent ne gêne pas, rien n'y est écrit pendant que la
+   base est verrouillée ;
+2. les enregistrements de rejeu, presque tout le fichier, sont lus par petits morceaux avec des pauses (1 Go : 15 secondes) ;
+3. la copie est contrôlée : intégrité du fichier, chaîne de hachage du journal d'audit, elle doit **prolonger** la dernière
+   copie valide, et le service doit pouvoir écrire dans chaque table ;
+4. elle est chiffrée avec [age](https://github.com/FiloSottile/age).
+
+Les règles sur les copies suspectes, `--accept-history-change`, `check` et `pull` sont les mêmes que pour
+[PostgreSQL](#sauvegardes-postgresql) ci-dessous.
+
+**Mise en place avec docker compose**
+
+1. Sur une machine de confiance : `age-keygen -o dw-backup.key`. Gardez cette clé privée hors ligne, à deux endroits : **sans
+   elle, les copies sont impossibles à restaurer.** Le serveur ne reçoit que la clé publique (`age1...`).
+2. Dans `.env`, à côté de `docker-compose.yml` :
+   ```
+   BACKUP_RECIPIENT=age1...
+   BACKUP_DIR=/mnt/autre-disque/dronewatch
+   ```
+   Sous Linux, le dossier doit appartenir à l'uid 10001 (`chown 10001:10001`, mode 0700). Sans `BACKUP_DIR`, les copies vont dans
+   un volume Docker **sur le même disque**, ce qui n'aide pas si ce disque meurt, et `docker compose down -v` les supprime.
+3. `docker compose --profile backup up -d --build db-backup`. Une copie tout de suite, puis une par jour.
+
+Le conteneur passe à l'état **unhealthy** quand il n'y a pas de copie valide récente. Il voit la base active en lecture seule.
+Une copie à la main : `docker compose --profile backup run --rm db-backup once`.
+
+| Variable | Défaut | Sens |
+|---|---|---|
+| `BACKUP_INTERVAL_S` | 86400 | secondes entre deux copies |
+| `BACKUP_KEEP` | 14 | copies valides à garder (au moins 2) |
+| `BACKUP_REPLAYS` | 1 | 0 = sans les enregistrements de rejeu : copies bien plus petites, mais pas de rejeu des anciennes alertes après restauration |
+| `BACKUP_MAX_AGE_H` | 26 | âge en heures au-delà duquel le conteneur est unhealthy |
+| `BACKUP_NOTIFY_URL`, `BACKUP_HEARTBEAT_URL` | vide | notifications, comme décrit pour PostgreSQL |
+
+**Sans docker :** installez `age`, puis lancez
+`dronewatch-backup run --db data/incidents.db --out /mnt/autre-disque/dronewatch --recipient age1...` depuis un planificateur.
+
+**Restauration**
+
+Déchiffrez sur la machine qui a la clé privée, et placez `restored.db` à côté de `docker-compose.yml` :
+
+```
+age -d -i dw-backup.key -o restored.db dronewatch-<date>.dump.age
+```
+
+Échangez ensuite les fichiers, service arrêté (avec le profil `ha`, arrêtez et relancez `ha-a` et `ha-b` à la place). L'ancienne
+base est déplacée dans un dossier `before-restore-...`, pas supprimée. Son `incidents.db-journal` doit partir avec elle, et les
+commandes le font : resté en place, il abîmerait le fichier restauré.
+
+```
+docker compose --profile backup stop service db-backup
+docker compose run --rm --no-deps -v "$PWD:/in:ro" --entrypoint sh data-owner -c '
+  set -e; cd /data; cp /in/restored.db new.db; chown 10001:10001 new.db; chmod 600 new.db
+  old=before-restore-$(date +%s); mkdir $old
+  for f in incidents.db incidents.db-journal; do [ ! -e $f ] || mv $f $old/; done
+  mv new.db incidents.db; echo "old database: /data/$old"'
+docker compose up -d service
+docker compose exec service dronewatch-audit --verify
+docker compose --profile backup up -d db-backup
+```
+
+La dernière commande relance les copies quotidiennes ; ne l'oubliez pas. Si la copie restaurée n'est pas la plus récente, la
+sauvegarde suivante signale que le journal ne se prolonge pas. Acceptez-le une fois, **avant** la dernière commande :
+`docker compose --profile backup run --rm db-backup once --accept-history-change`.
+
+Supprimez ensuite `restored.db` : il n'est pas chiffré. Les commandes marchent aussi sur un volume neuf et vide. **Pour revenir**
+à l'ancienne base, arrêtez de nouveau les deux services et utilisez le nom de dossier affiché plus haut :
+
+```
+docker compose run --rm --no-deps --entrypoint sh data-owner -c '
+  set -e; cd /data; mkdir undone; for f in incidents.db incidents.db-journal; do [ ! -e $f ] || mv $f undone/; done
+  mv before-restore-<number>/incidents.db* .'
+```
+
+**Limites**
+- Tout ce qui a été écrit après la dernière copie est perdu. Pas de restauration à un instant choisi ; pour cela, utilisez
+  PostgreSQL.
+- Chaque copie est aussi grande que la base, et il y en a 14. L'outil refuse de démarrer sans la place pour la copie plus
+  200 Mo, afin de ne pas remplir le disque où écrit le service.
+- Pendant l'exécution, une copie non chiffrée se trouve dans le dossier de travail (`--work-dir` ; le volume `backup-work` avec
+  docker), aussi sensible que la base. Sous Linux, un dossier où d'autres peuvent écrire est refusé ; sous Windows ce
+  n'est pas contrôlé, choisissez un dossier privé. Elle est supprimée à la fin. Si une exécution a été tuée, la suivante la
+  supprime, sans toucher à une exécution encore en cours. Si l'une de ces copies ne peut pas être supprimée, l'exécution échoue
+  et le dit, même quand la nouvelle sauvegarde est bonne.
+- Les alertes et le journal sont d'un même instant ; les rejeux de ces alertes peuvent être un peu plus récents, ou déjà expirés.
+  Un rejeu encore en cours d'écriture est sauvegardé comme incomplet.
+- Les alertes et le journal sont gardés en mémoire pendant la copie (environ 25 Mo pour 80 000 alertes).
+- Un dommage à l'intérieur d'un enregistrement de rejeu, ou un texte modifié dans une ligne d'alerte, n'est pas détecté.
+
+**Exercice :** `sh scripts/sqlite_backup_drill.sh` (Docker suffit, tourne en CI) : copie sous écritures constantes,
+déchiffrement, restauration, démarrage du service.
 
 ## Sauvegardes PostgreSQL
 

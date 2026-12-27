@@ -130,6 +130,8 @@ jobs:
         run: docker build -f deploy/ha-cluster/backup/Dockerfile -t dw-backup:16 .
       - name: Репетиція другої копії (віддача, забір, заборони ключа)
         run: sh scripts/offsite_backup_drill.sh
+      - name: Репетиція копій SQLite (копія під час запису, розшифрування, відновлення)
+        run: sh scripts/sqlite_backup_drill.sh
       - name: Образ Patroni (кластер) збирається із залежностей за хешами
         run: docker build deploy/ha-cluster/patroni -t dw-patroni:16
       - name: Образ емулятора
