@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 
 from dronewatch.fusion.models import Sensor
-from dronewatch.fusion.tracker import Tracker
+from dronewatch.fusion.tracker import APART_HOLD_S, Tracker
 
 DT = 0.5
 
@@ -85,3 +85,23 @@ def test_two_drones_that_became_one_echo_become_one_track_again():
 @pytest.mark.parametrize("period", [1.0, 2.0])
 def test_a_pair_survives_between_the_looks_of_a_slow_radar(period):
     assert len({n for k in range(100, 109) for n in [len(fly(25, scans=k, period=period).confirmed())]} - {2}) == 0
+
+
+@pytest.mark.parametrize("missed", [0, 1])
+@pytest.mark.parametrize("closing", [4.0, 10.0, 30.0])
+def test_a_converging_pair_keeps_the_evidence_of_its_last_separate_look(closing, missed):
+    """Доказ має діяти, хоч би в тому огляді пара була ще ДАЛІ за межу злиття: зблизились, один пропуск, і другий трек зникав."""
+    r = radar()
+    trk, last = Tracker([r]), 12
+    for k in range(last + 2):
+        gap = 20 + closing * DT * (last - k) if k <= last else 20 - closing * DT
+        both = [(r.name, r.h(np.array([-300 + 7.5 * k, 400 + gap * i, 80.0, 0, 0, 0]))) for i in range(2)]
+        trk.step(k * DT, both if k <= last else [both[1 - missed]])
+        if k >= last:
+            assert len(trk.confirmed()) == 2, k
+
+
+def test_the_evidence_does_not_pile_up():
+    trk = fly(15, scans=200)
+    assert len(trk.confirmed()) == 2
+    assert all(len(looks) <= APART_HOLD_S / DT + 1 for tr in trk.tracks for looks in tr.looks.values())

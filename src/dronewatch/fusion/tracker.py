@@ -78,6 +78,10 @@ def association_shares(ratio: Floats) -> Floats:
     return w / (1.0 + w.sum(axis=1, keepdims=True))
 
 
+def _apart_hold(radar: Sensor) -> float:
+    return max(APART_HOLD_S, 2.25 * radar.period)
+
+
 class Track:
     def __init__(self, x: Floats, P: Floats, t: float, track_id: int) -> None:
         self.id = track_id   # номер видає Tracker._new_track: у кожного трекера свій лічильник
@@ -94,8 +98,7 @@ class Track:
         self.kinds: defaultdict[str, float] = defaultdict(lambda: -1e9)  # фізичний тип датчика -> час останньої детекції
         self.heard: dict[str, float] = {}   # датчик -> час скану, коли він востаннє влучив у трек
         self.heard_z: dict[str, Floats] = {}   # пеленговий датчик -> сам пеленг того влучання
-        self.looks: dict[str, tuple[float, float, Floats]] = {}   # радар -> перша відмітка останнього скану: (скан, вік, замір)
-        self.apart: dict[int, float] = {}   # номер іншого треку -> до якого часу діє доказ радара, що це дві різні цілі
+        self.looks: dict[str, list[tuple[float, float, Floats]]] = {}   # радар -> перші відмітки його останніх сканів: (скан, вік, замір)
         self.updated = False
         # (час скану, час вимірювання, позиція, її коваріація, радар), доки швидкість не виміряна: у треку лише ОДНА детекція
         # радара і той радар ще не звітував знову. Інакше None.
@@ -203,15 +206,16 @@ class Track:
         return True
 
     def saw(self, radar: Sensor, z: Floats, t: float, age: float) -> None:
-        """Перша відмітка радара за скан (повтори швидкого радара її не заміняють)."""
-        if radar.name not in self.looks or self.looks[radar.name][0] != t:
-            self.looks[radar.name] = (t, age, z)
+        """Перша відмітка радара за скан (повтори швидкого радара її не заміняють). Памʼятаємо їх, доки діє доказ (_apart_hold):
+        пара могла мати окремі відмітки ще ДО того, як зблизилась до межі злиття."""
+        past = self.looks.get(radar.name, [])
+        if not past or past[-1][0] != t:
+            self.looks[radar.name] = [look for look in past if t - look[0] <= _apart_hold(radar)] + [(t, age, z)]
 
     def seen_apart(self, radar: str, z: Floats, t: float, age: float) -> bool:
         """Чи дав цей радар у тому самому огляді цьому треку ІНШУ відмітку, ніж z: тоді z від другої цілі поруч. Та сама
         відмітка двічі (повторна доставка) нічого не доводить."""
-        mine = self.looks.get(radar)
-        return mine is not None and mine[0] == t and abs(mine[1] - age) <= SAME_LOOK_S and not np.array_equal(mine[2], z)
+        return any(at == t and abs(was - age) <= SAME_LOOK_S and not np.array_equal(mine, z) for at, was, mine in self.looks.get(radar, ()))
 
     def mark_hit(self, sensor: Sensor, t: float) -> None:
         """Облік детекції для життєвого циклу треку; стан фільтра не змінює."""
@@ -639,10 +643,8 @@ class Tracker:
     def _radar_apart(self, a: Track, b: Track, t: float) -> bool:
         """Чи довів один радар щойно (APART_HOLD_S), що це дві цілі: дав обом різні відмітки в одному огляді. Відмітки різних
         радарів не доказ: кожен помиляється по-своєму, а ціль одна."""
-        for name, (at, age, z) in a.looks.items():
-            if at == t and b.seen_apart(name, z, t, age):
-                a.apart[b.id] = max(a.apart.get(b.id, t), t + max(APART_HOLD_S, 2.25 * self.sensors[name].period))
-        return t <= a.apart.get(b.id, -math.inf)
+        return any(t - at <= _apart_hold(self.sensors[name]) and b.seen_apart(name, z, at, age)
+                   for name, looks in a.looks.items() for at, age, z in looks)
 
     def _heard_apart(self, a: Track, b: Track, t: float) -> bool:
         """Чи дав один пеленговий датчик у цьому скані обом підтвердженим трекам РІЗНІ пеленги. Датчик дає на ціль один пеленг за
