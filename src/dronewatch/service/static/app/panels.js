@@ -10,6 +10,7 @@ import { startReplay } from "./replay.js";
 import { stopViewer } from "./viewer3d.js";
 
 export function render(msg) {
+  const previous = S.liveMsg;
   S.liveMsg = msg;
   if (!S.replay) S.state = msg;   // під час відтворення карта показує запис, а тривоги, тости й звук лишаються живими
   document.getElementById("s-tracks").textContent = msg.tracks.filter(trk => !trk.coasting).length;
@@ -39,12 +40,22 @@ export function render(msg) {
     tw.hidden = !msg.terrain_error;
     tw.textContent = msg.terrain_error ? t("terrain.banner", { reason: serverText(msg.terrain_error) }) : "";
   }
-  const st = msg.stats, ov = document.getElementById("overload"), shed = st.events_dropped + st.tracks_capped + st.bearings_truncated;
+  const st = msg.stats, ov = document.getElementById("overload");
   const dn = document.getElementById("denied");
   dn.hidden = !st.events_unauthorized;   // події без ключа: або хибно налаштований датчик, або чужий намагається підкинути дані
   if (st.events_unauthorized) dn.textContent = t("head.denied", { n: st.events_unauthorized });
-  ov.hidden = !shed;
-  if (shed) ov.textContent = t("head.overload", { n: st.events_dropped }) + (st.tracks_capped ? t("head.overload_tracks", { n: st.tracks_capped }) : "");
+  if (previous !== msg) {   // повторне малювання після перегляду запису не є новим кадром
+    const before = previous?.stats ?? st;
+    const events = st.events_dropped - before.events_dropped;
+    const tracks = st.tracks_capped - before.tracks_capped;
+    const bearings = st.bearings_truncated - before.bearings_truncated;
+    const cuts = [];
+    if (events > 0) cuts.push(t("head.overload_events", { n: events }));
+    if (tracks > 0) cuts.push(t("head.overload_tracks", { n: tracks }));
+    if (bearings > 0) cuts.push(t("head.overload_bearings", { n: bearings }));
+    ov.hidden = !cuts.length;
+    ov.textContent = cuts.length ? t("head.overload", { cuts: cuts.join(", ") }) : "";
+  }
 
   const ids = new Set(msg.tracks.map(trk => trk.id));
   if (!S.replay) msg.tracks.forEach(trk => {

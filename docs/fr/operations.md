@@ -577,7 +577,7 @@ seule acquisition.
 Le tampon est borné : `max_events_per_sensor_scan` événements par capteur et par balayage (150 par défaut), `max_tracks` pistes
 (200), 30 relèvements au plus par capteur et par balayage pour la triangulation, et un `POST /api/events` contient au plus 1000
 événements (sinon 422). Au-delà, les événements sont écartés et comptés (`stats.events_dropped`, `tracks_capped`,
-`bearings_truncated`), et le tableau de bord affiche un badge de surcharge. Un échec d'écriture d'un scan dans la base est compté dans
+`bearings_truncated`), et le tableau de bord affiche un badge de surcharge indiquant les hausses par catégorie depuis la dernière trame en direct. La première trame sert de référence. Le badge disparaît dès la prochaine trame sans nouveau rejet. Un échec d'écriture d'un scan dans la base est compté dans
 `stats.write_errors` et journalisé.
 
 **Disque SQLite plein ou verrouillé.** Le balayage continue et l'écran reste à jour. Les nouvelles alertes restent à l'écran sans

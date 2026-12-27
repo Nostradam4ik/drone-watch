@@ -313,6 +313,22 @@ def test_unmeasured_altitude_is_shown_as_a_dash_not_as_assumed_metres(dash):
     expect(dash.page.locator('#tbody tr[data-id="2"] td').nth(4)).to_have_text("83")
 
 
+def test_overload_counts_recent_cuts_and_clears(dash):
+    chip = dash.page.locator("#overload")
+    frame = dash.state()
+    dash.push(frame)
+    frame["stats"]["bearings_truncated"] = 7
+    dash.push(frame)
+    expect(chip).to_have_text("Перевантаження: пеленгів 7", timeout=2500)
+    frame["stats"].update(events_dropped=2, tracks_capped=1, bearings_truncated=10)
+    dash.push(frame)
+    expect(chip).to_have_text("Перевантаження: подій 2, треків 1, пеленгів 3")
+    dash.push(frame)
+    expect(chip).to_be_hidden()
+    dash.push(dash.state())
+    expect(chip).to_be_hidden()
+
+
 def test_the_map_draws_a_track(dash):
     """Цілі на карті малює воркер MapLibre. Без нього (не той шлях воркера чи його заборонила CSP) таблиця заповнена, а карта
     порожня: інші тести цього не помітять."""
