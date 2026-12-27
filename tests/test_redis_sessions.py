@@ -205,7 +205,7 @@ def test_broadcast_sends_nothing_when_redis_dies(redis_client):
     access = app.app.state.access
     token = access.sessions.create("alice", "viewer")
     ws = AsyncMock()
-    rt = SimpleNamespace(clients={ws: token})
+    rt = SimpleNamespace(clients={ws: token}, sends={})
     asyncio.run(app.broadcast(rt, access, {"x": 1}))
     ws.send_json.assert_awaited_once()
     ws.send_json.reset_mock()

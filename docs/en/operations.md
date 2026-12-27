@@ -721,3 +721,7 @@ by Göksel Keskin, Olivier Duriez, Pedro Lacerda, Andrea Flack and Mate Nagy.
 Both releases use [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 The manifest lists upstream references. Paths were selected, converted to local metres where needed,
 cropped, rotated or translated as described above.
+
+## Slow WebSocket clients
+
+Scans continue while a client receives a state frame. Intermediate frames for that client are skipped during the send. After one second the server drops a stalled connection.
