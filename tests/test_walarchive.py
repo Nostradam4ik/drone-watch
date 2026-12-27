@@ -317,36 +317,65 @@ def switched(out: Path, old: range, new: range, **extra) -> Path:
 
 
 def test_gap_after_the_switch_is_seen_when_the_old_leader_wrote_on(tmp_path):
-    out = switched(tmp_path, range(5, 14), range(13, 15), switch_lsn="0/B000123")
+    out = switched(tmp_path, range(5, 14), range(13, 15), history=[[1, "0/B000123"]])
     with pytest.raises(backup.BackupError, match=seg(2, 11)):
         walarchive.wal_status(out, 300, now=1000.0)
 
 
 def test_old_leader_that_wrote_on_is_no_gap_when_the_new_line_is_complete(tmp_path):
-    out = switched(tmp_path, range(5, 14), range(11, 15), switch_lsn="0/B000123")
+    out = switched(tmp_path, range(5, 14), range(11, 15), history=[[1, "0/B000123"]])
     assert walarchive.wal_status(out, 300, now=1000.0)["gaps"] == []
 
 
 def test_gap_after_the_switch_does_not_matter_after_a_later_base(tmp_path):
-    out = switched(tmp_path, range(5, 14), range(13, 15), switch_lsn="0/B000123")
+    out = switched(tmp_path, range(5, 14), range(13, 15), history=[[1, "0/B000123"]])
     assert walarchive.wal_status(out, 300, now=1000.0, since=13)["gaps"] == [(seg(2, 11), seg(2, 12))]
 
 
 def test_missing_tail_of_the_old_line_is_still_a_gap(tmp_path):
-    out = switched(tmp_path, range(5, 9), range(11, 15), switch_lsn="0/B000123")
+    out = switched(tmp_path, range(5, 9), range(11, 15), history=[[1, "0/B000123"]])
     with pytest.raises(backup.BackupError, match="пропуск"):
         walarchive.wal_status(out, 300, now=1000.0)
 
 
 def test_archive_that_starts_on_the_new_line_has_no_gap(tmp_path):
-    out = switched(tmp_path, range(0), range(40, 45), switch_lsn="0/B000123")
+    out = switched(tmp_path, range(0), range(40, 45), history=[[1, "0/B000123"]])
     assert walarchive.wal_status(out, 300, now=1000.0)["gaps"] == []
 
 
 def test_segments_removed_by_retention_are_not_a_gap(tmp_path):
     """Очищення лишило обидві лінії з 13-го сегмента: 11 і 12 стерто навмисно, хоч точка перемикання й раніша."""
-    out = switched(tmp_path, range(13, 15), range(13, 16), switch_lsn="0/B000123")
+    out = switched(tmp_path, range(13, 15), range(13, 16), history=[[1, "0/B000123"]])
     assert walarchive.wal_status(out, 300, now=1000.0)["gaps"] == []
+
+
+def test_a_whole_missing_timeline_in_the_middle_is_a_gap(tmp_path):
+    """Два перемикання (сегменти 11 і 14), від другої лінії не лишилось нічого, а старий лідер писав далі."""
+    out = switched(tmp_path, range(5, 16), range(0), history=[[1, "0/B000123"]])
+    put_archived(out, "00000003.history", history=[[1, "0/B000123"], [2, "0/E000123"]])
+    for n in range(14, 17):
+        put_archived(out, seg(3, n))
+    with pytest.raises(backup.BackupError, match=seg(2, 11)):
+        walarchive.wal_status(out, 300, now=1000.0, since=5)
+    assert walarchive.wal_status(out, 300, now=1000.0, since=14)["gaps"] == [(seg(2, 11), seg(2, 13))]
+    for n in range(11, 14):
+        put_archived(out, seg(2, n))
+    assert walarchive.wal_status(out, 300, now=1000.0, since=5)["gaps"] == []
+
+
+def test_a_sibling_timeline_is_not_part_of_the_chain(tmp_path):
+    """Третя лінія відгалузилась від першої, тож друга (з дірками й без спільних сегментів) для відновлення не потрібна."""
+    out = switched(tmp_path, range(5, 12), [11, 15], history=[[1, "0/B000123"]])
+    put_archived(out, "00000003.history", history=[[1, "0/C000123"]])
+    for n in range(12, 15):
+        put_archived(out, seg(3, n))
+    assert walarchive.wal_status(out, 300, now=1000.0)["gaps"] == []
+
+
+def test_a_hole_inside_the_newest_timeline_is_still_seen(tmp_path):
+    out = switched(tmp_path, range(5, 11), [11, 12, 14], history=[[1, "0/B000123"]])
+    with pytest.raises(backup.BackupError, match=seg(2, 13)):
+        walarchive.wal_status(out, 300, now=1000.0)
 
 
 def test_history_without_the_switch_point_is_judged_as_before(tmp_path):
@@ -354,25 +383,26 @@ def test_history_without_the_switch_point_is_judged_as_before(tmp_path):
     assert walarchive.wal_status(switched(tmp_path, range(5, 11), range(11, 15)), 300, now=1000.0)["gaps"] == []
 
 
-@pytest.mark.parametrize("bad", ["", "B000123", "0/xyz", 5, ["0/B000123"]])
+@pytest.mark.parametrize("bad", [None, "", [], 5, [[1]], [["1", "0/B000123"]], [[True, "0/B000123"]], [[1, "0/xyz"]], [[1, 5]],
+                                 [[2, "0/B000123"]], [[0, "0/B000123"]], [[1, "0/B000123"], [1, "0/C000123"]]])
 def test_damaged_switch_point_is_reported(tmp_path, bad):
     with pytest.raises(backup.BackupError, match="пошкоджений опис"):
-        walarchive.wal_status(switched(tmp_path, range(5, 11), range(11, 15), switch_lsn=bad), 300, now=1000.0)
+        walarchive.wal_status(switched(tmp_path, range(5, 11), range(11, 15), history=bad), 300, now=1000.0)
 
 
 @pytest.mark.parametrize(("content", "expected"), [
-    (HISTORY_11, "0/B000123"),
-    ("1\t0/5000000\tfirst\n\n# note\n2\t1/B000123\tsecond\n", "1/B000123"),   # пряме відгалуження це останній рядок
-    ("history", None), ("", None), ("1\tnonsense\tx\n", None)])
-def test_switch_point_comes_from_the_last_history_line(tmp_path, content, expected):
-    path = tmp_path / "00000002.history"
+    (HISTORY_11, [[1, "0/B000123"]]),
+    ("1\t0/5000000\tfirst\n\n# note\n2\t1/B000123\tsecond\n", [[1, "0/5000000"], [2, "1/B000123"]]),
+    ("history", None), ("", None), ("1\tnonsense\tx\n", None), ("1\t0/5000000\tx\nbroken\n", None), ("3\t0/5000000\tx\n", None)])
+def test_ancestry_comes_from_the_history_file(tmp_path, content, expected):
+    path = tmp_path / "00000003.history"
     path.write_text(content)
-    assert walarchive.switch_lsn_of(path) == expected
+    assert walarchive.ancestry_of(path) == expected
 
 
-def test_shipped_history_records_its_switch_point(env):
+def test_shipped_history_records_its_ancestry(env):
     env.put("00000002.history", HISTORY_11.encode())
     env.put("00000003.history", b"history")   # нерозбірливий файл теж зберігається: втратити його гірше
     env.ship()
     meta = lambda tl: json.loads((env.out / tl / f"{tl}.history.age.json").read_text())   # noqa: E731
-    assert meta("00000002")["switch_lsn"] == "0/B000123" and "switch_lsn" not in meta("00000003")
+    assert meta("00000002")["history"] == [[1, "0/B000123"]] and "history" not in meta("00000003")

@@ -450,7 +450,7 @@ def test_second_copy_sees_a_gap_after_the_switch(dirs):
     fill(source, first=2, last=7)       # старий лідер писав і після перемикання в сегменті 5
     for n in (7, 8):
         put_wal(source, n, tl="00000002")
-    put_history(source, switch_lsn="0/5000123")
+    put_history(source, history=[[1, "0/5000123"]])
     with pytest.raises(BackupError, match=walarchive.segment_name("00000002", 5)):
         pull(dirs)
 
@@ -458,7 +458,7 @@ def test_second_copy_sees_a_gap_after_the_switch(dirs):
 def test_second_copy_refuses_a_malformed_switch_point(dirs):
     source, out = dirs
     fill(source)
-    put_history(source, switch_lsn="not-an-lsn")
+    put_history(source, history=[[1, "not-an-lsn"]])
     with pytest.raises(BackupError, match="поля опису не сходяться"):
         pull(dirs)
     assert not (out / "wal" / "00000002" / "00000002.history.age.json").exists()

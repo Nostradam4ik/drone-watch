@@ -36,18 +36,60 @@ def segment_name(timeline: str, number: int) -> str:
     return f"{timeline}{number // SEG_PER_LOG:08X}{number % SEG_PER_LOG:08X}"
 
 
-def switch_lsn_of(history: Path) -> str | None:
-    """Де лінія відгалузилась: LSN з останнього рядка файлу .history. None, якщо файл нерозбірливий."""
-    lines = [ln.split() for ln in history.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip() and ln.strip()[0] != "#"]
-    return lines[-1][1] if lines and len(lines[-1]) > 1 and LSN.fullmatch(lines[-1][1]) else None
+def is_ancestry(value: Any, timeline: str) -> bool:
+    """Чи це родовід лінії: [[предок, LSN перемикання], ...], предки за зростанням і всі раніші за саму лінію."""
+    if not isinstance(value, list) or not value:
+        return False
+    if not all(isinstance(e, list) and len(e) == 2 and type(e[0]) is int for e in value):
+        return False
+    if not all(isinstance(e[1], str) and LSN.fullmatch(e[1]) for e in value):
+        return False
+    order = [0, *(e[0] for e in value), int(timeline, 16)]
+    return all(x < y for x, y in pairwise(order))
 
 
-def _switch_segment(lsn: Any) -> int:
-    """Номер сегмента, з якого починається нова лінія. ValueError, якщо це не LSN."""
-    m = LSN.fullmatch(lsn) if isinstance(lsn, str) else None
-    if not m:
-        raise ValueError("switch_lsn")
-    return ((int(m[1], 16) << 32) | int(m[2], 16)) // SEGMENT_BYTES
+def ancestry_of(history: Path) -> list[list[Any]] | None:
+    """Родовід із файлу .history: від кого й на якому LSN відгалузилась кожна лінія. None, якщо файл нерозбірливий."""
+    rows = [ln.split() for ln in history.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip()]
+    found: list[list[Any]] = [[int(r[0]), r[1]] if len(r) > 1 and re.fullmatch(r"[0-9]{1,10}", r[0]) else []
+                              for r in rows if r[0][0] != "#"]
+    return found if is_ancestry(found, history.name[:8]) else None
+
+
+def _switch_segment(lsn: str) -> int:
+    """Номер сегмента, з якого починається нова лінія."""
+    high, low = lsn.split("/")
+    return ((int(high, 16) << 32) | int(low, 16)) // SEGMENT_BYTES
+
+
+def _chain_gaps(by_timeline: dict[str, list[int]], newest: str, ancestry: list[list[Any]]) -> list[tuple[str, int, int]]:
+    """Пропуски на шляху відновлення до найновішої лінії: (лінія, перший, останній сегмент). Кожна лінія відповідає лише за свій
+    проміжок, від свого початку до перемикання: дописане старим лідером пізніше й чужі відгалуження нічого не замінюють.
+    Стерте очищенням (раніше за найстаріший сегмент архіву) пропуском не є."""
+    spans, begin = [], 0
+    for parent, lsn in ancestry:
+        switch = _switch_segment(lsn)
+        spans.append((f"{parent:08X}", begin, switch - 1))
+        begin = switch
+    spans.append((newest, begin, max(by_timeline[newest])))
+    oldest = min(n for tl, _, _ in spans for n in by_timeline.get(tl, []))
+    gaps = []
+    for tl, first, last in spans:
+        first = max(first, oldest)
+        have = sorted(n for n in set(by_timeline.get(tl, [])) if first <= n <= last)
+        gaps += [(tl, a + 1, b - 1) for a, b in pairwise([first - 1, *have, last + 1]) if b - a > 1]
+    return gaps
+
+
+def _line_gaps(by_timeline: dict[str, list[int]]) -> list[tuple[str, int, int]]:
+    """Те саме без родоводу (архів зібрала старіша версія): нова лінія починається із сегмента, на якому перемкнулись, тобто
+    не пізніше наступного після кінця старої."""
+    gaps = []
+    previous: list[int] = []   # останній сегмент попередньої часової лінії
+    for tl, numbers in sorted(by_timeline.items()):
+        gaps += [(tl, a + 1, b - 1) for a, b in pairwise([*previous, *sorted(numbers)]) if b - a > 1]
+        previous = [max(numbers)]
+    return gaps
 
 
 def archived(out_dir: Path) -> set[str]:
@@ -92,8 +134,8 @@ def _encrypt(plain: Path, out_dir: Path, name: str, recipient: str) -> None:
         tmp.chmod(0o600)
         meta = {"file": dest.name, "created": time.time(), "sha256": sha256_of(tmp), "size": tmp.stat().st_size,
                 "plain_sha256": sha256_of(plain)}
-        if HISTORY.fullmatch(name) and (switch := switch_lsn_of(plain)):
-            meta["switch_lsn"] = switch   # перевірка не має ключа й сам файл історії прочитати не зможе
+        if HISTORY.fullmatch(name) and (ancestry := ancestry_of(plain)):
+            meta["history"] = ancestry   # перевірка не має ключа й сам файл історії прочитати не зможе
         _fsync(tmp)
         tmp.replace(dest)
     finally:
@@ -151,13 +193,15 @@ def wal_status(out_dir: Path, max_age_s: float, now: float | None = None, since:
     since: номер першого сегмента найновішої доброї базової копії. Пропуск, що закінчився раніше, вже не заважає відновленню
     з неї: він не збій, а лише перелічується в "gaps"."""
     items: list[tuple[str, dict[str, Any]]] = []
-    switches: dict[str, int] = {}   # часова лінія -> сегмент, з якого вона починається (в архівах до цієї зміни невідомий)
+    ancestries: dict[str, list[list[Any]]] = {}   # в архівах до цієї зміни родоводу немає
     for meta_path in sorted(out_dir.glob("*/*.age.json")):
         try:
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
             meta["created"], meta["size"], meta["sha256"] = float(meta["created"]), int(meta["size"]), str(meta["sha256"])
-            if "switch_lsn" in meta:
-                switches[timeline_of(meta_path.name)] = _switch_segment(meta["switch_lsn"])
+            if "history" in meta:
+                if not is_ancestry(meta["history"], timeline_of(meta_path.name)):
+                    raise ValueError("history")
+                ancestries[timeline_of(meta_path.name)] = meta["history"]
         except (OSError, ValueError, KeyError, TypeError) as e:
             raise BackupError(f"пошкоджений опис файлу архіву WAL {meta_path.name}") from e
         items.append((meta_path.name[:-len(".age.json")], meta))
@@ -176,22 +220,14 @@ def wal_status(out_dir: Path, max_age_s: float, now: float | None = None, since:
     for n, _ in segments:
         by_timeline.setdefault(timeline_of(n), []).append(number_of(n.removesuffix(".partial")))
     gaps: list[tuple[str, str]] = []
-    oldest = min((n for numbers in by_timeline.values() for n in numbers), default=0)
-    previous: int | None = None   # останній сегмент попередньої часової лінії
-    for tl, numbers in sorted(by_timeline.items()):
-        numbers.sort()
-        # нова лінія починається із сегмента, на якому перемкнулись, тобто не пізніше наступного після кінця старої. Старий лідер
-        # міг писати й після точки перемикання: ті його сегменти нової лінії не замінюють. Стерте очищенням (раніше за найстаріший
-        # сегмент архіву) пропуском не є
-        if previous is not None and tl in switches:
-            previous = min(previous, max(switches[tl], oldest) - 1)
-        for a, b in pairwise(numbers if previous is None else [previous, *numbers]):
-            if b - a > 1:
-                first, last = segment_name(tl, a + 1), segment_name(tl, b - 1)
-                if b > since:
-                    raise BackupError(f"у архіві WAL пропуск: немає сегмента {first} (до {last})")
-                gaps.append((first, last))
-        previous = numbers[-1]
+    last_line = timeline_of(newest[0])
+    found = _chain_gaps(by_timeline, last_line, ancestries[last_line]) if last_line in ancestries else _line_gaps(by_timeline)
+    for tl, a, b in found:
+        first, last = segment_name(tl, a), segment_name(tl, b)
+        if b >= since:
+            raise BackupError(f"у архіві WAL пропуск: немає сегмента {first} (до {last})")
+        gaps.append((first, last))
+    for tl in sorted(by_timeline):
         if tl != "00000001" and not any(n == f"{tl}.history" for n, _ in items):
             raise BackupError(f"немає файлу історії {tl}.history: без нього відновлення через перемикання неможливе")
     age = (time.time() if now is None else now) - max(m["created"] for _, m in segments)
