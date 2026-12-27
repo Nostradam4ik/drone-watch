@@ -153,7 +153,7 @@ def test_hint_failure_does_not_break_scan(rig, method, monkeypatch, tmp_path, ca
 
     monkeypatch.setattr(RadarHints, method, fail)
     monkeypatch.setattr(scanning, "broadcast", record)
-    rt.ai = SimpleNamespace(indexer=SimpleNamespace(submit=indexed.append))
+    rt.ai = SimpleNamespace(indexer=SimpleNamespace(submit=lambda row, allowed: indexed.append(row)))
     app = FastAPI()
     try:
         for _ in range(12):

@@ -4,6 +4,9 @@
 цього завдання — трекер і так покритий tests/test_health.py."""
 import asyncio
 import threading
+from types import SimpleNamespace
+
+import pytest
 
 from dronewatch.fusion.sim import default_sensors
 from dronewatch.service import app
@@ -123,3 +126,49 @@ def test_a_standby_does_not_index_what_the_leader_indexes():
     rt.engine.tick = lambda: [ALERT]
     asyncio.run(_scan_and_wait(rt))
     assert indexed == []
+
+
+def _leader_rt(indexed, valid=lambda: True):
+    class _RecordingIndex:
+        def index_many(self, rows):
+            indexed.extend(rows)
+
+    ai = app.AiRuntime(llm=object(), index=_RecordingIndex(), max_iterations=4, limiter=LoginLimiter(),
+                       indexer=AlertIndexer(_RecordingIndex(), 100, gather_s=0.3))
+    rt = app.Runtime(engine=Engine(default_sensors(), [Zone("z", 50, "WARNING")]), ai=ai,
+                     ha=SimpleNamespace(elector=SimpleNamespace(is_valid=valid)))
+    rt.engine.tick = lambda: [ALERT]
+    return rt
+
+
+@pytest.mark.parametrize("lost", ["demoted", "other epoch", "lease expired"])
+def test_a_former_leader_does_not_pay_for_what_still_waits(lost):
+    indexed, lease = [], [True]
+    rt = _leader_rt(indexed, lambda: lease[0])
+    asyncio.run(app.scan_step(app.app, rt))
+    if lost == "demoted":
+        rt.engine.deactivate()
+    elif lost == "other epoch":
+        rt.engine.journal.epoch = 7
+    else:
+        lease[0] = False
+    assert rt.ai.indexer.flush(10)
+    assert indexed == []
+
+
+def test_a_leader_with_a_valid_lease_indexes():
+    indexed = []
+    rt = _leader_rt(indexed)
+    asyncio.run(_scan_and_wait(rt))
+    assert len(indexed) == 1
+
+
+def test_a_failing_queue_is_not_a_scan_error():
+    rt = _leader_rt([])
+
+    def broken(row, allowed):
+        raise RuntimeError("queue")
+
+    rt.ai.indexer.submit = broken
+    asyncio.run(app.scan_step(app.app, rt))
+    assert rt.scan.errors == 0

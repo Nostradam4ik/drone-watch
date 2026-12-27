@@ -76,6 +76,10 @@ class Runtime:
     ha: HaState | None = None   # HA (резерв/лідер); None: одна копія, поведінка як раніше
     audit_status: VerifyResult | None = None   # результат перевірки ланцюжка журналу дій при старті (None: не перевірялось)
 
+    def leads(self, epoch: int | None) -> bool:
+        """Чи ми досі лідер із тим самим epoch і чинною орендою (її термін спливає й тоді, коли потік поновлення завис)."""
+        return self.engine.active and self.engine.epoch == epoch and (self.ha is None or self.ha.elector.is_valid())
+
     def get_store(self) -> Store:
         return self.store if self.store is not None else SqliteStore(self.db_path)
 

@@ -1,5 +1,7 @@
 """Черга індексації тривог: пачками, з межею на годину, окремим потоком. Кожна тривога в ній це платний виклик."""
+import logging
 import threading
+import time
 
 import pytest
 
@@ -115,3 +117,64 @@ def test_close_does_not_wait_for_a_hanging_service(index):
     threading.Thread(target=lambda: (ix.close(0.1), done.set())).start()
     assert done.wait(5)
     index.gate.set()
+
+
+class StuckHandler(logging.Handler):
+    """Вивід логу, що завис: повний диск, забитий канал docker."""
+    def __init__(self):
+        super().__init__()
+        self.release = threading.Event()
+
+    def emit(self, record):
+        self.release.wait(10)
+
+
+def test_a_stuck_log_does_not_hold_the_scan(index):
+    handler = StuckHandler()
+    logger = logging.getLogger("dronewatch")
+    logger.addHandler(handler)
+    try:
+        ix = AlertIndexer(index, 1, gather_s=0.0)
+        started = time.monotonic()
+        for n in range(5):
+            ix.submit(row(n))   # друга й далі понад межу, про це є що сказати в лозі
+        assert time.monotonic() - started < 2
+    finally:
+        handler.release.set()
+        logger.removeHandler(handler)
+    assert ix.flush(10)
+
+
+def test_a_thread_that_does_not_start_is_tried_again(index, monkeypatch, caplog):
+    ix = AlertIndexer(index, 100, gather_s=0.0)
+    with monkeypatch.context() as m:
+        m.setattr(threading.Thread, "start", lambda self: (_ for _ in ()).throw(RuntimeError("can't start new thread")))
+        assert not ix.submit(row(1))
+    assert ix.submit(row(2)) and ix.flush(10)
+    assert [r["track_id"] for r in index.rows] == [2]
+    assert any("потік" in r.message for r in caplog.records)
+    ix.close(5)
+
+
+def test_permission_is_asked_right_before_the_paid_call(index):
+    leader = True
+    ix = AlertIndexer(index, 100, gather_s=0.3)
+    ix.submit(row(1), lambda: leader)
+    ix.submit(row(2))
+    leader = False
+    assert ix.flush(10)
+    assert [r["track_id"] for r in index.rows] == [2]
+
+
+def test_flush_and_close_at_the_same_time_both_return(index):
+    ix = AlertIndexer(index, 1000, gather_s=0.05)
+    for n in range(100):
+        ix.submit(row(n, "CRITICAL"))
+    done = []
+    threads = [threading.Thread(target=lambda: done.append(ix.flush(10))) for _ in range(4)]
+    threads += [threading.Thread(target=lambda: done.append(ix.close(10) is None)) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(20)
+    assert done == [True] * 6 and len(index.rows) == 100

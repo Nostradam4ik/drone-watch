@@ -563,17 +563,27 @@ not). `dronewatch-bench --sweep` prints scan time against the caps.
 A chat in the dashboard: the operator asks in natural language ("what is in zone A now?", "has this happened before?"), and an
 agent on Mistral AI decides which real data to look at, through four read-only tools (`get_state`, `get_sensors`,
 `get_incidents`, `search_similar_incidents`) over the same `Engine` as the HTTP API. `search_similar_incidents` is a semantic
-search for similar past alerts in Qdrant (`mistral-embed` embeddings), not a keyword search: new alerts are indexed within
-seconds of appearing, up to an hourly limit.
+search for similar past alerts in Qdrant (`mistral-embed` embeddings), not a keyword search: new alerts are indexed in
+the background, usually within seconds, up to an hourly limit.
 
-**Indexing limit.** Every indexed alert costs a paid embedding and stays in Qdrant for good, so at most
-`ai.max_indexed_per_hour` alerts (200 by default) are indexed per hour. Half of that is reserved for CRITICAL alerts, so a
-flood of WARNING alerts cannot use it up. Alerts over the limit are missing from the similar-case search only: the alert log,
-the map and the sound are not affected. The service log says when the limit is reached and, once alerts resume in the next
-hour, how many were left out. `0` turns indexing off; the chat and the search over what is already indexed keep working. Alerts
-that arrive together share one embedding call. In a cluster only the leader indexes. The count is kept in memory: a restart or a
-new leader starts it again. Nothing is ever deleted from Qdrant automatically; allow about 5 kB per alert, so the default limit
-means at most about 1 MB per hour.
+**Indexing limit.** An indexed alert costs a paid embedding and stays in Qdrant: nothing is deleted there automatically. Each
+running service therefore accepts at most `ai.max_indexed_per_hour` alerts (200 by default) in a one-hour window; `0` turns
+indexing off, while the chat and the search over what is already indexed keep working. Alerts other than CRITICAL may take at
+most half of the window (rounded up), so the rest is left for CRITICAL ones.
+
+What the limit does not promise:
+
+- Windows are fixed, not sliding: around the change from one window to the next, up to twice the limit can be indexed within a
+  short time. The count is kept in memory, so a restart begins a new window, and each server of a cluster counts its own.
+- Up to 256 alerts wait while Mistral or Qdrant is slow. When that queue is full, new alerts are left out, CRITICAL ones
+  included, even if the limit is not reached. Indexing has no guaranteed delay.
+- Waiting alerts are sent in groups of up to 32, one embedding call per group.
+
+In a cluster only the leader indexes. It checks its lease again right before each group: alerts still waiting when it loses the
+lead are left out, but a group already being processed is finished. Alerts left out, for any of these reasons, are missing from
+the similar-case search only: the alert log, the map and the sound are not affected. The service log says when alerts start
+being left out and, once alerts resume in a later window, how many there were. On our demo stand an indexed alert took
+about 5 kB in Qdrant, so a window at the default limit adds about 1 MB.
 
 **What the model receives.** Zone counts are computed by the server and handed to the model ready-made, with drone and zone
 names in the language of the answer; the model is told not to count lists itself. This reduces mistakes but cannot rule them

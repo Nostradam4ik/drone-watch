@@ -601,16 +601,27 @@ Un chat dans le tableau de bord : l'opérateur pose des questions en langage nat
 arrivé ? »), et un agent sur Mistral AI choisit les données réelles à consulter via quatre outils en lecture seule (`get_state`,
 `get_sensors`, `get_incidents`, `search_similar_incidents`) sur le même `Engine` que l'API HTTP. `search_similar_incidents` est une
 recherche sémantique d'alertes passées similaires dans Qdrant (plongements `mistral-embed`), et non une recherche par mots-clés :
-les nouvelles alertes sont indexées quelques secondes après leur apparition, dans la limite d'un plafond horaire.
+les nouvelles alertes sont indexées en arrière-plan, en général en quelques secondes, dans la limite d'un plafond horaire.
 
-**Plafond d'indexation.** Chaque alerte indexée coûte un plongement payant et reste définitivement dans Qdrant : au plus
-`ai.max_indexed_per_hour` alertes (200 par défaut) sont donc indexées par heure. La moitié est réservée aux alertes CRITICAL,
-qu'un afflux d'alertes WARNING ne peut pas épuiser. Les alertes au-delà du plafond manquent uniquement à la recherche de cas
-similaires : le journal des alertes, la carte et le son ne sont pas touchés. Le journal du service signale que le plafond est
-atteint puis, à la reprise des alertes l'heure suivante, combien ont été écartées. `0` désactive l'indexation ; le chat et la
-recherche dans ce qui est déjà indexé continuent de fonctionner. Les alertes qui arrivent ensemble partagent un seul appel. Dans
-un cluster, seul le leader indexe. Le compteur est en mémoire : un redémarrage ou un nouveau leader le remet à zéro. Rien n'est
-jamais supprimé automatiquement de Qdrant ; comptez environ 5 ko par alerte, soit au plus environ 1 Mo par heure par défaut.
+**Plafond d'indexation.** Une alerte indexée coûte un plongement payant et reste dans Qdrant : rien n'y est supprimé
+automatiquement. Chaque service en marche accepte donc au plus `ai.max_indexed_per_hour` alertes (200 par défaut) par fenêtre
+d'une heure ; `0` désactive l'indexation, mais le chat et la recherche dans ce qui est déjà indexé continuent de fonctionner. Les
+alertes autres que CRITICAL peuvent occuper au plus la moitié de la fenêtre (arrondie au-dessus) ; le reste est laissé aux CRITICAL.
+
+Ce que ce plafond ne promet pas :
+
+- Les fenêtres sont fixes et non glissantes : au passage de l'une à l'autre, jusqu'à deux fois le plafond peut être indexé en
+  peu de temps. Le compteur est en mémoire : un redémarrage ouvre une nouvelle fenêtre, et chaque serveur d'un cluster a le sien.
+- Jusqu'à 256 alertes attendent quand Mistral ou Qdrant est lent. Si cette file est pleine, les nouvelles alertes sont écartées,
+  CRITICAL comprises, même si le plafond n'est pas atteint. Le délai d'indexation n'est pas garanti.
+- Les alertes en attente partent par groupes de 32 au plus, avec un appel de plongement par groupe.
+
+Dans un cluster, seul le leader indexe. Il vérifie de nouveau son bail juste avant chaque groupe : les alertes encore en attente
+quand il perd ce rôle sont écartées, mais un groupe déjà en cours de traitement est mené à terme. Les alertes écartées, quelle qu'en soit la
+raison, manquent uniquement à la recherche de cas similaires : le journal des alertes, la carte et le son ne sont pas touchés. Le
+journal du service signale quand des alertes commencent à être écartées puis, à la reprise des alertes dans une fenêtre
+ultérieure, combien l'ont été. Sur notre plateforme de démonstration, une alerte indexée occupait environ 5 ko dans Qdrant :
+une fenêtre au plafond par défaut ajoute donc environ 1 Mo.
 
 **Ce que reçoit le modèle.** Les décomptes par zone sont calculés par le serveur et fournis tout faits au modèle, avec les noms
 des drones et des zones dans la langue de la réponse ; il lui est demandé de ne pas compter les listes lui-même. Cela réduit les

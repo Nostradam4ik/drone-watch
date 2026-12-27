@@ -10,6 +10,7 @@ from fastapi import FastAPI, WebSocket
 from dronewatch.service.app_runtime import Runtime
 from dronewatch.service.dashboard_auth import SessionStoreError
 from dronewatch.service.dashboard_web import DashboardAccess
+from dronewatch.service.engine import Alert
 
 log = logging.getLogger("dronewatch")
 SCAN_ERRORS_BEFORE_RESET = 5   # стільки збоїв скану поспіль, і трекер скидається (стан міг зіпсуватися)
@@ -53,6 +54,16 @@ async def broadcast(rt: Runtime, access: DashboardAccess, payload: dict[str, Any
         await asyncio.gather(*sends)
 
 
+def _submit_for_indexing(rt: Runtime, alerts: list[Alert], epoch: int | None) -> None:
+    """Збій тут не помилка скану: пошук схожих не варто скидання трекера."""
+    assert rt.ai is not None
+    try:
+        for alert in alerts:
+            rt.ai.indexer.submit({**alert, "sensors": ",".join(alert["sensors"])}, lambda: rt.leads(epoch))
+    except Exception:
+        log.exception("AI: не вдалося поставити тривогу в чергу індексації")
+
+
 async def scan_step(app: FastAPI, rt: Runtime) -> None:
     """Один скан. Будь-який збій тут не має зупиняти трекінг: ловимо, рахуємо, логуємо й живемо далі."""
     sh = rt.scan
@@ -65,12 +76,12 @@ async def scan_step(app: FastAPI, rt: Runtime) -> None:
                 rt.engine.reset()
                 rt.demo_src.restart()
         new_alerts = rt.engine.tick()
+        leading, epoch = rt.engine.active, rt.engine.epoch   # хто ми зараз, а не після розсилки
         payload = {"type": "state", **rt.engine.state(truth), **rt.engine.alert_frame(),
                    "mqtt": rt.mqtt.status() if rt.mqtt else None}
         await broadcast(rt, getattr(app.state, "access", None) or DashboardAccess(), payload)
-        if rt.ai is not None and rt.engine.active:   # резерв бачить ті самі тривоги: платить і пише лише лідер
-            for alert in new_alerts:
-                rt.ai.indexer.submit({**alert, "sensors": ",".join(alert["sensors"])})
+        if rt.ai is not None and leading:   # резерв бачить ті самі тривоги: платить і пише лише лідер
+            _submit_for_indexing(rt, new_alerts, epoch)
     except Exception as e:  # CancelledError сюди не потрапляє (це BaseException), тож зупинка сервісу працює
         sh.errors += 1
         sh.consecutive += 1
