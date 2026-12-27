@@ -373,7 +373,7 @@ def test_side_and_legend_colours_are_painted(dash):
     assert css('#tbody tr[data-id="1"] i.sd', "backgroundColor") == "rgb(255, 59, 99)"
     assert css('#tbody tr[data-id="2"] i.sd', "backgroundColor") == "rgb(51, 230, 194)"
     assert css('#tbody tr[data-id="1"] td:nth-child(2) b', "color") == "rgb(255, 59, 99)"   # стрілка піке
-    assert css('#tbody tr[data-id="2"] td:nth-child(3)', "opacity") == "0.55"               # своя ціль приглушена
+    assert css('#tbody tr[data-id="2"] td:nth-child(3)', "color") == "rgb(167, 187, 198)"   # своя ціль приглушена
     assert css("#alerts .tag", "color") == "rgb(255, 59, 99)"
     assert css("#s-enemy", "color") == "rgb(255, 59, 99)"
     page.locator('#tbody tr[data-id="1"]').click()
