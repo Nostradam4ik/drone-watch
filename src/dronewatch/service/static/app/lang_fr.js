@@ -7,6 +7,7 @@ export const FR = {
   "stale.banner": "AUCUNE DONNÉE EN DIRECT. L'écran montre la dernière image connue, pas la situation actuelle.",
   "mode.demo": "DÉMO (simulation)",
   "mode.live": "mode réel",
+  "head.details": "Détails",
   "head.tracks": "Pistes :",
   "head.enemy": "Hostiles :",
   "head.candidates": "Candidats :",

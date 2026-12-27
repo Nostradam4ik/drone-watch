@@ -302,7 +302,42 @@ def test_track_table_is_sorted_by_threat_and_friend_level_is_dimmed(dash):
     assert [rows.nth(i).get_attribute("data-id") for i in range(3)] == ["7", "6", "5"]
     friend_level = rows.nth(1).locator("td").nth(2)
     expect(friend_level).to_have_text("увага")
-    assert friend_level.evaluate("el => getComputedStyle(el).opacity") == "0.55"
+    assert "dim" in friend_level.get_attribute("class")
+    for level in ("WARNING", "CRITICAL", "NONE"):
+        ratio = friend_level.evaluate("""(el, level) => {
+            el.className = level + " dim";
+            el.closest("tr").classList.add("sel");
+            const rgb = color => color.match(/[0-9]+/g).map(Number);
+            const lum = c => c.map(v => v / 255).map(v => v <= .04045 ? v / 12.92 : ((v+.055)/1.055)**2.4)
+                .reduce((sum, v, i) => sum + v * [.2126, .7152, .0722][i], 0);
+            const style = getComputedStyle(el), alpha = Number(style.opacity);
+            const bg = rgb(getComputedStyle(el.closest("tr")).backgroundColor);
+            const fg = rgb(style.color).map((v, i) => v * alpha + bg[i] * (1 - alpha));
+            return (lum(fg) + .05) / (lum(bg) + .05);
+        }""", level)
+        assert ratio >= 4.5, (level, ratio)
+
+
+def test_phone_header_keeps_the_map_in_view(dash):
+    page = dash.page
+    page.set_viewport_size({"width": 390, "height": 844})
+    dash.push(dash.state(tracks=[track(1, level="WARNING", side="friend")]))
+    expect(page.locator("#s-tracks")).to_have_text("1")
+    tab(page, "tracks")
+    page.evaluate("document.fonts.ready")
+    page.wait_for_timeout(500)
+    if path := os.environ.get("DW_PHONE_CAPTURE"):
+        page.screenshot(path=path)
+    height = page.locator("header").bounding_box()["height"]
+    print(f"phone header {height}px")
+    assert height <= 125
+    for selector in ("#conn", "#sens", "#lang", "#sound", "#logout"):
+        expect(page.locator(selector)).to_be_visible()
+    expect(page.locator("#s-ev")).to_be_hidden()
+    page.locator("#header-details").click()
+    expect(page.locator("#s-ev")).to_be_visible()
+    page.locator("#header-details").click()
+    expect(page.locator("#s-ev")).to_be_hidden()
 
 
 def test_unmeasured_altitude_is_shown_as_a_dash_not_as_assumed_metres(dash):

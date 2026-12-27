@@ -10,6 +10,8 @@
 - [Afflux d'événements et sûreté des threads](#afflux-dévénements-et-sûreté-des-threads)
 - [Assistant IA de l'opérateur](#assistant-ia-de-lopérateur)
 
+Sur téléphone, touchez **Détails** pour afficher le nombre de candidats, le total des événements, le temps et le compte connecté. Le niveau des pistes amies apparaît dans une couleur discrète et contrastée.
+
 ## Journal d'audit
 
 Une table `audit_log` distincte dans la même base que les incidents : qui (nom, rôle), quand, quoi, sur quoi, avec quel résultat

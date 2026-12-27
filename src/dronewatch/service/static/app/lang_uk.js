@@ -7,6 +7,7 @@ export const UK = {
   "stale.banner": "ЖИВИХ ДАНИХ НЕМАЄ. На екрані остання відома картина, а не те, що відбувається зараз.",
   "mode.demo": "ДЕМО (симуляція)",
   "mode.live": "бойовий режим",
+  "head.details": "Деталі",
   "head.tracks": "Треків:",
   "head.enemy": "Ворожих:",
   "head.candidates": "Кандидатів:",

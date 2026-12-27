@@ -7,6 +7,7 @@ export const EN = {
   "stale.banner": "NO LIVE DATA. The screen shows the last known picture, not what is happening now.",
   "mode.demo": "DEMO (simulation)",
   "mode.live": "live mode",
+  "head.details": "Details",
   "head.tracks": "Tracks:",
   "head.enemy": "Hostile:",
   "head.candidates": "Candidates:",
