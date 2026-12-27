@@ -282,6 +282,14 @@ def test_a_table_that_refuses_a_critical_alert_is_suspect(src):
         src.run()
 
 
+def test_a_journal_that_refuses_new_entries_is_suspect(src):
+    src.conn.execute("CREATE TRIGGER mute BEFORE INSERT ON audit_log BEGIN SELECT RAISE(ABORT, 'no'); END")
+    src.conn.commit()
+    with pytest.raises(backup.BackupError, match="журнал дій"):
+        src.run()
+    assert [m["suspect"] for m in backup.read_manifests(src.out)] == [True]
+
+
 def test_a_database_from_an_older_version_is_accepted(src):
     """Нових колонок ще нема: сервіс додасть їх сам, коли стартує на відновленій базі."""
     src.conn.execute("ALTER TABLE incidents DROP COLUMN failover")

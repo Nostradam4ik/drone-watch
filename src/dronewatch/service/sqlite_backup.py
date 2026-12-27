@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import IO
 
 from dronewatch.service import backup
-from dronewatch.service.audit import AuditEntry, AuditLog
+from dronewatch.service.audit import AuditEntry, AuditError, AuditLog
 from dronewatch.service.backup import BackupError, Manifest
 from dronewatch.service.schema import ensure_replay_schema, ensure_schema
 from dronewatch.service.store import STORE_ERRORS, SqliteStore, as_db
@@ -292,8 +292,11 @@ def _check_usable(plain: sqlite3.Connection) -> None:
                         raise BackupError(f"таблиця {table} не нумерує рядки сама")
             except sqlite3.Error as e:
                 raise BackupError(f"таблиця {table}: {e}") from e
-        for _ in range(2):
-            log.append(AuditEntry(user="u", role="admin", action="review", target="1", result="ok", ip="127.0.0.1"))
+        try:
+            for _ in range(2):
+                log.append(AuditEntry(user="u", role="admin", action="review", target="1", result="ok", ip="127.0.0.1"))
+        except AuditError as e:
+            raise BackupError(f"журнал дій не приймає нових записів: {e}") from e
         chain = log.verify()
         if not chain.ok or chain.rows != 2:
             raise BackupError("журнал дій не приймає нових записів")
