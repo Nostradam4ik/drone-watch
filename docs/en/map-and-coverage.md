@@ -136,6 +136,7 @@ model reflections, offsets that depend on direction, or a drifting clock.
 
 A separate checkbox, off by default (`/api/coverage?trees=true`), recomputes coverage and heights as if trees and woods were
 solid. The file is built from the same offline map:
+In accuracy mode, selecting trees also shows the assumed height or a warning that tree data are unavailable.
 
 ```sh
 dronewatch-trees --pmtiles data/map/paris.pmtiles --out data/map/trees.npz   # ~8 MB for Paris
