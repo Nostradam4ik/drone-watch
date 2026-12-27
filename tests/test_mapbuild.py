@@ -31,3 +31,41 @@ def test_tiles_cover_every_zoom_and_grow_four_fold():
     per_zoom = {z: sum(1 for t in tiles if t[0] == z) for z in range(16)}
     assert per_zoom[15] > per_zoom[14] * 3 and 800 < per_zoom[15] < 1100
     assert len(tiles) == len(set(tiles))
+
+
+def test_map_build_keeps_directories_but_releases_tile_bytes(tmp_path, monkeypatch):
+    from io import BytesIO
+
+    pytest.importorskip("pmtiles")
+    from pmtiles.reader import MemorySource, Reader
+    from pmtiles.tile import Compression, TileType
+    from pmtiles.writer import Writer
+
+    from dronewatch.service import mapbuild
+
+    raw = BytesIO()
+    writer = Writer(raw)
+    for i in range(5):
+        writer.write_tile(i, bytes([i]) * 50_000)
+    writer.finalize({"tile_type": TileType.MVT, "tile_compression": Compression.NONE}, {})
+    data = raw.getvalue()
+    source = mapbuild.RangeSource("offline")
+    monkeypatch.setattr(source, "_fetch", lambda offset, length: data[offset:offset + length])
+    monkeypatch.setattr(mapbuild, "RangeSource", lambda url: source)
+    out = tmp_path / "cut.pmtiles"
+    assert mapbuild.build("offline", out, (-10, -10, 10, 10), 0, 1, workers=2) == 5
+    reader = Reader(MemorySource(out.read_bytes()))
+    assert reader.get(0, 0, 0) == bytes(50_000)
+    cached_bytes = sum(map(len, source.cache.values()))
+    assert 0 < cached_bytes < 50_000
+
+    def fail(offset, length):
+        if length == 50_000:
+            raise OSError("interrupted")
+        return data[offset:offset + length]
+
+    previous = out.read_bytes()
+    monkeypatch.setattr(source, "_fetch", fail)
+    with pytest.raises(OSError, match="interrupted"):
+        mapbuild.build("offline", out, (-10, -10, 10, 10), 0, 1, workers=2)
+    assert out.read_bytes() == previous
