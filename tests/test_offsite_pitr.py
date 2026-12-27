@@ -363,6 +363,15 @@ def test_a_damaged_list_of_pruned_labels_cannot_add_rsync_rules(dirs):
     assert offsite_pitr._already_dropped(out, "base") == ["--exclude=/20261201T000000000Z/"]
 
 
+def test_only_the_latest_pruned_labels_become_rules(dirs):
+    _, out = dirs
+    out.mkdir()
+    labels = [f"20250101T{i:09d}Z" for i in range(60_000)]
+    (out / offsite_pitr.PRUNED_BASES).write_text("\n".join(labels) + "\n", encoding="utf-8")
+    rules = offsite_pitr._already_dropped(out, "base")
+    assert len(rules) == offsite.MAX_RULES and rules[-1] == f"--exclude=/{labels[-1]}/"
+
+
 def test_the_number_of_rules_does_not_depend_on_the_source(dirs):
     """Лінію й LSN називає джерело: величезні числа не мають дати мільйони правил."""
     source, out = dirs

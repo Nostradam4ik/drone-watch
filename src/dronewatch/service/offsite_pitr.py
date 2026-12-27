@@ -33,6 +33,7 @@ from dronewatch.service.offsite import (
     _flush,
     _flush_dir,
     _regular,
+    pruned_rules,
 )
 
 STAGING = ".staging-pitr"
@@ -222,7 +223,7 @@ def _already_dropped(out: Path, part: str) -> list[str]:
     --compare-dest знає лише те, що тут Є, тож без них джерело, яке зберігає довше, надсилало б стерте щоразу знову.
     WAL описано шаблонами, а не поіменно: кількість правил не залежить від чисел, які назвало джерело."""
     if part == "base":
-        return [f"--exclude=/{label}/" for label in sorted(_pruned_labels(out)) if LABEL.fullmatch(label)]
+        return pruned_rules(out / PRUNED_BASES, LABEL, "/")
     good = _good_bases(out)
     if not good:
         return []
