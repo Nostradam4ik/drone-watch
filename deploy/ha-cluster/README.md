@@ -174,7 +174,8 @@ you turn WAL archiving off: remove those two folders, or the check keeps watchin
 
 **Disk.** A dead backup machine makes the nodes keep at most `WAL_SLOT_KEEP_MB` (10 GB) of WAL; beyond that the slot is
 invalidated and the archive gets a hole. On the backup machine the WAL is kept from the oldest of the `BACKUP_KEEP` base backups
-onward: watch the free space during the first days.
+onward: watch the free space during the first days. A base backup killed halfway (power cut, forced stop) leaves its encrypted file
+behind; a later base backup removes it once nothing has been written to it for 12 hours.
 
 **Restore to a moment** (on a machine with the private key, with PostgreSQL 16, `age`, `gzip` and `dronewatch`; the `dw-backup:16`
 image has all but the key):

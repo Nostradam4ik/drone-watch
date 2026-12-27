@@ -335,3 +335,54 @@ def test_only_the_newest_copy_waiting_for_wal_is_kept(tmp_path):
     basebackup.prune_unusable_bases(tmp_path)
     left = sorted(p.name for p in (tmp_path / "base").iterdir())
     assert left == ["20261201T000000000Z", "20261203T000000000Z", "20261204T000000000Z"]
+
+
+# ---------- рештки вбитої копії (SIGKILL, вимкнення): каталог без опису ніхто не бачить і не прибирає ----------
+def killed_base(out: Path, label: str, age_h: float, names=(".base.tar.age.partial",)) -> Path:
+    d = out / "base" / label
+    d.mkdir(parents=True)
+    when = time.time() - age_h * 3600
+    for n in names:
+        (d / n).write_bytes(b"x" * 100)
+        os.utime(d / n, (when, when))
+    os.utime(d, (when, when))
+    return d
+
+
+@pytest.mark.parametrize("name", [".base.tar.age.partial", "base.tar.age", "manifest.json.tmp"])
+def test_leftovers_of_a_killed_base_backup_are_removed(tmp_path, name):
+    d = killed_base(tmp_path, "20261201T000000000Z", 13, (name,))
+    basebackup.prune_abandoned_bases(tmp_path)
+    assert not d.exists()
+
+
+def test_a_base_backup_that_may_still_run_is_left_alone(tmp_path):
+    fresh = killed_base(tmp_path, "20261201T000000000Z", 1)
+    writing = killed_base(tmp_path, "20261202T000000000Z", 13)
+    (writing / ".base.tar.age.partial").write_bytes(b"y")   # каталог старий, а файл щойно писали
+    basebackup.prune_abandoned_bases(tmp_path)
+    assert fresh.exists() and writing.exists()
+
+
+def test_only_our_own_leftovers_are_removed(tmp_path):
+    fake_base(tmp_path, "20261201T000000000Z", 1.0, "0/3000000", suspect=True)
+    os.utime(tmp_path / "base" / "20261201T000000000Z", (1, 1))
+    foreign = killed_base(tmp_path, "20261202T000000000Z", 99, (".base.tar.age.partial", "notes.txt"))
+    named = killed_base(tmp_path, "old-copy", 99)
+    basebackup.prune_abandoned_bases(tmp_path)
+    assert (tmp_path / "base" / "20261201T000000000Z" / "base.tar.age").exists() and foreign.exists() and named.exists()
+
+
+def test_the_next_base_backup_frees_the_space_before_it_starts(tmp_path, monkeypatch):
+    d = killed_base(tmp_path, "20261201T000000000Z", 13)
+    seen = []
+
+    def fetch(*_):
+        seen.append(d.exists())
+        raise BackupError("кластер недоступний")
+
+    monkeypatch.setattr(basebackup, "check_recipient", lambda _: None)
+    monkeypatch.setattr(basebackup, "_fetch_base", fetch)
+    with pytest.raises(BackupError, match="недоступний"):
+        basebackup.run_basebackup("dsn", None, tmp_path, "age1x")
+    assert seen == [False]
