@@ -110,10 +110,17 @@ def _unneeded(name: str, oldest: dict[str, Any]) -> bool:
     return walarchive.number_of(stem) < lsn_to_int(oldest["start_lsn"]) // SEGMENT_BYTES
 
 
+def _received(m: dict[str, Any]) -> float | None:
+    """Час отримання з тутешнього опису. None: немає чи нерозбірливий, напр. теку скопіювали руками, а не забором."""
+    value = m.get("received")
+    ok = isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
+    return float(value) if ok and value is not None else None
+
+
 def _good_bases(out: Path) -> list[dict[str, Any]]:
     """Добрі базові копії від найстарішої. Усе, прийняте за один забір, має той самий час отримання, тож за рівності: час від
     джерела, тоді мітка (вона рядок із дати): порядок не залежить від того, як файлова система віддає каталог."""
-    ordered = sorted(read_base_manifests(out), key=lambda m: (float(m.get("received") or m["created"]), m["created"], m["label"]))
+    ordered = sorted(read_base_manifests(out), key=lambda m: (_received(m) or m["created"], m["created"], m["label"]))
     return [m for m in ordered if not m["suspect"]]
 
 
@@ -183,7 +190,7 @@ def _accept_base(staged: Path, folder: Path, label: str, max_size: int, now: flo
 def _newest_received(out: Path) -> float | None:
     """Найпізніший час отримання серед дампів, базових копій і файлів WAL (останнє: за часом запису тутешнього опису)."""
     times = [float(m["received"]) for m in read_manifests(out) if "received" in m]
-    times += [float(m["received"]) for m in read_base_manifests(out) if m.get("received")]
+    times += [t for m in read_base_manifests(out) if (t := _received(m)) is not None]
     times += [p.stat().st_mtime for p in (out / "wal").glob("*/*.age.json")]
     return max(times, default=None)
 
@@ -195,7 +202,7 @@ def _pruned_labels(out: Path) -> set[str]:
 
 def _prune(out: Path, keep_days: float, now: float) -> None:
     good = _good_bases(out)
-    keep = {m["label"] for m in good[-KEEP_GOOD_BASES:]} | {m["label"] for m in good if float(m["received"]) >= now - keep_days * DAY_S}
+    keep = {m["label"] for m in good[-KEEP_GOOD_BASES:]} | {m["label"] for m in good if (_received(m) or now) >= now - keep_days * DAY_S}
     for m in good:
         if m["label"] not in keep:
             with (out / PRUNED_BASES).open("a", encoding="utf-8") as log:   # спершу запамʼятати, тоді стирати
@@ -258,17 +265,21 @@ def check_pitr(out: Path, max_age_hours: float, base_max_age_hours: float, now: 
     good = _good_bases(out)
     if not good:
         raise BackupError("добрих базових копій немає")
+    for m in good:   # усі, не лише найновіша: за цим часом стирається старе, а здогад міг би стерти придатне
+        if _received(m) is None:
+            raise BackupError(f"base/{m['label']}: в описі немає часу отримання (теку скопійовано руками?). Перенесіть її вбік: "
+                              "наступний забір візьме копію з джерела сам")
     base = good[-1]
-    age = (now - float(base["received"])) / 3600
-    if float(base["received"]) > now + SKEW_S:
+    received = _received(base) or 0.0
+    age = (now - received) / 3600
+    if received > now + SKEW_S:
         raise BackupError(f"годинник: base/{base['label']} отримана «в майбутньому»; перевірте час на цій машині")
     if age > base_max_age_hours:
         raise BackupError(f"найновіша базова копія застаріла: отримана {age:.1f} год тому, межа {base_max_age_hours:g}")
     path = out / "base" / base["label"] / BASE_FILE
     if not path.is_file() or sha256_of(path) != base["sha256"]:
         raise BackupError(f"файл базової копії {base['label']} відсутній або пошкоджений")
-    since = lsn_to_int(base["start_lsn"]) // SEGMENT_BYTES   # від тієї самої копії, яку щойно перевірили
-    w = walarchive.wal_status(out / "wal", math.inf, now=now, since=since)   # пропуски, розміри, хеш найновішого
+    w = walarchive.wal_status(out / "wal", math.inf, now=now, base=base)   # від щойно перевіреної копії: пропуски, розміри, хеш
     newest = max((p.stat().st_mtime for p in (out / "wal" / w["timeline"]).glob("*.age.json")), default=0.0)   # час запису тутешнього опису
     if now - newest > max_age_hours * 3600:
         raise BackupError(f"найновіший сегмент WAL отриманий {(now - newest) / 3600:.1f} год тому, межа {max_age_hours:g}")

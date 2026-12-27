@@ -121,10 +121,10 @@ def prune_abandoned_bases(out: Path) -> None:
                 folder.rmdir()
 
 
-def first_needed_segment(out: Path) -> int:
-    """Номер сегмента, з якого починається найновіша добра базова копія (0, якщо такої немає)."""
+def newest_good_base(out: Path) -> Manifest | None:
+    """Опис найновішої доброї базової копії: від неї залежить, який WAL ще потрібен."""
     good = [m for m in read_base_manifests(out) if not m["suspect"]]
-    return lsn_to_int(good[-1]["start_lsn"]) // SEGMENT_BYTES if good else 0
+    return good[-1] if good else None
 
 
 def prune_wal(out: Path, oldest: Manifest) -> None:
@@ -443,7 +443,7 @@ def pitr_restore(out: Path, target: datetime, key_file: Path, into: Path, *, bas
         _write_fresh(work / "postgresql.conf",
                      f"listen_addresses = ''\nunix_socket_directories = '{sock}'\nunix_socket_permissions = 0700\nssl = off\n"
                      "archive_mode = off\nshared_preload_libraries = ''\nhot_standby = off\n")
-        when = target.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S+00")
+        when = target.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S.%f+00")   # з дробом: інакше мить стала б ранішою за кінець копії
         _write_fresh(work / "postgresql.auto.conf",
                      f"restore_command = '{script} %f %p'\nrecovery_target_time = '{when}'\nrecovery_target_action = 'promote'\n"
                      "recovery_target_timeline = 'latest'\n")

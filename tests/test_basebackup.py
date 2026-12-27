@@ -182,6 +182,14 @@ def test_restore_writes_a_hardened_directory_with_recovery_settings(archive):
     assert "evil" not in auto
 
 
+def test_restore_target_keeps_its_fraction_of_a_second(archive):
+    """Без дробу мить опинилась би РАНІШЕ за кінець базової копії, і PostgreSQL відмовив би наприкінці відновлення."""
+    archive.make_base("20261201T000000000Z", archive.now - 3600)
+    into = archive.tmp / "restored"
+    basebackup.pitr_restore(archive.out, at(archive.now - 60).replace(microsecond=250000), archive.key, into)
+    assert ".250000+00'" in (into / "postgresql.auto.conf").read_text()
+
+
 def test_restore_command_decrypts_a_segment_and_misses_cleanly(archive):
     archive.make_base("20261201T000000000Z", archive.now - 3600)
     into = archive.tmp / "restored"

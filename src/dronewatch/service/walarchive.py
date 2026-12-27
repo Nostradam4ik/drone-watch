@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import time
+from collections.abc import Mapping
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
@@ -56,10 +57,32 @@ def ancestry_of(history: Path) -> list[list[Any]] | None:
     return found if is_ancestry(found, history.name[:8]) else None
 
 
+def _lsn(lsn: str) -> int:
+    high, low = lsn.split("/")
+    return (int(high, 16) << 32) | int(low, 16)
+
+
 def _switch_segment(lsn: str) -> int:
     """Номер сегмента, з якого починається нова лінія."""
-    high, low = lsn.split("/")
-    return ((int(high, 16) << 32) | int(low, 16)) // SEGMENT_BYTES
+    return _lsn(lsn) // SEGMENT_BYTES
+
+
+def _check_on_path(base: Mapping[str, Any], newest: str, ancestry: list[list[Any]] | None) -> None:
+    """Відновлення йде на найновішу лінію. Копія, знята старим лідером уже ПІСЛЯ перемикання (чи на чужому відгалуженні), туди не
+    доведе, хоч усі її сегменти в архіві: PostgreSQL відмовить. Без родоводу (архів старішої версії) точка перемикання невідома."""
+    line = f"{int(base['timeline']):08X}"
+    if line == newest:
+        return
+    if line > newest:
+        raise BackupError(f"базова копія {base['label']} знята на лінії {line}, а в архіві WAL цієї лінії немає")
+    if ancestry is None:
+        return
+    switch = next((lsn for parent, lsn in ancestry if f"{parent:08X}" == line), None)
+    last = str(base.get("last_wal") or "")
+    if switch is None or _lsn(base["start_lsn"]) > _lsn(switch) or (
+            SEGMENT.fullmatch(last) and timeline_of(last) == line and number_of(last) > _switch_segment(switch)):
+        raise BackupError(f"базова копія {base['label']} поза шляхом відновлення: її знято на лінії {line} після перемикання на "
+                          f"{newest} (старий лідер працював далі). Зніміть нову базову копію з нинішнього лідера")
 
 
 def _chain_gaps(by_timeline: dict[str, list[int]], newest: str, ancestry: list[list[Any]], since: int) -> list[tuple[str, int, int]]:
@@ -190,11 +213,15 @@ def ship_closed(in_dir: Path, out_dir: Path, recipient: str) -> list[str]:
     return shipped
 
 
-def wal_status(out_dir: Path, max_age_s: float, now: float | None = None, since: int = 0) -> dict[str, Any]:
+def wal_status(out_dir: Path, max_age_s: float, now: float | None = None, since: int = 0,
+               base: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """Для моніторингу: архів є, свіжий, без пропусків у ряді сегментів, файли цілі. BackupError з поясненням, якщо ні.
     Хеш звіряється лише в найновішого файлу (інакше кожна перевірка читала б увесь архів); у решти звіряється розмір.
     since: номер першого сегмента найновішої доброї базової копії. Пропуск, що закінчився раніше, вже не заважає відновленню
-    з неї: він не збій, а лише перелічується в "gaps". Усе, починаючи з нього, має бути в архіві."""
+    з неї: він не збій, а лише перелічується в "gaps". Усе, починаючи з нього, має бути в архіві.
+    base: опис самої цієї копії; тоді since береться з нього, а ще перевіряється, що копія лежить на шляху до найновішої лінії."""
+    if base is not None:
+        since = _switch_segment(base["start_lsn"])
     items: list[tuple[str, dict[str, Any]]] = []
     ancestries: dict[str, list[list[Any]]] = {}   # в архівах до цієї зміни родоводу немає
     for meta_path in sorted(out_dir.glob("*/*.age.json")):
@@ -224,6 +251,10 @@ def wal_status(out_dir: Path, max_age_s: float, now: float | None = None, since:
         by_timeline.setdefault(timeline_of(n), []).append(number_of(n.removesuffix(".partial")))
     gaps: list[tuple[str, str]] = []
     last_line = timeline_of(newest[0])
+    # найновіша лінія, хай від неї є тільки файл історії: відновлення («latest») піде саме на неї
+    timeline = max(timeline_of(n) for n, _ in items)
+    if base is not None:
+        _check_on_path(base, timeline, ancestries.get(timeline))
     if max(by_timeline[last_line]) < since:   # пропуску між сегментами тут не видно: після кінця архіву просто нічого немає
         raise BackupError(f"архів WAL кінчається раніше, ніж починається базова копія: немає сегмента {segment_name(last_line, since)}")
     found = (_chain_gaps(by_timeline, last_line, ancestries[last_line], since) if last_line in ancestries
@@ -236,8 +267,7 @@ def wal_status(out_dir: Path, max_age_s: float, now: float | None = None, since:
     for tl in sorted(by_timeline):
         if tl != "00000001" and not any(n == f"{tl}.history" for n, _ in items):
             raise BackupError(f"немає файлу історії {tl}.history: без нього відновлення через перемикання неможливе")
-    # свіжість лише за найновішою лінією (хай від неї є тільки файл історії): старий лідер, що пише далі, застою не ховає
-    timeline = max(timeline_of(n) for n, _ in items)
+    # свіжість лише за найновішою лінією: старий лідер, що пише далі, застою не ховає
     age = (time.time() if now is None else now) - max(m["created"] for n, m in items if timeline_of(n) == timeline)
     if age > max_age_s:
         raise BackupError(f"архів WAL застарів: останній сегмент {age:.0f} с тому, межа {max_age_s:g} с")
