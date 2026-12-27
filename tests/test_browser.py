@@ -242,6 +242,43 @@ def test_page_loads_and_shows_live_tracks_from_the_real_websocket(server, browse
     assert not errors, "\n".join(errors)
 
 
+def test_edit_while_layout_save_is_pending(dash_as):
+    d = dash_as("admin")
+    page = d.page
+    d.push(d.state())
+    tab(page, "sensors")
+    page.locator("#edit-sensors").click()
+    fields = page.locator("#sensors input[data-h]")
+    expect(fields.first).to_be_visible()
+    ids = [fields.nth(i).get_attribute("data-h") for i in range(2)]
+    requests = []
+    page.route("**/api/layout", lambda route: requests.append(route))
+    for sid, value in zip(ids, ("11", "22"), strict=True):
+        field = page.locator(f'#sensors input[data-h="{sid}"]')
+        field.fill(value)
+        field.press("Enter")
+    assert len(requests) == 1
+    reloads = []
+
+    def config_reply(route):
+        reloads.append(route.request.url)
+        route.fulfill(json=d.cfg)
+
+    page.route("**/api/config", config_reply)
+    d.push(d.state(layout_rev=101, tracks=[track(7)]))
+    expect(page.locator("#s-tracks")).to_have_text("1")
+    assert not reloads
+    reply = json.loads(json.dumps(d.cfg))
+    reply["layout_rev"] = 101
+    for sensor in reply["sensors"]:
+        if sensor["id"] == ids[0]:
+            sensor["height"] = 11
+    with page.expect_request("**/api/layout") as second:
+        requests[0].fulfill(json=reply)
+    heights = {s["id"]: s["height"] for s in second.value.post_data_json["sensors"]}
+    assert [heights[sid] for sid in ids] == [11, 22]
+
+
 def test_sensor_height_is_edited_and_saved_with_the_layout(server, browser):
     ctx = browser.new_context(locale=UK)
     page = ctx.new_page()
