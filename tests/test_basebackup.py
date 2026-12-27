@@ -23,6 +23,26 @@ def test_backup_label_is_parsed():
     assert basebackup.parse_backup_label(LABEL_TEXT) == ("0/D000028", 1)
 
 
+def pg_manifest(tmp_path: Path, content: object) -> Path:
+    path = tmp_path / "backup_manifest"
+    path.write_text(content if isinstance(content, str) else json.dumps(content), encoding="utf-8")
+    return path
+
+
+def test_the_checkpoint_and_the_exact_end_are_kept_for_the_switch_check(tmp_path):
+    ranges = {"WAL-Ranges": [{"Timeline": 1, "Start-LSN": "0/D000028", "End-LSN": "0/D000100"}]}
+    assert basebackup.recovery_bounds(LABEL_TEXT, pg_manifest(tmp_path, ranges), 1) == {
+        "checkpoint_lsn": "0/D000060", "end_lsn": "0/D000100"}
+
+
+@pytest.mark.parametrize("content", ["", "[]", "{}", {"WAL-Ranges": 5}, {"WAL-Ranges": [5]}, {"WAL-Ranges": []},
+                                     {"WAL-Ranges": [{"Timeline": 2, "End-LSN": "0/D000100"}]},
+                                     {"WAL-Ranges": [{"Timeline": 1, "End-LSN": "zzz"}]}])
+def test_an_unknown_end_is_left_out_not_guessed(tmp_path, content):
+    assert basebackup.recovery_bounds(LABEL_TEXT, pg_manifest(tmp_path, content), 1) == {"checkpoint_lsn": "0/D000060"}
+    assert basebackup.recovery_bounds("LABEL: x\n", tmp_path / "missing", 1) == {}
+
+
 def test_backup_label_without_a_start_is_refused():
     with pytest.raises(BackupError):
         basebackup.parse_backup_label("LABEL: x\n")

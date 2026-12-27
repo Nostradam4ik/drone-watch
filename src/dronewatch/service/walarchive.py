@@ -69,7 +69,10 @@ def _switch_segment(lsn: str) -> int:
 
 def _check_on_path(base: Mapping[str, Any], newest: str, ancestry: list[list[Any]] | None) -> None:
     """Відновлення йде на найновішу лінію. Копія, знята старим лідером уже ПІСЛЯ перемикання (чи на чужому відгалуженні), туди не
-    доведе, хоч усі її сегменти в архіві: PostgreSQL відмовить. Без родоводу (архів старішої версії) точка перемикання невідома."""
+    доведе, хоч усі її сегменти в архіві: PostgreSQL відмовить. Без родоводу (архів старішої версії) точка перемикання невідома.
+    Стара лінія кінчається ПЕРЕД точкою перемикання: початок і контрольна точка мають бути строго раніше, а кінець копії (межа,
+    до якої прочитано) може з нею збігатись. Копії старішої версії цих двох чисел не мають: про них судимо за початком і номером
+    останнього сегмента, тож збіг у самому сегменті перемикання може лишитись непоміченим."""
     line = f"{int(base['timeline']):08X}"
     if line == newest:
         return
@@ -79,8 +82,15 @@ def _check_on_path(base: Mapping[str, Any], newest: str, ancestry: list[list[Any
         return
     switch = next((lsn for parent, lsn in ancestry if f"{parent:08X}" == line), None)
     last = str(base.get("last_wal") or "")
-    if switch is None or _lsn(base["start_lsn"]) > _lsn(switch) or (
-            SEGMENT.fullmatch(last) and timeline_of(last) == line and number_of(last) > _switch_segment(switch)):
+    if switch is None:
+        off = True
+    else:
+        off = max(_lsn(base["start_lsn"]), _lsn(base.get("checkpoint_lsn", "0/0"))) >= _lsn(switch)
+        if "end_lsn" in base:
+            off = off or _lsn(base["end_lsn"]) > _lsn(switch)
+        elif SEGMENT.fullmatch(last) and timeline_of(last) == line:
+            off = off or number_of(last) > _switch_segment(switch)
+    if off:
         raise BackupError(f"базова копія {base['label']} поза шляхом відновлення: її знято на лінії {line} після перемикання на "
                           f"{newest} (старий лідер працював далі). Зніміть нову базову копію з нинішнього лідера")
 

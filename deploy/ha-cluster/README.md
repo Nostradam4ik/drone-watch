@@ -170,7 +170,8 @@ the segment sequence has a hole, or a file is damaged. The `backup` container al
 Once a good base backup starts past the hole, the check passes again and only warns about it. After failovers the check
 follows the recovery path through every timeline, so segments the old leader wrote past a switch do not hide a hole (unless the
 latest switch was archived by an older version). A base backup taken from an old leader after the switch cannot reach the new
-timeline: the check fails and asks for a new base backup from the current leader. With `BACKUP_WAL=1` the heartbeat is
+timeline: the check fails and asks for a new base backup from the current leader. For base backups made by an older version the exact end is unknown, so one
+that ended in the very segment of the switch may pass unnoticed. With `BACKUP_WAL=1` the heartbeat is
 sent only when both the dump and the base backup of one scheduled cycle succeed.
 
 **What a restart can lose.** The cluster considers a segment delivered as soon as the receiver has it, before it is encrypted to

@@ -451,13 +451,18 @@ def test_shipped_history_records_its_ancestry(env):
 
 
 # ---------- базова копія поза шляхом відновлення ----------
-def base_at(lsn: str, line: int = 1, last: int | None = None) -> dict:
-    return {"label": "20261201T000000000Z", "start_lsn": lsn, "timeline": line, "last_wal": None if last is None else seg(line, last)}
+def base_at(lsn: str, line: int = 1, last: int | None = None, **exact) -> dict:
+    return {"label": "20261201T000000000Z", "start_lsn": lsn, "timeline": line,
+            "last_wal": None if last is None else seg(line, last), **exact}
 
 
 @pytest.mark.parametrize("base", [
     base_at("0/C000028"),            # почата старим лідером уже після перемикання (сегмент 11)
     base_at("0/B000124"),            # у тому самому сегменті, але після точки перемикання
+    base_at("0/B000123", last=11),   # рівно на ній: стара лінія кінчається ПЕРЕД точкою перемикання
+    base_at("0/B000028", last=11, checkpoint_lsn="0/B000123", end_lsn="0/B000123"),   # контрольна точка вже не на старій лінії
+    base_at("0/B000028", last=11, checkpoint_lsn="0/B000180", end_lsn="0/B000200"),
+    base_at("0/B000028", last=11, checkpoint_lsn="0/B000060", end_lsn="0/B000124"),   # кінець копії після перемикання
     base_at("0/A000028", last=12)])  # почата до перемикання, а скінчилась на старій лінії після нього
 def test_base_from_a_stale_leader_after_the_switch_is_a_failure(tmp_path, base):
     out = switched(tmp_path, range(5, 14), range(11, 15), history=[[1, "0/B000123"]])
@@ -465,7 +470,11 @@ def test_base_from_a_stale_leader_after_the_switch_is_a_failure(tmp_path, base):
         walarchive.wal_status(out, 300, now=1000.0, base=base)
 
 
-@pytest.mark.parametrize("base", [base_at("0/A000028", last=11), base_at("0/B000123"), base_at("0/C000028", 2, 13)])
+@pytest.mark.parametrize("base", [base_at("0/A000028", last=11), base_at("0/B000122"), base_at("0/C000028", 2, 13),
+                                  # кінець рівно на точці перемикання придатний: сам запис із цієї точки копії вже не потрібен
+                                  base_at("0/B000028", last=11, checkpoint_lsn="0/B000060", end_lsn="0/B000123"),
+                                  # точний кінець відомий, тож сегмент із запасом (last_wal) не судить
+                                  base_at("0/B000028", last=12, checkpoint_lsn="0/B000060", end_lsn="0/B000100")])
 def test_base_on_the_recovery_path_is_accepted(tmp_path, base):
     out = switched(tmp_path, range(5, 14), range(11, 15), history=[[1, "0/B000123"]])
     assert walarchive.wal_status(out, 300, now=1000.0, base=base)["gaps"] == []

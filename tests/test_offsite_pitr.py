@@ -492,6 +492,26 @@ def test_second_copy_sees_a_base_taken_from_a_stale_leader(dirs):
         pull(dirs, now=NOW + 60)
 
 
+def test_the_exact_bounds_of_a_base_reach_the_second_copy(dirs):
+    source, out = dirs
+    fill(source)
+    put_base(source, "20261231T000000000Z", flaw={"checkpoint_lsn": "0/2000060", "end_lsn": "0/2000100"})
+    pull(dirs)
+    m = json.loads((out / "base" / "20261231T000000000Z" / "manifest.json").read_text(encoding="utf-8"))
+    assert (m["checkpoint_lsn"], m["end_lsn"]) == ("0/2000060", "0/2000100")
+
+
+@pytest.mark.parametrize("field", ["checkpoint_lsn", "end_lsn"])
+@pytest.mark.parametrize("value", [5, None, "x", "0/2000060; rm"])
+def test_malformed_bounds_of_a_base_are_refused(dirs, field, value):
+    source, out = dirs
+    fill(source)
+    put_base(source, "20261231T000000000Z", flaw={field: value})
+    with pytest.raises(BackupError, match="поля опису не сходяться"):
+        pull(dirs)
+    assert not (out / "base" / "20261231T000000000Z" / "manifest.json").exists()
+
+
 @pytest.mark.parametrize("received", [None, "soon", True, float("nan")])
 @pytest.mark.parametrize("label", ["20261201T000000000Z", "20261231T000000000Z"])   # стара й найновіша
 def test_a_base_without_a_receive_time_is_a_clear_failure_and_nothing_is_pruned(dirs, received, label):

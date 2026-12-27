@@ -82,7 +82,8 @@ def _base_manifest(path: Path, label: str, limit: int) -> dict[str, Any]:
     m = _load(path, name)
     ok = (m.get("label") == label and m.get("file") == BASE_FILE and type(m.get("suspect")) is bool
           and isinstance(m.get("start_lsn"), str) and LSN.fullmatch(m["start_lsn"])
-          and type(m.get("timeline")) is int and m["timeline"] >= 1)
+          and type(m.get("timeline")) is int and m["timeline"] >= 1
+          and all(isinstance(m[k], str) and LSN.fullmatch(m[k]) for k in ("checkpoint_lsn", "end_lsn") if k in m))
     if not ok:
         raise BackupError(f"{name}: поля опису не сходяться")
     _common(m, name, limit)
@@ -97,7 +98,7 @@ def _base_manifest(path: Path, label: str, limit: int) -> dict[str, Any]:
         raise BackupError(f"{name}: поля опису не сходяться")
     # лише відомі поля: читачі (read_base_manifests, відновлення) не повинні спотикатись об чуже
     keep = ("label", "file", "created", "finished", "suspect", "problem", "wal_only", "sha256", "size", "recipient", "start_lsn",
-            "timeline", "last_wal", "audit_rows", "audit_head")
+            "timeline", "last_wal", "checkpoint_lsn", "end_lsn", "audit_rows", "audit_head")
     return {k: m[k] for k in keep if k in m}
 
 
