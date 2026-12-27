@@ -733,9 +733,20 @@ def test_slow_websocket_client_is_dropped_and_does_not_stall_others(monkeypatch)
 
     rt, fast, slow = Rt(), Fast(), Slow()
     rt.clients = {slow: "t", fast: "t"}
-    t0 = time.monotonic()
-    asyncio.run(scanning.broadcast(rt, Acc(), {"x": 1}))
-    assert time.monotonic() - t0 < 2 and fast.sent == [{"x": 1}]
+    rt.sends = {}
+
+    async def exercise():
+        t0 = time.monotonic()
+        await scanning.broadcast(rt, Acc(), {"x": 1})
+        elapsed = time.monotonic() - t0
+        print(f"broadcast {elapsed:.4f}s")
+        assert elapsed < 0.15 and fast.sent == [{"x": 1}]
+        await scanning.broadcast(rt, Acc(), {"x": 2})
+        assert fast.sent[-1] == {"x": 2}
+        await asyncio.sleep(0.3)
+        assert not rt.sends
+
+    asyncio.run(exercise())
     assert slow not in rt.clients and fast in rt.clients
 
 
