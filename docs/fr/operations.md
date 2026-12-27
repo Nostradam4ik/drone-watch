@@ -148,6 +148,7 @@ secours voit le flux directement. Le moteur accepte chaque événement deux fois
 alertes en trop, vérifié par `tests/test_dual_broker.py`), mais les deux brokers doivent recevoir les **mêmes** mesures : un
 capteur publie une mesure vers deux brokers au lieu d'en faire deux indépendantes. L'émulateur (`--mqtt`) n'envoie qu'à un
 broker : deux processus produiraient des bruits différents sous un même `sensor_id` et ne permettent pas de tester les doublons.
+Si l’envoi HTTP ou MQTT échoue pour un capteur, l’émulateur essaie les autres capteurs du balayage. Une réponse HTTP 401 arrête l’émulateur pour permettre la correction de la clé.
 
 Étapes complètes : [guide du cluster HA](../../deploy/ha-cluster/README.fr.md). Il n'a été testé que sur une seule machine,
 pas sur de vrais serveurs.
