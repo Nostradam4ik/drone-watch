@@ -35,6 +35,7 @@ from dronewatch.fusion.motion import maneuver_targets, ring_wing_targets
 from dronewatch.fusion.sim import Target, bird_targets, default_sensors, default_targets, simulate, swarm_targets
 from dronewatch.service import config
 from dronewatch.service.engine import Engine, Zone, math_to_compass
+from dronewatch.service.terrain import Terrain
 
 BASE_TS = 1_760_000_000.0   # початок епохи для записів із симулятора
 
@@ -181,6 +182,8 @@ def replay(engine: Engine, clock: _Clock, events: list[dict[str, Any]], truth: T
         scorer.step(t, live, truth.at(t) if truth is not None else {}, alarms=[a["track_id"] for a in alerts],
                     truth_present=truth is not None)
     out = scorer.summary()
+    out["terrain"] = engine.ground is not None
+    out["terrain_error"] = engine.terrain_error
     out["events"] = {"in_file": len(events), "accepted": engine.stats["events_in"], "heartbeats": engine.stats["heartbeats"],
                      "rejected": engine.stats["events_rejected"], "dropped": engine.stats["events_dropped"]}
     out["duration_s"] = round(last * scan_dt, 1)
@@ -192,10 +195,17 @@ def engine_for(sensors: list[Sensor], clock: _Clock, *, scan_dt: float, cfg: con
     він є. Без конфігу зона одна, на все покриття датчиків: тривогою стає кожна ціль, що пройшла фільтри тривоги (верхня межа)."""
     if cfg is None:
         return Engine(sensors, [Zone("покриття", reach_m(sensors), "WARNING")], db_path=":memory:", scan_dt=scan_dt, clock=clock)
+    origin = (cfg.origin.lat, cfg.origin.lon)
+    terrain, terrain_error = None, None
+    if cfg.mode == "live" and Path(cfg.map.dem).is_file():
+        try:
+            terrain = Terrain.load(Path(cfg.map.dem), origin)
+        except Exception as exc:
+            terrain_error = f"{cfg.map.dem}: {exc}"
     return Engine(sensors, config.build_zones(cfg), db_path=":memory:", scan_dt=scan_dt, min_age_s=cfg.alerts.min_age_s,
                   require_radar=cfg.alerts.require_radar_in_cover, max_coast=cfg.alerts.max_coast_scans,
                   sensor_timeout_s=cfg.sensor_timeout_s, max_events_per_sensor=cfg.max_events_per_sensor_scan,
-                  max_tracks=cfg.max_tracks, origin=(cfg.origin.lat, cfg.origin.lon), clock=clock)
+                  max_tracks=cfg.max_tracks, origin=origin, clock=clock, terrain=terrain, terrain_error=terrain_error)
 
 
 def evaluate_files(events: list[dict[str, Any]], truth: TruthSet | None, *, sensors: list[Sensor], cfg: config.Config | None = None,
@@ -212,6 +222,8 @@ def format_report(r: dict[str, Any]) -> str:
     ev = r["events"]
     lines = [f"Запис: {ev['in_file']} рядків (прийнято подій {ev['accepted']}, heartbeat {ev['heartbeats']}), "
              f"{r['scans']} сканів, {r['duration_s']} с"]
+    if r.get("terrain_error"):
+        lines.append(f"УВАГА: рельєф не враховано: {r['terrain_error']}")
     if ev["rejected"] or ev["dropped"]:
         lines.append(f"УВАГА: відхилено {ev['rejected']}, відкинуто стелею {ev['dropped']} подій (невідомий датчик, невалідні поля?)")
     lines.append(f"Треки: усього {r['tracks_total']}, разом максимум {r['tracks_peak']}, "
