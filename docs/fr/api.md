@@ -90,7 +90,10 @@ Le moteur garde en mémoire un tampon circulaire d'images (une tous les `step_s`
 vitesse, niveau, appartenance). Quand une alerte se déclenche, l'instantané des `before_s` secondes est écrit aussitôt dans la
 table `incident_replays` (pour qu'une panne ne le fasse pas perdre), puis `after_s` secondes sont ajoutées ; la disposition des
 capteurs et les zones sont enregistrées avec les images. Rien n'est écrit en période calme. Chaque enregistrement est borné
-(images, 100 cibles au plus par image) et ceux de plus de `retention_days` jours sont supprimés. Un échec d'écriture est
+(images, 100 cibles au plus par image) et ceux de plus de `retention_days` jours sont supprimés. L'ensemble des enregistrements
+occupe au plus `max_mb` : au-delà, les plus anciens sont supprimés plus tôt, quelle que soit la décision sur leur alerte, et le
+journal du service le signale une fois. Les alertes, les décisions et le journal d'audit ne sont jamais supprimés. Un fichier
+SQLite ne rétrécit pas, mais la place libérée est réutilisée. Un échec d'écriture est
 seulement journalisé : le pistage n'en souffre pas. Les incidents antérieurs à cette fonction n'ont pas d'enregistrement.
 
 ```yaml
@@ -100,6 +103,7 @@ replay:
   after_s: 60
   step_s: 1.0
   retention_days: 30
+  max_mb: 5000
 ```
 
 ## Sons d'alarme et écran figé

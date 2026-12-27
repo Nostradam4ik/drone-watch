@@ -140,7 +140,8 @@ démarre pas (fail-closed). Une panne en cours d'exécution n'arrête pas le bal
 au retour de la base, les actions de l'opérateur reçoivent 503, et `/api/health` indique `storage.ok`. Le schéma est créé sous
 `dw_owner` (`dronewatch-db-migrate --dsn ... --init` ; droits de `dw_app` : `deploy/ha-cluster/postgres-roles.sql`). Pour migrer
 un journal depuis un fichier : `dronewatch-db-migrate --dsn ... --from incidents.db` (la source n'est pas modifiée, la cible doit
-être vide, la chaîne de hachage est vérifiée avant et après).
+être vide, la chaîne de hachage est vérifiée avant et après). Après une mise à jour, relancez `--init` sous `dw_owner` : il ajoute
+les nouveaux index à une base existante. Le service fonctionne aussi sans eux, mais plus lentement.
 
 **Les capteurs publient vers les deux brokers** (un par nœud) : la mort d'un nœud avec son broker ne coupe pas les entrées, et le
 secours voit le flux directement. Le moteur accepte chaque événement deux fois sans dommage (les doublons ne créent ni pistes ni
