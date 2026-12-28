@@ -12,13 +12,16 @@
 
 Sur téléphone, touchez **Détails** pour afficher le nombre de candidats, le total des événements, le temps et le compte connecté. Le niveau des pistes amies apparaît dans une couleur discrète et contrastée.
 
+Les nouvelles alarmes d'un même niveau partagent une seule ligne avec un compteur, et trois messages au plus sont affichés à la
+fois ; la liste des alertes et le son ne changent pas. La fiche cible se place à côté de la cible (au-dessus sur un écran étroit).
+
 ## Journal d'audit
 
 Une table `audit_log` distincte dans la même base que les incidents : qui (nom, rôle), quand, quoi, sur quoi, avec quel résultat
 et depuis quelle adresse. Sont inscrits : `login`, `login_failed`, `login_blocked`, `logout`, `review`, `layout_save`,
 `layout_reset`, `audit_read` (lire le journal est aussi une action) et `denied` (tentative sans le rôle requis). Ne sont pas
 inscrits : mots de passe, jetons de session, contenu des dispositions, questions à l'IA et l'aperçu `POST /api/coverage` (il ne
-change rien). Seul un admin peut le lire : `GET /api/audit` ou l'onglet d'audit du tableau de bord.
+change rien). Seul un admin peut le lire : `GET /api/audit` ou l'onglet d'audit du tableau de bord (le journal s'affiche dès l'ouverture de l'onglet, et chaque ouverture est inscrite).
 
 - **Écrire avant d'agir (fail-closed).** Un changement d'état est d'abord inscrit, puis exécuté. Si l'écriture échoue, pas
   d'action : 503. La décision sur une alerte est écrite dans la même transaction que le changement de statut. Les refus, échecs de

@@ -79,6 +79,7 @@ export function initTabs() {
     if (!visible().some(b => b.dataset.tab === name)) name = "tracks";
     aside.dataset.tab = name;
     bar.querySelectorAll("button").forEach(b => { const on = b.dataset.tab === name; b.setAttribute("aria-selected", String(on)); b.tabIndex = on ? 0 : -1; });
+    document.dispatchEvent(new CustomEvent("dw-tab", { detail: name }));
     if (save) { try { localStorage.setItem("dw-tab", name); } catch (err) { /* вкладка не запамʼятається */ } }
   }
   bar.addEventListener("click", e => { const b = e.target.closest("button[data-tab]"); if (b) show(b.dataset.tab, true); });

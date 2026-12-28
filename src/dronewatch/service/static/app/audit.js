@@ -28,5 +28,5 @@ export function initAudit() {
   const box = document.getElementById("audit-box");
   box.hidden = !can("admin");
   if (box.hidden) return;
-  box.addEventListener("toggle", () => { if (box.open) loadAudit(); });   // оновлюється при кожному відкритті
+  document.addEventListener("dw-tab", e => { if (e.detail === "audit") loadAudit(); });   // оновлюється при кожному відкритті вкладки
 }

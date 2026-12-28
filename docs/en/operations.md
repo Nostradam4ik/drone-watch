@@ -12,13 +12,16 @@
 
 On phones, tap **Details** to show the candidate count, event total, time and signed-in user. Friendly track levels use a muted, high-contrast color.
 
+New alarms of the same level share one pop-up line with a count, and at most three pop-ups are on screen; the alert list and the
+sound are unchanged. The target card stands beside its target (above it on a narrow screen).
+
 ## Audit log
 
 A separate `audit_log` table in the same database as the incidents: who (name, role), when, what, on what, with what result and
 from which address. Recorded: `login`, `login_failed`, `login_blocked`, `logout`, `review`, `layout_save`, `layout_reset`,
 `audit_read` (reading the log is an action too) and `denied` (an attempt without the required role). Not recorded: passwords,
 session tokens, layout bodies, questions to the AI, and the `POST /api/coverage` preview (it changes nothing). Only an admin can
-read it: `GET /api/audit` or the audit tab of the dashboard.
+read it: `GET /api/audit` or the audit tab of the dashboard (the log shows as soon as the tab opens, and each opening is recorded).
 
 - **Record before acting (fail-closed).** A state change is written to the log first, then performed. If the write fails there
   is no action: 503. An alert decision is written in the same transaction as the status change. Refusals, failed sign-ins and

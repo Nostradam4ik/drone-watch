@@ -662,6 +662,43 @@ def test_new_alert_raises_a_toast_but_the_first_frame_does_not(dash):
     expect(toast).to_contain_text("#4")
 
 
+def test_alarm_toasts_of_one_level_share_one_line_with_a_count(dash):
+    dash.push(dash.state())
+    dash.push(dash.state(alerts=[alert(1, 1)]))
+    dash.push(dash.state(alerts=[alert(3, 3), alert(2, 2), alert(1, 1)]))
+    critical = dash.page.locator("#toast .toast.CRITICAL")
+    expect(critical).to_have_count(1)
+    expect(critical).to_contain_text("(ще 2)")
+    dash.push(dash.state(alerts=[alert(4, 4, level="WARNING"), alert(3, 3), alert(2, 2), alert(1, 1)]))
+    expect(dash.page.locator("#toast .toast")).to_have_count(2)   # нижчий рівень не ховає вищий
+
+
+def test_error_toasts_do_not_pile_up_and_never_push_out_an_alarm(dash):
+    dash.push(dash.state())
+    dash.push(dash.state(alerts=[alert(1, 1)]))
+    dash.page.evaluate("""async () => { const {toast} = await import("/static/app/dossier.js");
+        for (let i = 0; i < 6; i++) toast({level: "WARNING", text: "помилка " + i}); }""")
+    toasts = dash.page.locator("#toast .toast")
+    expect(toasts).to_have_count(3)
+    expect(dash.page.locator("#toast .toast.CRITICAL")).to_have_count(1)
+    expect(toasts.last).to_have_text("помилка 5")
+
+
+@pytest.mark.parametrize("east", [-300.0, 0.0, 300.0])
+def test_the_target_card_stands_beside_its_target(dash, east):
+    dash.push(dash.state(tracks=[track(1, x=0.0, y=0.0)]))
+    dash.page.locator("#tbody tr").first.click()
+    card = dash.page.locator(".dossier .maplibregl-popup-content")
+    expect(card).to_be_visible()
+    dash.page.wait_for_timeout(700)
+    dash.push(dash.state(tracks=[track(1, x=east, y=0.0)]))
+    dash.page.wait_for_timeout(1500)   # ціль плавно долітає, картка за нею
+    x = dash.page.evaluate("""async () => { const {S} = await import("/static/app/core.js"); const {toLL} = await import("/static/app/map.js");
+        return S.map.project(toLL(S.state.tracks[0].x, S.state.tracks[0].y)).x + S.map.getContainer().getBoundingClientRect().x; }""")
+    box = card.bounding_box()
+    assert box["x"] >= x + 15 or box["x"] + box["width"] <= x - 15, (x, box)
+
+
 def test_confirm_posts_the_decision_with_the_typed_note(dash):
     sent: list[dict[str, Any]] = []
 
@@ -1008,7 +1045,6 @@ def test_admin_sees_audit_tab_with_integrity_ok(dash_as):
     expect(d.page.locator("#ai-form")).to_be_visible()
     tab(d.page, "audit")
     expect(d.page.locator("#audit-box")).to_be_visible()
-    d.page.locator("#audit-box summary").click()
     expect(d.page.locator("#audit-body tr", has_text="login").first).to_be_visible()
     expect(d.page.locator("#audit-integrity")).to_have_text("цілий на момент старту")
     assert not d.errors, d.errors
@@ -1024,7 +1060,6 @@ def test_audit_rows_are_rendered_as_text(dash_as, server):
     assert status == 403
     d = dash_as("admin")
     tab(d.page, "audit")
-    d.page.locator("#audit-box summary").click()
     row = d.page.locator("#audit-body tr", has_text="denied").first
     expect(row).to_contain_text(evil)
     assert d.page.locator("#audit-body img").count() == 0
@@ -1641,7 +1676,7 @@ def test_toasts_never_cover_the_open_target_card(dash, east):
     dash.page.wait_for_timeout(700)   # карта могла зсунутись, щоб картка вмістилась
     moved = [track(1, x=east, y=0.0)]   # ціль летить далі: картка їде за нею по карті
     dash.push(dash.state(tracks=moved))
-    dash.push(dash.state(tracks=moved, alerts=[alert(60, 1), alert(61, 2)]))
+    dash.push(dash.state(tracks=moved, alerts=[alert(60, 1), alert(61, 2, level="WARNING")]))
     toasts = dash.page.locator("#toast .toast")
     expect(toasts).to_have_count(2)
     box, area = card.bounding_box(), dash.page.locator("#mapwrap").bounding_box()

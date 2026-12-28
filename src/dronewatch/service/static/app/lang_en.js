@@ -175,6 +175,7 @@ export const EN = {
   "alert.gone": "the target is no longer tracked",
   "toast.critical": "THREAT: target #{id} — {zone}",
   "toast.warning": "Warning: target #{id} — {zone}",
+  "toast.more": "({n} more)",
   "toast.lost": "Target #{id}: {why}",
   "lost.row_tip": "Show the search area on the map",
   "lost.target": "target",
