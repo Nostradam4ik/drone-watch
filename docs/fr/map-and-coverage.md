@@ -64,11 +64,18 @@ Quand le fichier des bâtiments (`map.buildings`) est chargé, les drones simul�
 qui est sous eux : ils ne traversent pas les bâtiments, et un piqué se termine sur le toit. Le sol de la démo est plat, la hauteur
 du toit est donc mesurée à partir de zéro. Sans le fichier, les vols restent inchangés.
 
+## Carte épurée
+
+Seules les cibles hostiles, en piqué ou sélectionnées portent leur modèle et leur altitude ; les autres n'affichent que leur
+numéro (et `?` quand l'altitude n'est pas crédible). Les libellés des zones, des portées et des capteurs s'effacent devant
+ceux des cibles, sauf pour un capteur dont le contact est perdu : son libellé n'est jamais masqué.
+
 ## Couverture de la zone tampon
 
-La zone tampon est toujours colorée selon la couverture, en mode démo comme en mode réel (`GET /api/coverage` pour les capteurs
-actuels, `POST` pour une disposition en cours de déplacement dans l'éditeur ; calcul côté serveur ; désactivable par une case
-dans la légende) :
+La couverture reste masquée tant qu'on ne la demande pas : le bouton **Couverture** sur la carte l'affiche, et le navigateur
+retient ce choix. Pendant le placement des capteurs, elle est toujours visible. Elle fonctionne en mode démo comme en mode
+réel (`GET /api/coverage` pour les capteurs actuels, `POST` pour une disposition en cours de déplacement dans l'éditeur ;
+calcul côté serveur) :
 
 | Classe | Signification |
 |---|---|

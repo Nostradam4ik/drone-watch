@@ -86,7 +86,8 @@ function clearCoverage() {
 }
 
 export function scheduleCoverage() {
-  if (!document.getElementById("cov-on").checked || !S.cfg || S.replay) return;
+  // у редакторі покриття видно завжди: розставляти датчики наосліп не можна
+  if (!(document.getElementById("cov-on").checked || S.editing) || !S.cfg || S.replay) return;
   const sig = covSignature();
   // sig === covPending: такий самий запит уже летить. Без цього кожен кадр стану слав новий, і відповідь, повільніша за паузу
   // між кадрами, щоразу ставала застарілою
@@ -340,16 +341,23 @@ document.getElementById("catalog-body").addEventListener("dragstart", e => {
     try { localStorage.setItem("legend-open", collapsed ? "0" : "1"); } catch { /* не критично */ }
   });
 })();
-document.getElementById("cov-on").addEventListener("change", () => { clearCoverage(); scheduleCoverage(); });
-document.getElementById("cov-size").addEventListener("change", () => {
-  document.getElementById("cov-on").checked = true; clearCoverage(); scheduleCoverage();
-});
+// Покриття за замовчуванням вимкнене: спокійна карта. Вибір оператора памʼятається
+function setCoverage(on) {
+  document.getElementById("cov-on").checked = on;
+  document.getElementById("cov-toggle").setAttribute("aria-pressed", String(on));
+  try { localStorage.setItem("dw-coverage", on ? "on" : "off"); } catch { /* не критично */ }
+  clearCoverage(); scheduleCoverage();
+}
+try { if (localStorage.getItem("dw-coverage") === "on") setCoverage(true); } catch { /* сховище недоступне: лишаємо вимкненим */ }
+document.getElementById("cov-toggle").addEventListener("click", () => setCoverage(!document.getElementById("cov-on").checked));
+document.getElementById("cov-on").addEventListener("change", e => setCoverage(e.target.checked));
+document.getElementById("cov-size").addEventListener("change", () => setCoverage(true));
 for (const id of ["cov-floor", "cov-acc", "cov-trees"]) document.getElementById(id).addEventListener("change", e => {
-  if (e.target.checked) document.getElementById("cov-on").checked = true;   // галочки міняють той самий шар підсвітки
   // висоти й точність показують різне в тих самих клітинках: одночасно лише одне
   if (e.target.checked && id === "cov-floor") document.getElementById("cov-acc").checked = false;
   if (e.target.checked && id === "cov-acc") document.getElementById("cov-floor").checked = false;
-  clearCoverage(); scheduleCoverage();
+  if (e.target.checked) setCoverage(true);   // галочки міняють той самий шар підсвітки
+  else { clearCoverage(); scheduleCoverage(); }
 });
 document.getElementById("palette").addEventListener("click", e => {
   const b = e.target.closest("button[data-tool]"); if (!b) return;
