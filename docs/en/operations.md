@@ -333,8 +333,8 @@ under a known name is a failure. Retention is by age since received (14 days by 
 older than that are removed except the two newest good ones, together with the WAL only they needed. Nothing is removed in a pull that had any problem, was partial, or whose newest base copy does not pass the check (fresh, WAL
 without gaps since it started): the last usable recovery point must not go together with the old ones. Two pulls into one
 directory cannot run together (a lock). There is no yearly
-tail for these, because a monthly base copy would need a year of WAL. Keep it at least as long as the backup machine keeps its
-base copies (14 by default), or the older WAL is fetched again on every pull. `dronewatch-backup check --pulled` then also
+tail for these, because a monthly base copy would need a year of WAL. What was removed here for age, and WAL older than every good
+base copy kept here, is not fetched again even if the backup machine still holds it. `dronewatch-backup check --pulled` then also
 requires a fresh good base copy, fresh WAL and no gaps since that copy started. The directory has the same layout as on the
 backup machine, so the restore is the usual `dronewatch-backup pitr-restore --out /backups ...` with your private key.
 
@@ -484,6 +484,41 @@ most of the ID switches. **Without a radar** (RF and acoustic only) the same sce
 drone has no track within 60 m, worst for the fastest one. Not modelled: terminal dives of loitering munitions, wind that
 changes ground speed for a whole flight, climbs and descents in manoeuvres.
 
+### Drones flying close together
+
+Two tracks closer than 20 m used to be treated as one target seen twice, and the newer one was removed. Now they stay separate if one
+radar gave each of them its own detection in the same look (time stamps within 0.03 s), and for 2 s after that (or 2.25 periods
+of a slow radar). Detections from different radars prove nothing: each has its own error. If the radar stops separating the pair, the
+second track disappears after that time. Simulator result, 8 runs per row, the same recordings before and after:
+
+| scene | missed before, % | missed after, % | ID switches per drone, before | after |
+|---|---|---|---|---|
+| two drones 10 m apart | 48.7 | 10.0 | 4.1 | 4.8 |
+| two drones 20 m apart | 45.8 | 5.1 | 4.1 | 1.1 |
+| five drones 15 m apart | 53.9 | 10.2 | 11.7 | 5.1 |
+| swarm of 20 | 3.2 | 1.3 | 0.7 | 0.3 |
+
+False alarms did not grow in any scene. At 10 m the two tracks still swap numbers often. The simulated radar separates targets at any
+distance; a real one merges echoes closer than its own resolution, and then the system sees one drone. A radar that often
+reports one target twice in the same look can now produce a short-lived second track: with 30 % such doubles one drone had
+5.0 % of its track time in false tracks instead of 3.4 %.
+
+### Slow radar with RF or acoustic sensors
+
+A track the radar does not confirm for 3 s inside its cover is removed. With a radar that looks once in 4 s (`period_s: 4`) and RF or
+acoustic sensors reporting every scan, this removed real tracks between two looks. Now a track the radar has already seen is
+removed only when the next look is overdue (1.25 periods). A track the radar has never seen, such as a false crossing of bearings,
+still goes after 3 s. Radars looking every 2.4 s or more often behave as before. Simulator result, 12 runs per row on
+the same recordings, radar once in 4 s with one RF detector and one microphone:
+
+| scene | missed before, % | after | drones with no alarm, before | after | false alarms, before | after |
+|---|---|---|---|---|---|---|
+| swarm of 8 | 63.3 | 7.5 | 60 of 96 | 0 of 96 | 30 | 18 |
+| manoeuvring drones | 65.4 | 12.2 | 58 of 96 | 0 of 96 | 28 | 22 |
+| one drone at 50 m/s | 86.0 | 23.8 | 9 of 12 | 0 of 12 | 7 | 8 |
+
+A slow radar still loses time on fast targets: a faster radar is better where the choice exists.
+
 ### Ring-wing FPV drone
 
 In 2026 a quadcopter flying inside a ring-shaped wing appeared at the front. Open sources say little: the construction, serial
@@ -561,6 +596,10 @@ in `config.example.yaml`). A normal swarm never hits them.
 **Measure a scan on the target hardware** before raising the caps: `dronewatch-bench --config deploy/config.yaml` runs the worst
 flood (random detections from every sensor, three times the cap) and says whether a scan fits within `scan_dt` (exit code 1 if
 not). `dronewatch-bench --sweep` prints scan time against the caps.
+
+**Container logs.** Every service in the compose files keeps at most 5 log files of 10 MB (`json-file` driver), so a noisy container
+cannot fill the disk. Older lines are lost: if you must keep logs longer, ship them to another machine. The limit applies to
+containers created after the update: run `docker compose up -d` with the new files, a plain restart keeps the old setting.
 
 ## AI operator assistant
 

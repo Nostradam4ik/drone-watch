@@ -23,6 +23,26 @@ def test_backup_label_is_parsed():
     assert basebackup.parse_backup_label(LABEL_TEXT) == ("0/D000028", 1)
 
 
+def pg_manifest(tmp_path: Path, content: object) -> Path:
+    path = tmp_path / "backup_manifest"
+    path.write_text(content if isinstance(content, str) else json.dumps(content), encoding="utf-8")
+    return path
+
+
+def test_the_checkpoint_and_the_exact_end_are_kept_for_the_switch_check(tmp_path):
+    ranges = {"WAL-Ranges": [{"Timeline": 1, "Start-LSN": "0/D000028", "End-LSN": "0/D000100"}]}
+    assert basebackup.recovery_bounds(LABEL_TEXT, pg_manifest(tmp_path, ranges), 1) == {
+        "checkpoint_lsn": "0/D000060", "end_lsn": "0/D000100"}
+
+
+@pytest.mark.parametrize("content", ["", "[]", "{}", {"WAL-Ranges": 5}, {"WAL-Ranges": [5]}, {"WAL-Ranges": []},
+                                     {"WAL-Ranges": [{"Timeline": 2, "End-LSN": "0/D000100"}]},
+                                     {"WAL-Ranges": [{"Timeline": 1, "End-LSN": "zzz"}]}])
+def test_an_unknown_end_is_left_out_not_guessed(tmp_path, content):
+    assert basebackup.recovery_bounds(LABEL_TEXT, pg_manifest(tmp_path, content), 1) == {"checkpoint_lsn": "0/D000060"}
+    assert basebackup.recovery_bounds("LABEL: x\n", tmp_path / "missing", 1) == {}
+
+
 def test_backup_label_without_a_start_is_refused():
     with pytest.raises(BackupError):
         basebackup.parse_backup_label("LABEL: x\n")
@@ -180,6 +200,14 @@ def test_restore_writes_a_hardened_directory_with_recovery_settings(archive):
     auto = (into / "postgresql.auto.conf").read_text()
     assert "recovery_target_time" in auto and "recovery_target_action = 'promote'" in auto and "restore-wal.sh %f %p" in auto
     assert "evil" not in auto
+
+
+def test_restore_target_keeps_its_fraction_of_a_second(archive):
+    """Без дробу мить опинилась би РАНІШЕ за кінець базової копії, і PostgreSQL відмовив би наприкінці відновлення."""
+    archive.make_base("20261201T000000000Z", archive.now - 3600)
+    into = archive.tmp / "restored"
+    basebackup.pitr_restore(archive.out, at(archive.now - 60).replace(microsecond=250000), archive.key, into)
+    assert ".250000+00'" in (into / "postgresql.auto.conf").read_text()
 
 
 def test_restore_command_decrypts_a_segment_and_misses_cleanly(archive):

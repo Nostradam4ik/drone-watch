@@ -169,7 +169,9 @@ the segment sequence has a hole, or a file is damaged. The `backup` container al
 (`BACKUP_MAX_AGE_H`) and good. After a hole, take a new base backup: moments after the hole cannot be reached from older ones.
 Once a good base backup starts past the hole, the check passes again and only warns about it. After failovers the check
 follows the recovery path through every timeline, so segments the old leader wrote past a switch do not hide a hole (unless the
-latest switch was archived by an older version). With `BACKUP_WAL=1` the heartbeat is
+latest switch was archived by an older version). A base backup taken from an old leader after the switch cannot reach the new
+timeline: the check fails and asks for a new base backup from the current leader. For base backups made by an older version the exact end is unknown, so one
+that ended in the very segment of the switch may pass unnoticed. With `BACKUP_WAL=1` the heartbeat is
 sent only when both the dump and the base backup of one scheduled cycle succeed.
 
 **What a restart can lose.** The cluster considers a segment delivered as soon as the receiver has it, before it is encrypted to
@@ -233,7 +235,7 @@ not on real servers.
 4. **On the second machine**, in `deploy/ha-cluster/backup/.env`: `PULL_SOURCE` (`dwexport@10.10.0.4:`), `PULL_SSH_KEY`,
    `PULL_KNOWN_HOSTS` (the two file paths); optionally `PULL_SSH_PORT` (2222, same as `EXPORT_PORT`), `PULL_INTERVAL_S`
    (3600), `PULL_KEEP_DAYS` (30), `PULL_MAX_AGE_H` (26), `PULL_PITR` (0; set 1 to also pull `wal/` and `base/`) and
-   `PULL_PITR_KEEP_DAYS` (14; not less than the backup machine keeps). Then:
+   `PULL_PITR_KEEP_DAYS` (14). Then:
    `docker compose -f docker-compose.pull.yml --env-file .env up -d --build`. The log shows an `OK:` line.
 
 **Notifications**, all optional, `http(s)` URLs in `.env`: on the backup machine `BACKUP_NOTIFY_URL` and

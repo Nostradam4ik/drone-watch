@@ -351,8 +351,8 @@ sauvegarde est perdue. Mêmes règles : rien n'est accepté sans correspondre à
 WAL dont elles seules avaient besoin. Rien n'est supprimé lors d'un tirage qui a eu un problème, qui était partiel, ou dont la copie de base la plus récente ne passe
 pas le contrôle (récente, WAL sans trou depuis son début) : le dernier point de restauration utilisable ne doit pas partir avec
 les anciens. Deux tirages dans le même dossier ne tournent pas ensemble (verrou). Pas de « queue » annuelle ici, car une copie de base mensuelle exigerait un an de WAL.
-Gardez au moins la durée de la machine de sauvegarde (14 copies de base par défaut), sinon le WAL plus ancien est
-retéléchargé à chaque tirage. `dronewatch-backup check --pulled` exige alors aussi une bonne copie de base récente, du WAL
+Ce qui a été supprimé ici pour son âge, et le WAL antérieur à toutes les bonnes copies de base gardées ici, n'est pas
+retéléchargé, même si la machine de sauvegarde le possède encore. `dronewatch-backup check --pulled` exige alors aussi une bonne copie de base récente, du WAL
 récent et aucun trou depuis le début de cette copie. Le dossier a la même disposition que sur la machine de sauvegarde : la
 restauration est la commande habituelle `dronewatch-backup pitr-restore --out /backups ...` avec votre clé privée.
 
@@ -518,6 +518,43 @@ peut voler, causaient la plupart des changements d'identifiant. **Sans radar** (
 suivi : 77 à 95 % du temps un drone n'a aucune piste à moins de 60 m, le pire pour le plus rapide. Non modélisés : les piqués
 terminaux des munitions rôdeuses, un vent qui change la vitesse sol sur tout le vol, les montées et descentes en manœuvre.
 
+### Drones volant côte à côte
+
+Deux pistes à moins de 20 m étaient prises pour une seule cible vue deux fois, et la plus récente était supprimée. Elles restent
+maintenant séparées si un même radar a donné à chacune sa propre détection dans le même balayage (horodatages à 0,03 s près), et
+pendant 2 s ensuite (ou 2,25 périodes d'un radar lent). Des détections de radars différents ne prouvent rien : chacun a son erreur. Si
+le radar ne sépare plus la paire, la seconde piste disparaît après ce délai. Résultat en simulation, 8 essais par ligne, mêmes
+enregistrements avant et après :
+
+| scène | manqué avant, % | manqué après, % | changements d'ID par drone, avant | après |
+|---|---|---|---|---|
+| deux drones à 10 m | 48,7 | 10,0 | 4,1 | 4,8 |
+| deux drones à 20 m | 45,8 | 5,1 | 4,1 | 1,1 |
+| cinq drones espacés de 15 m | 53,9 | 10,2 | 11,7 | 5,1 |
+| essaim de 20 | 3,2 | 1,3 | 0,7 | 0,3 |
+
+Les fausses alertes n'ont augmenté dans aucune scène. À 10 m, les deux pistes échangent encore souvent leurs numéros. Le radar simulé
+sépare les cibles à toute distance ; un vrai radar confond les échos plus proches que sa résolution, et le système voit alors un seul
+drone. Un radar qui signale souvent la même cible deux fois dans un balayage peut maintenant créer une seconde piste brève : avec 30 %
+de tels doublons, un drone seul avait 5,0 % de temps de piste en fausses pistes au lieu de 3,4 %.
+
+### Radar lent avec capteurs RF ou acoustiques
+
+Une piste que le radar ne confirme pas pendant 3 s dans sa couverture est supprimée. Avec un radar qui balaie une fois en 4 s
+(`period_s: 4`) et des capteurs RF ou acoustiques actifs à chaque cycle, de vraies pistes étaient ainsi supprimées entre deux
+balayages. Désormais, une piste déjà vue par le radar n'est supprimée que lorsque le balayage suivant est en retard (1,25 période).
+Une piste jamais vue par le radar, comme un faux croisement de relèvements, disparaît toujours après 3 s. Rien ne change pour les radars
+qui balaient au moins toutes les 2,4 s. Résultat en simulation, 12 essais par ligne sur les mêmes enregistrements, radar
+une fois en 4 s avec un détecteur RF et un microphone :
+
+| scène | manqué avant, % | après | drones sans alerte, avant | après | fausses alertes, avant | après |
+|---|---|---|---|---|---|---|
+| essaim de 8 | 63,3 | 7,5 | 60 sur 96 | 0 sur 96 | 30 | 18 |
+| drones en manœuvre | 65,4 | 12,2 | 58 sur 96 | 0 sur 96 | 28 | 22 |
+| un drone à 50 m/s | 86,0 | 23,8 | 9 sur 12 | 0 sur 12 | 7 | 8 |
+
+Un radar lent perd tout de même du temps sur les cibles rapides : un radar plus rapide est préférable quand le choix existe.
+
 ### Drone FPV à aile annulaire
 
 En 2026, un quadricoptère volant à l'intérieur d'une aile en anneau est apparu sur le front. Les sources ouvertes en disent peu :
@@ -599,6 +636,11 @@ calculés une fois par couple piste-capteur, et toute la ligne de coûts en une 
 **Mesurez un balayage sur le matériel cible** avant de relever les plafonds : `dronewatch-bench --config deploy/config.yaml`
 exécute le pire afflux (détections aléatoires de tous les capteurs, au triple du plafond) et indique si le balayage tient dans
 `scan_dt` (code de sortie 1 sinon). `dronewatch-bench --sweep` affiche la durée du balayage selon les plafonds.
+
+**Journaux des conteneurs.** Chaque service des fichiers compose garde au plus 5 fichiers de journal de 10 Mo (pilote `json-file`) :
+un conteneur bavard ne peut donc pas remplir le disque. Les lignes plus anciennes sont perdues : pour les garder plus longtemps,
+envoyez-les vers une autre machine. La limite vaut pour les conteneurs créés après la mise à jour : lancez `docker compose up -d`
+avec les nouveaux fichiers, un simple redémarrage garde l'ancien réglage.
 
 ## Assistant IA de l'opérateur
 
