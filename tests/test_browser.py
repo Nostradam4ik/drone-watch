@@ -368,13 +368,42 @@ def test_phone_header_keeps_the_map_in_view(dash):
     height = page.locator("header").bounding_box()["height"]
     print(f"phone header {height}px")
     assert height <= 125
-    for selector in ("#conn", "#sens", "#lang", "#sound", "#logout"):
+    for selector in ("#conn", "#sens", "#sound"):   # стан звуку має бути видно завжди
         expect(page.locator(selector)).to_be_visible()
-    expect(page.locator("#s-ev")).to_be_hidden()
+    for selector in ("#s-ev", "#lang", "#logout"):
+        expect(page.locator(selector)).to_be_hidden()
     page.locator("#header-details").click()
-    expect(page.locator("#s-ev")).to_be_visible()
+    for selector in ("#s-ev", "#lang", "#logout"):
+        expect(page.locator(selector)).to_be_visible()
     page.locator("#header-details").click()
     expect(page.locator("#s-ev")).to_be_hidden()
+
+
+def test_phone_shows_two_alerts_under_the_map(dash):
+    page = dash.page
+    page.set_viewport_size({"width": 390, "height": 844})
+    dash.push(dash.state(alerts=[alert(i, i) for i in (1, 2, 3)], tracks=[track(i) for i in range(1, 9)]))
+    second = page.locator("#alerts .alert").nth(1)
+    expect(second).to_be_visible()
+    box, lst = second.bounding_box(), page.locator("#alerts").bounding_box()
+    assert box["y"] + box["height"] <= lst["y"] + lst["height"], (box, lst)   # список прокручується: не лише "на екрані", а видно цілком
+    assert page.locator("#mapwrap").bounding_box()["height"] <= 844 * 0.36
+
+
+def test_phone_controls_are_big_enough_for_a_finger(dash):
+    page = dash.page
+    page.set_viewport_size({"width": 390, "height": 844})
+    dash.push(dash.state(tracks=[track(1)], alerts=[alert(1, 1)]))
+    expect(page.locator("#alerts .alert").first).to_be_visible()
+    small = """() => [...document.querySelectorAll("button, select, summary")]
+        .filter(e => e.offsetParent && !e.classList.contains("maplibregl-ctrl-attrib-button"))
+        .filter(e => { const r = e.getBoundingClientRect(); return r.height && r.height < 43.5; })
+        .map(e => (e.id || e.className || e.textContent.trim()) + " " + Math.round(e.getBoundingClientRect().height))"""
+    assert page.evaluate(small) == []
+    page.locator("#header-details").click()
+    page.locator("#legend-toggle").click()
+    assert page.evaluate(small) == []
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
 
 def test_negative_altitude_is_flagged_on_map_and_table(dash):
