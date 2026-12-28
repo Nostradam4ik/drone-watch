@@ -593,6 +593,15 @@ class Tracker:
             return True
         return r.period > 0 and t - self.last_heard.get(r.name, -math.inf) <= 1.5 * r.period
 
+    @staticmethod
+    def _look_overdue(r: Sensor, tr: Track, t: float) -> bool:
+        """Чи мав радар r уже побачити цей трек знову. Між оглядами повільного радара (period) тиша нічого не доводить, хоч
+        пеленги й оновлюють трек щоскану (тому _waiting тут не допомагає), і лічильник пропусків доходив до межі ще до огляду.
+        Лічильник росте як завжди, тож для радара до 2,4 с це нічого не змінює: довша поблажка додавала хибних тривог.
+        Трек, якого радар не бачив ніколи, поблажки не має:
+        це може бути хибний перетин пеленгів, і він гине так само швидко, як за радара на кожен скан."""
+        return t - tr.kinds["radar"] > 1.25 * r.period + 1e-6 or r.period <= 0
+
     def _lifecycle(self, t: float, dt: float) -> None:
         alive = []
         for tr in self.tracks:
@@ -608,7 +617,8 @@ class Tracker:
             elif any(self._radar_on_air(r, t) for r in cover_radars):
                 tr.radar_miss += 1  # радар на звʼязку й цілі не бачить
             # інакше радар цілком мовчав у цьому скані: лічильник заморожено, трек не вбиваємо
-            if tr.radar_miss >= RADAR_MISS_LIMIT:
+            # судить лише радар на звʼязку: без нього прострочений огляд нічого не каже про ціль
+            if tr.radar_miss >= RADAR_MISS_LIMIT and any(self._radar_on_air(r, t) and self._look_overdue(r, tr, t) for r in cover_radars):
                 continue  # у зоні радара, а той цілі не бачить: це ghost
             tr.misses = 0 if tr.updated else tr.misses + 1
             if tr.state == "TENTATIVE":

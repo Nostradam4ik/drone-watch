@@ -503,6 +503,22 @@ distance; a real one merges echoes closer than its own resolution, and then the 
 reports one target twice in the same look can now produce a short-lived second track: with 30 % such doubles one drone had
 5.0 % of its track time in false tracks instead of 3.4 %.
 
+### Slow radar with RF or acoustic sensors
+
+A track the radar does not confirm for 3 s inside its cover is removed. With a radar that looks once in 4 s (`period_s: 4`) and RF or
+acoustic sensors reporting every scan, this removed real tracks between two looks. Now a track the radar has already seen is
+removed only when the next look is overdue (1.25 periods). A track the radar has never seen, such as a false crossing of bearings,
+still goes after 3 s. Radars looking every 2.4 s or more often behave as before. Simulator result, 12 runs per row on
+the same recordings, radar once in 4 s with one RF detector and one microphone:
+
+| scene | missed before, % | after | drones with no alarm, before | after | false alarms, before | after |
+|---|---|---|---|---|---|---|
+| swarm of 8 | 63.3 | 7.5 | 60 of 96 | 0 of 96 | 30 | 18 |
+| manoeuvring drones | 65.4 | 12.2 | 58 of 96 | 0 of 96 | 28 | 22 |
+| one drone at 50 m/s | 86.0 | 23.8 | 9 of 12 | 0 of 12 | 7 | 8 |
+
+A slow radar still loses time on fast targets: a faster radar is better where the choice exists.
+
 ### Ring-wing FPV drone
 
 In 2026 a quadcopter flying inside a ring-shaped wing appeared at the front. Open sources say little: the construction, serial
