@@ -6,8 +6,14 @@
 # із взаємною автентифікацією або паролем. Порядок розгортання й перевірок: README.md.
 name: dw-${NODE_NAME:?задайте NODE_NAME у .env}
 
+# Журнал кожного контейнера має межу (5 файлів по 10 МБ): без неї балакучий контейнер заповнив би диск
+x-logging: &logging
+  driver: json-file
+  options: {max-size: "10m", max-file: "5"}
+
 services:
   etcd:
+    logging: *logging
     image: quay.io/coreos/etcd:v3.5.37
     restart: unless-stopped
     ports: ["${NODE_IP:?задайте NODE_IP у .env}:2379:2379", "${NODE_IP:?задайте NODE_IP у .env}:2380:2380"]
@@ -34,6 +40,7 @@ services:
       - ${CERTS_DIR:-./certs}:/certs:ro
 
   postgres:
+    logging: *logging
     build: {context: ./patroni}
     image: dw-patroni:16
     restart: unless-stopped
@@ -61,6 +68,7 @@ services:
     depends_on: [etcd]
 
   redis:
+    logging: *logging
     image: redis:8
     restart: unless-stopped
     entrypoint: ["/bin/sh", "/opt/dw/entrypoint.sh"]
@@ -75,6 +83,7 @@ services:
       - ${CERTS_DIR:-./certs}:/certs:ro
 
   sentinel:
+    logging: *logging
     image: redis:8
     restart: unless-stopped
     entrypoint: ["/bin/sh", "/opt/dw/entrypoint.sh"]
@@ -93,6 +102,7 @@ services:
   # Власний брокер вузла: датчики публікують в обидва (A і B), копія сервісу читає свій. passwd і acl створює оператор
   # (mosquitto/acl.example, dronewatch-keygen --mosquitto); вони в .gitignore. Права 0700 і власник mosquitto брокер вимагає сам.
   mosquitto:
+    logging: *logging
     image: eclipse-mosquitto:2
     restart: unless-stopped
     ports: ["${PUBLIC_BIND:?задайте у .env}:8883:8883"]
@@ -116,6 +126,7 @@ services:
       - ${CERTS_DIR:-./certs}/broker.key:/run/broker-src/broker.key:ro
 
   service:
+    logging: *logging
     build: {context: ../.., dockerfile: docker/service.Dockerfile}
     image: dw-service:ha
     restart: unless-stopped

@@ -15,6 +15,7 @@ import argparse
 import gzip
 import math
 import sys
+import zlib
 from pathlib import Path
 from typing import Any
 
@@ -90,23 +91,32 @@ def tile_trees(tile: bytes, z: int, tx: int, ty: int) -> list[tuple[str, np.ndar
 def extract(pmtiles: Path, progress: Any = print) -> dict[str, np.ndarray]:
     try:
         from pmtiles.reader import MmapSource, deserialize_header
-        from pmtiles.tile import Compression
+        from pmtiles.tile import Compression, MagicNumberNotFound, SpecVersionUnsupported
     except ImportError:
         raise SystemExit('потрібна бібліотека pmtiles: pip install -e ".[map]"') from None
     rings: list[np.ndarray] = []
     single = 0
-    with pmtiles.open("rb") as f:
-        get = MmapSource(f)
-        header = deserialize_header(get(0, 127))
-        zmax = header["max_zoom"]
-        gz = header["tile_compression"] == Compression.GZIP
-        for (z, x, y), e in _entries(get, header):
-            if z != zmax:
-                continue
-            raw = get(header["tile_data_offset"] + e.offset, e.length)
-            for kind, ring in tile_trees(gzip.decompress(raw) if gz else raw, z, x, y):
-                rings.append(ring)
-                single += kind == "tree"
+    part = directory = "заголовок або каталог"
+    try:
+        with pmtiles.open("rb") as f:
+            get = MmapSource(f)
+            header = deserialize_header(get(0, 127))
+            zmax = header["max_zoom"]
+            gz = header["tile_compression"] == Compression.GZIP
+            for (z, x, y), e in _entries(get, header):
+                if z != zmax:
+                    continue
+                part = f"тайл {z}/{x}/{y}"
+                raw = get(header["tile_data_offset"] + e.offset, e.length)
+                if len(raw) != e.length:
+                    raise EOFError
+                for kind, ring in tile_trees(gzip.decompress(raw) if gz else raw, z, x, y):
+                    rings.append(ring)
+                    single += kind == "tree"
+                part = directory
+    except (MagicNumberNotFound, SpecVersionUnsupported, ValueError, IndexError, EOFError, OSError, zlib.error,
+            ArithmeticError, RecursionError):
+        raise SystemExit(f"не вдалося прочитати PMTiles: {pmtiles} ({part})") from None
     if not rings:
         raise SystemExit("у файлі карти немає ні дерев, ні лісу")
     progress(f"окремих дерев: {single}, контурів лісу: {len(rings) - single}; висоти в карті немає, її задає map.tree_height_m")

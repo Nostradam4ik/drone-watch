@@ -167,3 +167,29 @@ def test_thousands_of_single_trees_are_stamped_at_once_with_the_same_result(tmp_
     got = trees.window(box)[0]
     assert (expected > 0).sum() > 1500 and np.array_equal(got, expected)
     assert not calls
+
+
+@pytest.mark.parametrize("damage", ["empty", "header", "directory", "tile"])
+def test_damaged_tree_map_reports_the_file_and_preserves_output(tmp_path, damage):
+    pytest.importorskip("pmtiles")
+    from pmtiles.tile import Compression, TileType
+    from pmtiles.writer import Writer
+
+    from dronewatch.service import trees_build
+
+    path, out = tmp_path / "broken.pmtiles", tmp_path / "trees.npz"
+    out.write_bytes(b"previous")
+    if damage in ("empty", "header"):
+        path.write_bytes(b"" if damage == "empty" else b"PMTiles")
+    else:
+        with path.open("wb") as stream:
+            writer = Writer(stream)
+            writer.write_tile(0, b"bad gzip")
+            writer.finalize({"tile_type": TileType.MVT, "tile_compression": Compression.GZIP}, {})
+        if damage == "directory":
+            path.write_bytes(path.read_bytes()[:130])
+    with pytest.raises(SystemExit, match=r"PMTiles.*broken\.pmtiles") as failure:
+        trees_build.main(["--pmtiles", str(path), "--out", str(out)])
+    if damage == "tile":
+        assert "0/0/0" in str(failure.value)
+    assert out.read_bytes() == b"previous"

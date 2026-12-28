@@ -3,8 +3,14 @@
 #   docker compose -f docker-compose.pull.yml --env-file .env up -d --build
 name: dw-pull
 
+# Журнал кожного контейнера має межу (5 файлів по 10 МБ): без неї балакучий контейнер заповнив би диск
+x-logging: &logging
+  driver: json-file
+  options: {max-size: "10m", max-file: "5"}
+
 services:
   pull:
+    logging: *logging
     build: {context: ../../.., dockerfile: deploy/ha-cluster/backup/Dockerfile}
     image: dw-backup:16
     entrypoint: ["/opt/dw/pull-entrypoint.sh"]
