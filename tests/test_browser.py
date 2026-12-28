@@ -671,6 +671,7 @@ def test_confirm_posts_the_decision_with_the_typed_note(dash):
     dash.page.route("**/api/incidents/*/review", review)
     dash.push(dash.state(tracks=[track(1)], alerts=[alert(21, 1)]))
     card = dash.page.locator('.rv[data-id="21"]')
+    open_details(dash.page, 21)
     card.locator("input[data-note]").fill("птах, не дрон")
     card.locator('button[data-review="dismissed"]').click()
     deadline = time.time() + 5
@@ -690,6 +691,7 @@ def test_failed_review_shows_a_warning_toast(dash):
 def test_comment_draft_and_focus_survive_a_new_alert(dash):
     dash.push(dash.state(alerts=[alert(40, 1)]))
     note = dash.page.locator('.rv[data-id="40"] input[data-note]')
+    open_details(dash.page, 40)
     note.click()
     note.press_sequentially("пише оператор")
     dash.push(dash.state(alerts=[alert(41, 2), alert(40, 1)]))   # нова тривога перебудовує список
@@ -699,6 +701,228 @@ def test_comment_draft_and_focus_survive_a_new_alert(dash):
     expect(note).to_be_focused()
     note.press_sequentially("!")
     expect(note).to_have_value("пише оператор!")
+
+
+# ---------- картка тривоги: компактна, з «Скасувати», свої окремо ----------
+def open_details(page: Page, aid: int) -> None:
+    """Коментар, докази й повтор сховано, поки оператор не розгорне картку."""
+    page.locator(f'button[data-more="{aid}"]').click()
+
+
+def record_reviews(page: Page, status: int = 200) -> list[dict[str, Any]]:
+    sent: list[dict[str, Any]] = []
+
+    def review(route: Any) -> None:
+        sent.append({"id": int(route.request.url.split("/")[-2]), **route.request.post_data_json})
+        route.fulfill(status=status, content_type="application/json", body="{}")
+    page.route("**/api/incidents/*/review", review)
+    return sent
+
+
+def wait_sent(page: Page, sent: list[Any], n: int) -> None:
+    deadline = time.time() + 5
+    while len(sent) < n and time.time() < deadline:
+        page.wait_for_timeout(50)
+    assert len(sent) == n, sent
+
+
+def test_a_click_in_the_middle_of_a_card_never_decides(dash):
+    sent = record_reviews(dash.page)
+    dash.push(dash.state(tracks=[track(1, "CRITICAL", "enemy")], alerts=[alert(1, 1, side="enemy")]))
+    dash.page.locator("#alerts .alert").click()   # Playwright клацає в центр
+    dash.page.wait_for_timeout(300)
+    assert sent == []
+    expect(dash.page.locator('.rv[data-id="1"] input[data-note]')).to_be_visible()   # натомість картка розгорнулась
+
+
+def test_a_decision_can_be_undone(dash):
+    sent = record_reviews(dash.page)
+    dash.push(dash.state(alerts=[alert(1, 7, side="enemy")]))
+    open_details(dash.page, 1)
+    dash.page.locator('.rv[data-id="1"] input[data-note]').fill("птах")
+    dash.page.locator('.rv[data-id="1"] button[data-review="dismissed"]').click()
+    bar = dash.page.locator("#undo")
+    expect(bar).to_contain_text("#7")
+    expect(bar).to_contain_text("відхилено")
+    dash.push(dash.state(alerts=[alert(1, 7, side="enemy", status="dismissed", reviewed_by="oper", reviewed_at=1795352400.0, review_note="птах")]))
+    bar.locator("button").click()
+    wait_sent(dash.page, sent, 2)
+    assert sent == [{"id": 1, "status": "dismissed", "note": "птах"}, {"id": 1, "status": "new", "note": None}]
+    expect(bar).to_be_hidden()
+    dash.push(dash.state(alerts=[alert(1, 7, side="enemy")]))
+    expect(dash.page.locator('.rv[data-id="1"] input[data-note]')).to_have_value("птах")   # набране не пропало
+
+
+def test_undo_returns_the_previous_decision_not_a_blank_one(dash):
+    sent = record_reviews(dash.page)
+    dash.push(dash.state(alerts=[alert(1, 7, status="confirmed", reviewed_by="oper", reviewed_at=1795352400.0, review_note="дрон")]))
+    open_details(dash.page, 1)
+    dash.page.locator('.rv[data-id="1"] button[data-review="dismissed"]').click()
+    dash.page.locator("#undo button").click()
+    wait_sent(dash.page, sent, 2)
+    assert sent[1] == {"id": 1, "status": "confirmed", "note": "дрон"}
+
+
+def test_a_failed_decision_offers_no_undo_and_a_failed_undo_keeps_the_button(dash):
+    dash.page.route("**/api/incidents/*/review", lambda r: r.fulfill(status=500, body="boom"))
+    dash.push(dash.state(alerts=[alert(1, 7)]))
+    dash.page.locator('.rv[data-id="1"] button[data-review="dismissed"]').click()
+    expect(dash.page.locator("#toast .toast.WARNING")).to_have_count(1)
+    expect(dash.page.locator("#undo")).to_be_hidden()
+    dash.page.unroute("**/api/incidents/*/review")
+    dash.page.route("**/api/incidents/*/review", lambda r: r.fulfill(
+        status=500 if r.request.post_data_json["status"] == "new" else 200, content_type="application/json", body="{}"))
+    dash.page.locator('.rv[data-id="1"] button[data-review="dismissed"]').click()
+    dash.page.locator("#undo button").click()
+    expect(dash.page.locator("#toast .toast.WARNING")).to_have_count(2)
+    expect(dash.page.locator("#undo button")).to_be_visible()
+
+
+def test_a_double_click_decides_one_alert_only(dash):
+    sent = record_reviews(dash.page)
+    alarms = [alert(1, 1), alert(2, 2)]
+    dash.push(dash.state(alerts=alarms))
+    button = dash.page.locator('.rv[data-id="1"] button[data-review="dismissed"]')
+    box = button.bounding_box()
+    x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+    dash.page.mouse.click(x, y)
+    wait_sent(dash.page, sent, 1)
+    dash.push(dash.state(alerts=[alert(2, 2), alert(1, 1, status="dismissed", reviewed_by="oper", reviewed_at=1795352400.0)]))
+    expect(dash.page.locator("#alerts .alert").first.locator(".rv")).to_have_attribute("data-id", "2")   # під курсором уже інша
+    dash.page.evaluate("""([x, y]) => document.elementFromPoint(x, y).dispatchEvent(
+        new MouseEvent("click", { bubbles: true, detail: 2 }))""", [x, y])
+    dash.page.wait_for_timeout(300)
+    assert [s["id"] for s in sent] == [1]
+
+
+FRIEND = {"side": "friend", "model": "leleka-100", "model_name": "Лелека-100"}
+
+
+def friend_track(tid: int, **kw: Any) -> dict[str, Any]:
+    return track(tid, "CRITICAL", **{**FRIEND, "rf_stale": False, "rf_change": None, "rf_current": "leleka-100", **kw})
+
+
+def shown_order(page: Page) -> list[str]:
+    return page.locator("#alerts .rv").evaluate_all("els => els.map(e => e.dataset.id)")
+
+
+def test_hostile_alerts_come_first_and_friends_are_folded_but_counted(dash):
+    decided = {"reviewed_by": "o", "reviewed_at": 1795352400.0}
+    dash.push(dash.state(tracks=[friend_track(1)], alerts=[
+        alert(1, 1, **FRIEND), alert(2, 2, level="WARNING"), alert(3, 3, side="enemy"),
+        alert(4, 4, status="confirmed", **decided, **FRIEND), alert(5, 5, status="dismissed", **decided)]))
+    page = dash.page
+    expect(page.locator("#alerts .alert")).to_have_count(5)
+    assert shown_order(page) == ["3", "2", "5", "1", "4"]
+    fold = page.locator("#alerts button.friends")
+    expect(fold).to_contain_text("Свої: 2")
+    expect(fold).to_contain_text("без рішення: 1")
+    expect(fold).to_have_attribute("aria-expanded", "false")
+    expect(page.locator('.rv[data-id="1"]')).to_be_hidden()
+    expect(page.locator("#alerts-new")).to_have_text("· без рішення: 3")   # згорнуті свої лишаються в лічильнику
+    fold.click()
+    expect(page.locator('.rv[data-id="1"]')).to_be_visible()
+    dash.push(dash.state(tracks=[friend_track(1), friend_track(6)], alerts=[alert(6, 6, **FRIEND), alert(1, 1, **FRIEND)]))
+    expect(page.locator('.rv[data-id="6"]')).to_be_visible()   # розгорнуте лишається розгорнутим
+
+
+@pytest.mark.parametrize("live", [
+    {"side": "enemy"}, {"side": "unknown"}, {"identity_conflict": True}, {"rf_stale": True}, {"model": "furia"},
+    {"rf_current": None}, {"rf_current": "conflict"}, {"rf_current": "geran-2"},   # журнал змін (rf_change) ще мовчить
+    {"rf_change": {"previous": "leleka-100", "current": "conflict"}},   # накопичені голоси ще кажуть «свій»
+    {"rf_change": {"previous": "leleka-100", "current": "geran-2"}}])
+def test_a_friend_whose_identity_is_in_doubt_is_not_folded(dash, live):
+    dash.push(dash.state(tracks=[friend_track(1, **live)], alerts=[alert(1, 1, **FRIEND)]))
+    expect(dash.page.locator('.rv[data-id="1"]')).to_be_visible()
+    expect(dash.page.locator("#alerts button.friends")).to_have_count(0)
+
+
+def test_a_change_back_to_the_same_friendly_model_may_be_folded(dash):
+    back = {"previous": "conflict", "current": "leleka-100"}
+    dash.push(dash.state(tracks=[friend_track(1, rf_change=back)], alerts=[alert(1, 1, **FRIEND)]))
+    expect(dash.page.locator("#alerts button.friends")).to_be_visible()
+
+
+def test_a_card_unfolds_when_rf_data_stop_agreeing(dash):
+    """Обмеження журналу (одна зміна на 30 с) не має затримувати те, що бачить оператор."""
+    alarms, page = [alert(1, 1, **FRIEND), alert(2, 2, level="WARNING")], dash.page
+    old = {"previous": "geran-2", "current": "leleka-100"}
+    dash.push(dash.state(tracks=[friend_track(1, rf_change=old)], alerts=alarms))
+    expect(page.locator('.rv[data-id="1"]')).to_be_hidden()
+    dash.push(dash.state(tracks=[friend_track(1, rf_change=old, rf_current=None)], alerts=alarms))
+    expect(page.locator('.rv[data-id="1"]')).to_be_visible()
+    assert shown_order(page) == ["2", "1"]
+    dash.push(dash.state(tracks=[friend_track(1, rf_change=old, rf_current="conflict")], alerts=alarms))
+    expect(page.locator("#alerts .rv").first).to_have_attribute("data-id", "1")   # стійка суперечність: серед загроз
+
+
+def test_an_undecided_friend_stays_in_sight_when_its_track_is_gone(dash):
+    alarms = [alert(1, 1, **FRIEND), alert(2, 2, **FRIEND), alert(3, 3, level="WARNING")]
+    page = dash.page
+    dash.push(dash.state(tracks=[friend_track(1, side="enemy"), friend_track(2)], alerts=alarms))
+    expect(page.locator('.rv[data-id="1"]')).to_be_visible()
+    expect(page.locator('.rv[data-id="2"]')).to_be_hidden()
+    dash.push(dash.state(tracks=[], alerts=alarms))   # зникнення треку нічого не підтверджує
+    expect(page.locator('.rv[data-id="2"]')).to_be_visible()
+    expect(page.locator('.rv[data-id="1"]')).to_be_visible()
+    assert shown_order(page) == ["1", "3", "2"]   # та, що виявилась «не своєю», лишається серед загроз
+
+
+def test_a_restored_friend_does_not_borrow_a_new_track_with_the_same_number(dash):
+    dash.push(dash.state(tracks=[friend_track(1)], alerts=[alert(1, 1, restored=True, **FRIEND)]))
+    expect(dash.page.locator('.rv[data-id="1"]')).to_be_visible()
+    expect(dash.page.locator("#alerts button.friends")).to_have_count(0)
+
+
+def test_four_cards_fit_a_laptop_and_open_details_survive_new_frames(dash):
+    dash.page.set_viewport_size({"width": 1440, "height": 900})
+    alarms = [alert(i, i, side="enemy", ts=time.time()) for i in range(1, 9)]   # сьогоднішні: у старих ще й дата окремим рядком
+    dash.push(dash.state(alerts=alarms))
+    box = dash.page.locator("#alerts").bounding_box()
+    fourth = dash.page.locator("#alerts .alert").nth(3).bounding_box()
+    assert fourth["y"] + fourth["height"] <= box["y"] + box["height"] + 1, (fourth, box)
+    note, replay = dash.page.locator('.rv[data-id="1"] input[data-note]'), dash.page.locator('button[data-replay="1"]')
+    expect(note).to_be_hidden()
+    expect(replay).to_be_hidden()
+    open_details(dash.page, 1)
+    dash.push(dash.state(alerts=[alert(9, 9, side="enemy"), *alarms]))
+    expect(dash.page.locator("#alerts .alert")).to_have_count(9)
+    expect(note).to_be_visible()
+    expect(replay).to_be_visible()
+    open_details(dash.page, 1)
+    expect(note).to_be_hidden()
+
+
+def test_weak_evidence_is_visible_without_opening_the_card(dash):
+    """Рішення за одним радаром ризиковане: оператор має бачити це до кліку."""
+    dash.push(dash.state(alerts=[alert(1, 1, sensors=["radar"], model=None, model_name=None), alert(2, 2)]))
+    weak = dash.page.locator("#alerts .alert", has=dash.page.locator('.rv[data-id="1"]')).locator(".evidence")
+    expect(weak).to_be_visible()
+    expect(weak).to_contain_text("лише радар")
+    expect(dash.page.locator("#alerts .alert", has=dash.page.locator('.rv[data-id="2"]')).locator(".evidence")).to_be_hidden()
+
+
+def test_decision_buttons_are_readable_and_big_enough_for_a_finger(dash):
+    dash.push(dash.state(alerts=[alert(1, 1)]))
+    ratio = """el => {
+        const rgb = s => s.match(/[\\d.]+/g).map(Number), lum = c => { const f = c.slice(0, 3).map(v => (v /= 255) <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4);
+            return .2126 * f[0] + .7152 * f[1] + .0722 * f[2]; };
+        let bg = el; while (bg && (rgb(getComputedStyle(bg).backgroundColor)[3] ?? 1) === 0) bg = bg.parentElement;
+        const [a, b] = [lum(rgb(getComputedStyle(el).color)), lum(rgb(getComputedStyle(bg).backgroundColor))].sort((x, y) => y - x);
+        return (a + .05) / (b + .05);
+    }"""
+    for selector in ("button[data-review]", ".alert .meta", ".alert .id"):
+        el = dash.page.locator(f"#alerts {selector}").first
+        assert el.evaluate(ratio) >= 7, selector
+        assert float(el.evaluate("e => parseFloat(getComputedStyle(e).fontSize)")) >= 13, selector
+    dash.page.set_viewport_size({"width": 390, "height": 844})
+    for i in range(2):
+        assert dash.page.locator("#alerts button[data-review]").nth(i).bounding_box()["height"] >= 44
+    assert dash.page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+def test_no_stripes_over_the_text(dash):
+    assert "repeating-linear-gradient" not in dash.page.locator("#hud").evaluate("e => getComputedStyle(e).backgroundImage")
 
 
 def test_untrusted_alert_text_is_escaped(dash):
@@ -821,6 +1045,7 @@ def replay_payload(cfg: dict[str, Any], complete: bool = True) -> dict[str, Any]
 def test_replay_plays_pauses_seeks_and_restores_live_view(dash):
     dash.page.route("**/api/incidents/7/replay", lambda r: r.fulfill(json=replay_payload(dash.cfg)))
     dash.push(dash.state(tracks=[track(1)], alerts=[alert(7, 1)]))
+    open_details(dash.page, 7)
     dash.page.locator('button[data-replay="7"]').click()
     expect(dash.page.locator("#replay")).to_be_visible()
     expect(dash.page.locator("#rp-time")).to_contain_text("T")
@@ -839,6 +1064,7 @@ def test_replay_plays_pauses_seeks_and_restores_live_view(dash):
 def test_live_alerts_still_arrive_during_replay(dash):
     dash.page.route("**/api/incidents/7/replay", lambda r: r.fulfill(json=replay_payload(dash.cfg)))
     dash.push(dash.state(tracks=[track(1)], alerts=[alert(7, 1)]))
+    open_details(dash.page, 7)
     dash.page.locator('button[data-replay="7"]').click()
     expect(dash.page.locator("#replay")).to_be_visible()
     dash.push(dash.state(tracks=[track(1)], alerts=[alert(8, 1, level="CRITICAL"), alert(7, 1)]))
@@ -850,6 +1076,7 @@ def test_live_alerts_still_arrive_during_replay(dash):
 def test_missing_replay_gives_a_toast_not_a_player(dash):
     dash.page.route("**/api/incidents/7/replay", lambda r: r.fulfill(status=404, json={"detail": "немає"}))
     dash.push(dash.state(tracks=[track(1)], alerts=[alert(7, 1)]))
+    open_details(dash.page, 7)
     dash.page.locator('button[data-replay="7"]').click()
     expect(dash.page.locator("#toast .toast.WARNING")).to_contain_text("Запису відтворення")
     expect(dash.page.locator("#replay")).to_be_hidden()

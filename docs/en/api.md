@@ -67,6 +67,10 @@ A radar measurement may include `target_class`. Use the exact strings `drone`, `
 HTTP, MQTT and JSONL evaluation ignore an unsupported, oversized or non-string value without dropping an
 otherwise valid measurement or its batch. Only configured radar sensors can supply this hint.
 
+A live track with RF identification carries `rf_current`: the model on which fresh RF data agree right now, `conflict`, or `null`
+when there is no steady agreement (at least 3 scans over 1 second, the last one less than 3 seconds old). Unlike `rf_change`, it is not
+limited to one change per 30 seconds.
+
 A live track can include `radar_hint` with `sources` (each with `sensor_id` and `class`), the shared `class`
 (null if radars disagree), and `conflict`. The hint is absent without stable votes. It never changes alarms.
 
@@ -110,6 +114,20 @@ signal that falls into that second plays with the next frame.
 
 If no frame arrives for 3 seconds (or 6 scans, if that is longer), a red banner says that there is no live data, the map turns
 grey, one soft signal plays and the page opens a new connection. An open connection alone does not count as live.
+
+## Alert card
+
+A card shows the level, the model and side, the target number, the time, the zone and the speed, then the two decision buttons.
+A click on the card, or "⋯", opens the rest: the evidence, the note field and "▶ Replay". When only one type of sensor confirmed
+the target, the evidence is always visible.
+
+After a decision the panel offers "Undo" for 10 seconds. Undo writes the previous decision back; both entries stay in the history
+and in the audit log. The second click of a double click is ignored, so it cannot decide the next alert.
+
+Order: undecided `CRITICAL`, undecided `WARNING`, undecided alerts of targets last known as friendly, decided. An undecided friendly
+alert is folded into one line at the end only while its live target is confirmed as friendly by fresh RF data that agree. It still
+counts as awaiting a decision and still raises a notification. If the RF data conflict, change or are out of date, or if the track
+is gone, the card is visible. An alert whose live target contradicted "friendly" even once ranks as an ordinary alert.
 
 ## Undecided alerts
 

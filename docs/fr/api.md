@@ -69,6 +69,10 @@ Si la classe est inconnue, omettez le champ. En HTTP, en MQTT et dans les fichie
 une valeur inconnue, trop longue ou d’un autre type est ignorée sans perdre la mesure valide ni le lot.
 Seuls les capteurs configurés comme radars peuvent fournir cette indication.
 
+Une piste active avec identification RF porte `rf_current` : le modèle sur lequel les données RF récentes concordent en ce moment,
+`conflict`, ou `null` sans accord stable (au moins 3 balayages sur 1 seconde, le dernier datant de moins de 3 secondes).
+Contrairement à `rf_change`, ce champ n'est pas limité à un changement toutes les 30 secondes.
+
 Une piste active peut inclure `radar_hint` avec `sources` (chaque entrée contient `sensor_id` et `class`),
 la `class` commune (null si les radars divergent) et `conflict`. Sans vote stable, le champ est absent.
 Cette indication ne modifie jamais les alertes.
@@ -118,6 +122,22 @@ dans une zone, avant l'alerte. Un seul signal par seconde au plus ; celui qui to
 Si aucune image n'arrive pendant 3 secondes (ou 6 balayages, si c'est plus long), une bannière rouge indique qu'il n'y a plus de
 données en direct, la carte devient grise, un signal doux retentit et la page ouvre une nouvelle connexion. Une connexion ouverte
 ne suffit pas à prouver que les données sont en direct.
+
+## Carte d'alerte
+
+Une carte montre le niveau, le modèle et le camp, le numéro de la cible, l'heure, la zone et la vitesse, puis les deux boutons de
+décision. Un clic sur la carte, ou sur « ⋯ », ouvre le reste : les preuves, le commentaire et « ▶ Rejouer ». Si un seul type de
+capteur a confirmé la cible, les preuves sont toujours visibles.
+
+Après une décision, le panneau propose « Annuler » pendant 10 secondes. L'annulation réécrit la décision précédente ; les deux
+entrées restent dans l'historique et dans le journal d'audit. Le second clic d'un double-clic est ignoré : il ne peut pas décider
+de l'alerte suivante.
+
+Ordre : `CRITICAL` sans décision, `WARNING` sans décision, alertes sans décision de cibles connues en dernier comme amies, alertes
+décidées. Une alerte amie sans décision n'est repliée dans la ligne finale que tant que des données RF récentes et concordantes
+confirment que sa cible en direct est amie. Elle compte toujours comme sans décision et déclenche toujours une notification. Si les
+données RF se contredisent, changent ou ne sont plus à jour, ou si la piste a disparu, la carte est visible. Une alerte dont la
+cible en direct a contredit « amie » ne serait-ce qu'une fois est classée comme une alerte ordinaire.
 
 ## Alertes sans décision
 

@@ -1,11 +1,12 @@
 """Ідентифікація цілі: RF-датчик повідомляє модель дрона, сервіс привʼязує її до треку й сам вирішує, свій це чи ворог."""
 import math
 import random
+from collections import Counter
 
 import pytest
 
 from dronewatch.fusion.models import Sensor
-from dronewatch.service.catalog import DRONES, describe
+from dronewatch.service.catalog import DRONES, UNKNOWN_MODEL, describe
 from dronewatch.service.engine import Engine, Zone
 from dronewatch.service.ha import FencedError, NotActiveError
 from dronewatch.service.rf_changes import INTERVAL_S, STALE_S, RFChange, RFHistory
@@ -415,3 +416,89 @@ def test_failed_rf_audit_keeps_alarm_and_hides_event(monkeypatch):
     assert eng.state()["tracks"][0]["rf_change"] is None
     assert eng.audit.read() == []
     assert len(eng.alerts) == 1 and eng.alerts[0]["level"] == "WARNING"
+
+
+# ---------- rf_current: про що RF згоден просто зараз, незалежно від журналу змін ----------
+def two_sensors(steps):
+    """steps: пари (модель rf1, модель rf2) по сканах через 0,5 с. Повертає стан цілі після кожного скану, зміни записано одразу."""
+    eng = make_engine(Clock())
+    eng.watch.rf[1], eng.watch.idents[1] = RFHistory(), {}
+    out = []
+    for k, votes in enumerate(steps):
+        t = k * 0.5
+        for sid, model in zip(("rf1", "rf2"), votes):
+            eng.watch.idents[1].setdefault(sid, Counter())[model] += 1
+        change = eng.watch.rf[1].observe(1, t, set(votes))
+        if change:
+            change.committed.set()
+        out.append({**eng.watch.identity(1), **eng.watch.rf[1].snapshot(t)})
+    return out
+
+
+def test_a_fresh_conflict_is_visible_while_the_change_log_is_rate_limited():
+    friend, enemy = "leleka-100", "geran-2"
+    states = two_sensors([(enemy, enemy)] * 3 + [(friend, friend)] * 20 + [(friend, enemy)] * 10)
+    before, first, last = states[22], states[23], states[-1]
+    assert before["side"] == "friend" and before["rf_current"] == friend
+    # саме те, що бачив оператор: голоси й журнал ще кажуть «свій»
+    assert last["side"] == "friend" and not last["identity_conflict"] and not last["rf_stale"]
+    assert last["rf_change"]["current"] == friend
+    assert first["rf_current"] is None            # перша ж суперечка знімає згоду
+    assert last["rf_current"] == "conflict"
+
+
+def test_current_agreement_needs_steady_fresh_votes():
+    history = RFHistory()
+    seen = []
+    for t in range(4):
+        history.observe(1, t, {"A"})
+        seen.append(history.snapshot(t)["rf_current"])
+    assert seen == [None, None, "A", "A"]
+    history.observe(1, 4, {"B"})
+    assert history.snapshot(4)["rf_current"] is None
+    for t in (5, 6, 7):
+        history.observe(1, t, {"A"})
+    assert history.snapshot(7)["rf_current"] == "A"
+    assert history.snapshot(7 + STALE_S)["rf_current"] is None
+    for t in range(20, 30):   # датчики чергуються й кажуть різне
+        history.observe(1, t, {"A"} if t % 2 else {"B"})
+        assert history.snapshot(t)["rf_current"] is None
+
+
+def test_an_unknown_model_beside_a_known_one_is_not_agreement():
+    history = RFHistory()
+    for t in range(5):
+        history.observe(1, t, {"A"})
+    history.observe(1, 5, {"A", UNKNOWN_MODEL})
+    assert history.snapshot(5)["rf_current"] is None
+    history.observe(1, 6, {"A"})
+    assert history.snapshot(6)["rf_current"] is None
+    history.observe(1, 5 + STALE_S, {"A"})
+    assert history.snapshot(5 + STALE_S)["rf_current"] == "A"
+
+
+def test_one_sensor_naming_two_models_for_a_target_is_not_agreement():
+    """Такий датчик голосу не має, але й згодою це не є: під тим самим пеленгом може бути друга ціль."""
+    eng = run_late(lambda i: "leleka-100")
+    tr, rf = eng.tracker.tracks[0], eng.sensors["rf1"]
+    t, az = eng.watch.rf[tr.id].last_seen + 0.5, math.atan2(tr.x[1] - rf.pos[1], tr.x[0] - rf.pos[0])
+    eng.watch.assign_idents([("rf1", az, "leleka-100")], eng.tracker.tracks, eng.sensors, t)
+    assert eng.watch.rf[tr.id].snapshot(t)["rf_current"] == "leleka-100"
+    eng.watch.assign_idents([("rf1", az, "leleka-100"), ("rf1", az, "geran-2")], eng.tracker.tracks, eng.sensors, t + 0.5)
+    assert eng.watch.rf[tr.id].snapshot(t + 0.5)["rf_current"] is None
+
+
+def test_two_models_in_the_very_first_rf_scan_are_remembered_and_forgotten_with_the_track():
+    eng = run_late(lambda i: None)
+    tr, rf = eng.tracker.tracks[0], eng.sensors["rf1"]
+    az = math.atan2(tr.x[1] - rf.pos[1], tr.x[0] - rf.pos[0])
+    assert not eng.watch.rf
+    for i in range(8):
+        found = [("rf1", az, "leleka-100")] + ([("rf1", az, "geran-2")] if i == 0 else [])
+        eng.watch.assign_idents(found, eng.tracker.tracks, eng.sensors, i * 0.5)
+        if i == 0:
+            assert eng.watch.identity(tr.id)["model"] is None   # голосу з цього нема
+        assert eng.watch.rf[tr.id].current(i * 0.5) == ("leleka-100" if i * 0.5 >= STALE_S else None)
+    eng.watch.idents.clear()   # трек, що мав лише неоднозначні скани
+    eng.watch.forget_idents(set())
+    assert not eng.watch.rf
