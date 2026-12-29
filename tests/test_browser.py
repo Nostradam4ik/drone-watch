@@ -390,6 +390,13 @@ def test_phone_shows_two_alerts_under_the_map(dash):
     assert page.locator("#mapwrap").bounding_box()["height"] <= 844 * 0.36
 
 
+def test_phone_folded_legend_takes_little_of_the_map(dash):
+    dash.page.set_viewport_size({"width": 390, "height": 844})
+    dash.push(dash.state())
+    box = dash.page.locator("#legend").bounding_box()
+    assert box["height"] <= 50, box   # лише рядок кнопок під палець, без порожніх полів навколо
+
+
 def test_phone_controls_are_big_enough_for_a_finger(dash):
     page = dash.page
     page.set_viewport_size({"width": 390, "height": 844})

@@ -258,6 +258,7 @@ td.NONE, dd.NONE { color: var(--ok); } td.WARNING, dd.WARNING { color: var(--war
   header:has(#header-details[aria-expanded="false"]) .stat:not(:has(#s-tracks, #s-enemy)) { display: none; }
 }
 @media (max-width: 800px) { button:not(.maplibregl-ctrl-attrib-button), select, summary, #legend button, #alerts button, #undo button { min-height: 44px; } }   /* під палець */
+@media (max-width: 800px) { #legend button { align-items: center; } #legend.collapsed { padding-top: 0; padding-bottom: 0; } }   /* згорнута легенда: лише рядок кнопок, карта не ховається */
 @media (max-width: 800px) { #splitter { display: none; } main { grid-template-columns: 1fr; grid-template-rows: minmax(200px, 30vh) 1fr; } aside { border-left: 0; border-top: 1px solid var(--line); } }
 
 /* журнал дій (admin) */
