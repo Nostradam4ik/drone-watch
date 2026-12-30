@@ -248,6 +248,7 @@ td.NONE, dd.NONE { color: var(--ok); } td.WARNING, dd.WARNING { color: var(--war
          padding: 8px 12px; border-radius: 3px; font: 12px var(--face-data); }
 .toast.WARNING { border-color: var(--warn); border-left-color: var(--warn); }
 
+@media (max-width: 800px) { #toast { left: 8px; right: 8px; top: 8px; justify-items: end; } .toast { padding: 4px 8px; font-size: 11px; } }
 #header-details { display: none; }
 @media (max-width: 600px) {
   header { gap: 5px 8px; padding: 6px 8px; }
@@ -270,8 +271,7 @@ td.NONE, dd.NONE { color: var(--ok); } td.WARNING, dd.WARNING { color: var(--war
 /* журнал дій (admin) */
 #audit-box[hidden] { display: none; }
 #audit-box { border-top: 1px solid var(--line); }
-#audit-box summary { cursor: pointer; padding: 8px 12px; }
-#audit-wrap { max-height: 28vh; overflow: auto; font-size: 11px; }
+#audit-wrap { overflow-x: auto; font-size: 11px; }
 #audit-wrap table { width: 100%; border-collapse: collapse; }
 #audit-wrap td, #audit-wrap th { padding: 2px 6px; white-space: nowrap; }
 #ai-box[hidden] { display: none; }

@@ -102,7 +102,7 @@ export function render(msg) {
         `<div class="friends-list">${ours.map(a => cardHtml(msg, a, live)).join("")}</div>` : "");
     if (alertsHtml !== lastAlerts) { lastAlerts = alertsHtml; rebuildAlerts(box, alertsHtml); }   // чернетка коментаря не входить у HTML: набір тексту не перебудовує список
     const current = new Set();
-    msg.alerts.forEach(a => {
+    [...msg.alerts].reverse().forEach(a => {   // від старих до нових: у згрупованому вікні лишається найновіша
       const k = a.ts + ":" + a.track_id + ":" + a.level; current.add(k);
       if (!seenAlerts.has(k) && !firstMsg && !a.restored && !a.quiet) toast(a);
     });

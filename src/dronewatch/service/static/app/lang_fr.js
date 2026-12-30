@@ -176,6 +176,7 @@ export const FR = {
   "alert.gone": "la cible n'est plus suivie",
   "toast.critical": "MENACE : cible #{id} — {zone}",
   "toast.warning": "Attention : cible #{id} — {zone}",
+  "toast.more": "(+{n})",
   "toast.lost": "Cible #{id} : {why}",
   "lost.row_tip": "Montrer la zone de recherche sur la carte",
   "lost.target": "cible",

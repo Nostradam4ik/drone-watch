@@ -176,6 +176,7 @@ export const UK = {
   "alert.gone": "ціль вже не відстежується",
   "toast.critical": "ЗАГРОЗА: ціль #{id} — {zone}",
   "toast.warning": "Увага: ціль #{id} — {zone}",
+  "toast.more": "(ще {n})",
   "toast.lost": "Ціль #{id}: {why}",
   "lost.row_tip": "Показати зону пошуку на карті",
   "lost.target": "ціль",
