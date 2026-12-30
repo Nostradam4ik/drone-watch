@@ -2,7 +2,7 @@
 // Система координат датчиків — метри (схід, північ) від точки (0, 0). cfg.origin каже, де ця точка лежить на Землі.
 import { serverText, t } from "./i18n.js";
 import { frameFor } from "./geo.js";
-import { altText, COLORS, LOST_SHORT, S, SIDE, sensorState, trails } from "./core.js";
+import { altText, altWarning, COLORS, LOST_SHORT, S, SIDE, sensorState, trails } from "./core.js";
 import { select } from "./dossier.js";
 import { addSensor, scheduleCoverage, setupSensorEditing } from "./editor.js";
 
@@ -84,19 +84,20 @@ function addOverlays() {
   if (S.map.getSource("tracks")) return;
   for (const id of ["coverage", "zones", "ranges", "sensors", "handles", "trails", "vectors", "truth", "stalks", "impact", "forecast", "lost", "tracks"]) S.map.addSource(id, { type: "geojson", data: fc([]) });
   S.map.addLayer({ id: "coverage-fill", source: "coverage", type: "fill", paint: { "fill-color": ["get", "color"], "fill-opacity": 0.34, "fill-antialias": false } });
-  const label = (id, source, extra) => S.map.addLayer({ id, source, type: "symbol", layout: { "text-font": FONT, "text-size": 11, "text-allow-overlap": true, ...extra.layout },
+  const label = (id, source, extra) => S.map.addLayer({ id, source, type: "symbol", ...(extra.filter && { filter: extra.filter }),
+    layout: { "text-font": FONT, "text-size": 11, "text-allow-overlap": true, ...extra.layout },
     paint: { "text-halo-color": "#060a10", "text-halo-width": 1.6, ...extra.paint } });
   S.map.addLayer({ id: "zones-fill", source: "zones", type: "fill", filter: ["==", ["geometry-type"], "Polygon"], paint: { "fill-color": ["get", "color"], "fill-opacity": 0.09 } });
   S.map.addLayer({ id: "zones-line", source: "zones", type: "line", filter: ["==", ["geometry-type"], "Polygon"],
     paint: { "line-color": ["get", "color"], "line-width": 1.6, "line-dasharray": [3, 2], "line-opacity": 0.85 } });
-  label("zones-label", "zones", { layout: { "text-field": ["get", "name"], "text-anchor": "bottom" }, paint: { "text-color": ["get", "color"] } });
+  label("zones-label", "zones", { layout: { "text-field": ["get", "name"], "text-anchor": "bottom", "text-allow-overlap": false }, paint: { "text-color": ["get", "color"] } });
   // Дальність датчика: легка заливка + чітка лінія кольору датчика. Пеленгові (RF, акустичний) пунктиром: вони дають лише напрямок
   S.map.addLayer({ id: "ranges-fill", source: "ranges", type: "fill", filter: ["==", ["geometry-type"], "Polygon"], paint: { "fill-color": ["get", "color"], "fill-opacity": 0.07 } });
   S.map.addLayer({ id: "ranges", source: "ranges", type: "line", filter: ["all", ["==", ["geometry-type"], "Polygon"], ["==", ["get", "bearing"], false]],
     paint: { "line-color": ["get", "color"], "line-width": 2, "line-opacity": 0.9 } });
   S.map.addLayer({ id: "ranges-dash", source: "ranges", type: "line", filter: ["all", ["==", ["geometry-type"], "Polygon"], ["==", ["get", "bearing"], true]],
     paint: { "line-color": ["get", "color"], "line-width": 2.2, "line-opacity": 0.95, "line-dasharray": [2.5, 1.5] } });
-  label("ranges-label", "ranges", { layout: { "text-field": ["get", "name"], "text-anchor": "bottom", "text-size": 11.5 }, paint: { "text-color": ["get", "color"] } });
+  label("ranges-label", "ranges", { layout: { "text-field": ["get", "name"], "text-anchor": "bottom", "text-size": 11.5, "text-allow-overlap": false }, paint: { "text-color": ["get", "color"] } });
   S.map.addLayer({ id: "trails", source: "trails", type: "line", layout: { "line-cap": "round", "line-join": "round" },
     paint: { "line-color": ["get", "color"], "line-width": 2, "line-opacity": ["get", "opacity"] } });
   S.map.addLayer({ id: "vectors", source: "vectors", type: "line", paint: { "line-color": ["get", "color"], "line-width": 1.6, "line-opacity": 0.9 } });
@@ -105,7 +106,9 @@ function addOverlays() {
     paint: { "circle-radius": 6, "circle-color": ["get", "color"], "circle-stroke-color": "#060a10", "circle-stroke-width": 2 } });
   S.map.addLayer({ id: "handles-dot", source: "handles", type: "circle",   // ручка повороту секторного датчика (лише в редакторі)
     paint: { "circle-radius": 7, "circle-color": "#eef5f9", "circle-stroke-color": ["get", "color"], "circle-stroke-width": 3 } });
-  label("sensors-label", "sensors", { layout: { "text-field": ["get", "name"], "text-offset": [0, 1.1], "text-anchor": "top" }, paint: { "text-color": ["get", "color"] } });
+  const sensorText = { "text-field": ["get", "name"], "text-offset": [0, 1.1], "text-anchor": "top" }, sensorPaint = { "text-color": ["get", "color"] };
+  label("sensors-label", "sensors", { filter: ["!=", ["get", "lost"], true], layout: { ...sensorText, "text-allow-overlap": false }, paint: sensorPaint });
+  label("sensors-lost-label", "sensors", { filter: ["==", ["get", "lost"], true], layout: sensorText, paint: sensorPaint });
   S.map.addLayer({ id: "impact-line", source: "impact", type: "line", filter: ["==", ["geometry-type"], "LineString"],
     paint: { "line-color": "#ff3b63", "line-width": 2, "line-dasharray": [2, 2] } });
   S.map.addLayer({ id: "impact-pt", source: "impact", type: "circle", filter: ["==", ["geometry-type"], "Point"],
@@ -185,8 +188,8 @@ export function pushSensors() {
     return feat({ type: "Point", coordinates: toLL(s.pos[0] + d * Math.sin(a), s.pos[1] + d * Math.cos(a)) }, { sid: s.id, color });
   }) : []));
   S.map.getSource("sensors").setData(fc(items.map(({ s, lost, color }) => feat({ type: "Point", coordinates: toLL(s.pos[0], s.pos[1]) },
-    { color: lost ? "#ff3863" : color, sid: s.id,
-      name: s.id + " · " + s.max_range + " " + t("unit.m") + (isSector(s) ? " · " + s.fov_deg + "°" : "") + (lost ? t("map.sensor_lost") : "") }))));
+    { color: lost ? "#ff3863" : color, sid: s.id, lost,
+      name: s.id + (isSector(s) ? " · " + s.fov_deg + "°" : "") + (lost ? t("map.sensor_lost") : "") }))));
   scheduleCoverage();
 }
 
@@ -257,16 +260,25 @@ export function pushData() {
   set("truth", showTruth ? Object.values(S.state.truth).map(p => feat({ type: "Point", coordinates: toLL(p[0], p[1]) }, {})) : []);
 }
 
+// Повна назва й висота лише у ворожих, тих, що пікірують, і виділеної; решті вистачає номера, щоб карта не заростала текстом.
+// Виняток: хибну висоту ("?") видно завжди
+function trackLabel(trk) {
+  const id = "#" + trk.id + (trk.coasting ? " ?" : ""), alt = " · " + altText(trk) + " " + t("unit.m");
+  if (trk.side !== "enemy" && !trk.diving && trk.id !== S.selected) return id + (altWarning(trk) ? alt : "");
+  return id + (trk.model_name ? " · " + shortName(trk) : "") + (trk.alt_known === false ? "" : alt)
+    + (trk.diving ? " ↓" : "");   // "↓" (U+2193) є у збережених діапазонах шрифту; "⬇" ні, а помилка гліфа ламає весь шар підписів
+}
+
 // Усе, що залежить від положення цілі, перемальовується з проміжними координатами
 function drawTracks(now) {
   if (!S.map || !S.map.getSource("tracks")) return;
   const set = (id, features) => S.map.getSource(id).setData(fc(features));
   const tracks = displayTracks(now);
   set("tracks", tracks.map(trk => feat({ type: "Point", coordinates: toLL(trk.x, trk.y) }, {
-    id: trk.id, prio: trk.id === S.selected ? 0 : trk.diving ? 1 : trk.level === "CRITICAL" ? 2 : trk.level === "WARNING" ? 3 : 4,
+    id: trk.id, prio: trk.id === S.selected ? 0 : trk.diving ? 1 : trk.side === "enemy" ? 2 : trk.level === "CRITICAL" ? 3 : trk.level === "WARNING" ? 4 : 5,
     color: (SIDE[trk.side] || SIDE.unknown).color, opacity: trk.coasting ? 0.4 : 1, selected: trk.id === S.selected,
     halo: trk.diving ? COLORS.CRITICAL : COLORS[trk.level], haloW: trk.diving ? 4.5 : trk.level === "CRITICAL" ? 3.5 : trk.level === "WARNING" ? 2 : 0,
-    label: "#" + trk.id + (trk.coasting ? " ?" : "") + (trk.model_name ? " · " + shortName(trk) : "") + (trk.alt_known === false ? "" : " · " + altText(trk) + " " + t("unit.m")) + (trk.diving ? " ↓" : "")   // "↓" (U+2193) є у збережених діапазонах шрифту; "⬇" ні, а помилка гліфа ламає весь шар підписів,
+    label: trackLabel(trk),
   })));
   set("stalks", tracks.filter(trk => !trk.coasting && trk.alt_known !== false && trk.z > 1).flatMap(trk => {
     const color = (SIDE[trk.side] || SIDE.unknown).color, ring = half => [[-half, -half], [half, -half], [half, half], [-half, half], [-half, -half]]

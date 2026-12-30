@@ -91,6 +91,10 @@ main { display: grid; grid-template-columns: 1fr 6px var(--aside-w, 348px); min-
           backdrop-filter: blur(2px); }
 #legend-toggle { all: unset; cursor: pointer; color: var(--text); font: 600 11.5px var(--face-label); display: flex; justify-content: space-between; gap: 14px; }
 #legend-toggle::after { content: "▾"; color: var(--muted); }
+#legend #legend-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+#cov-toggle { all: unset; cursor: pointer; font: 600 11.5px var(--face-label); color: var(--text); border: 1px solid #2a3544; border-radius: 4px; padding: 0 8px; }
+#cov-toggle[aria-pressed="true"] { border-color: #4fc3ff; color: #4fc3ff; }
+#cov-toggle:focus-visible, #legend-toggle:focus-visible { outline: 2px solid #4fc3ff; outline-offset: 2px; }
 #legend.collapsed #legend-toggle::after { content: "▸"; }
 #legend.collapsed #legend-body { display: none; }
 #legend-body { display: grid; gap: 3px; }
