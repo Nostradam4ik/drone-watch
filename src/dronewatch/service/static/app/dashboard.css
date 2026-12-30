@@ -93,7 +93,8 @@ main { display: grid; grid-template-columns: 1fr 6px var(--aside-w, 348px); min-
 #legend-toggle::after { content: "▾"; color: var(--muted); }
 #legend.collapsed #legend-toggle::after { content: "▸"; }
 #legend.collapsed #legend-body { display: none; }
-#legend-body { display: grid; gap: 3px; }
+#legend-body { display: grid; gap: 3px; overflow: auto; min-height: 0; }
+#legend:not(.collapsed) { max-height: calc(100% - 36px); grid-template-rows: auto minmax(0, 1fr); }
 #legend i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 7px; vertical-align: -1px; }
 #legend label { cursor: pointer; color: var(--text); }
 #legend i.sw-enemy { background: #ff3b63; } #legend i.sw-friend { background: #33e6c2; } #legend i.sw-unknown { background: #b9c6cf; }
@@ -249,6 +250,7 @@ td.NONE, dd.NONE { color: var(--ok); } td.WARNING, dd.WARNING { color: var(--war
   header h1 { font-size: 14px; }
   header .chip { padding: 4px 6px; overflow-wrap: anywhere; }
   header .linkbtn { padding: 5px 8px; color: var(--text); }
+  header #sound { flex: 1 1 96px; min-width: 0; }   /* ширина не залежить від напису: перший дотик не зсуває екран */
   header:has(#header-details[aria-expanded="false"]) :is(#lang, #logout) { display: none; }   /* мова й вихід потрібні рідко; звук видно завжди */
   .detach { display: none; }   /* на телефоні окремих вікон немає */
   .maplibregl-ctrl-group button { width: 44px; height: 44px; }

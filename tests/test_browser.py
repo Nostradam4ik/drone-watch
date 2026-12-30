@@ -397,6 +397,39 @@ def test_phone_folded_legend_takes_little_of_the_map(dash):
     assert box["height"] <= 50, box   # лише рядок кнопок під палець, без порожніх полів навколо
 
 
+def test_phone_open_legend_can_always_be_closed(dash):
+    page = dash.page
+    page.set_viewport_size({"width": 390, "height": 844})
+    dash.push(dash.state())
+    button = page.locator("#legend-toggle")
+    button.click()
+    for _ in range(2):   # другий прохід: відкрита легенда памʼятається після перезавантаження
+        expect(button).to_have_attribute("aria-expanded", "true")
+        expect(button).to_be_in_viewport()
+        legend, area = page.locator("#legend").bounding_box(), page.locator("#mapwrap").bounding_box()
+        assert legend["y"] >= area["y"], (legend, area)
+        page.reload()
+        dash.push(dash.state())
+    expect(button).to_have_attribute("aria-expanded", "true")   # сторінка вже ожила
+    expect(page.locator("#cov-stats div").first).to_be_attached()   # цифри покриття довантажились: легенда більше не росте
+    button.click()
+    expect(button).to_have_attribute("aria-expanded", "false")
+
+
+def test_phone_first_tap_does_not_move_the_screen(dash):
+    page = dash.page
+    page.set_viewport_size({"width": 390, "height": 844})
+    dash.push(dash.state())
+    page.reload()   # свіжа сторінка: звук ще не дозволений, на кнопці довгий напис
+    dash.push(dash.state())
+    expect(page.locator("#sound")).to_contain_text("клікніть")
+    before = page.locator("#mapwrap").bounding_box()["y"]
+    page.mouse.click(200, 400)
+    expect(page.locator("#sound")).not_to_contain_text("клікніть")
+    assert page.locator("#mapwrap").bounding_box()["y"] == before
+    assert page.locator("header").bounding_box()["height"] <= 125
+
+
 def test_phone_controls_are_big_enough_for_a_finger(dash):
     page = dash.page
     page.set_viewport_size({"width": 390, "height": 844})
