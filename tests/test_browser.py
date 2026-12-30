@@ -400,8 +400,11 @@ def test_phone_folded_legend_takes_little_of_the_map(dash):
 def test_phone_open_legend_can_always_be_closed(dash):
     page = dash.page
     page.set_viewport_size({"width": 390, "height": 844})
+    page.evaluate("localStorage.setItem('dw-coverage', 'on')")   # з покриттям легенда найвища
+    page.reload()
     dash.push(dash.state())
     button = page.locator("#legend-toggle")
+    expect(page.locator("#cov-toggle")).to_have_attribute("aria-pressed", "true")
     button.click()
     for _ in range(2):   # другий прохід: відкрита легенда памʼятається після перезавантаження
         expect(button).to_have_attribute("aria-expanded", "true")
