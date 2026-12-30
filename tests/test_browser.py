@@ -669,6 +669,7 @@ def test_alarm_toasts_of_one_level_share_one_line_with_a_count(dash):
     critical = dash.page.locator("#toast .toast.CRITICAL")
     expect(critical).to_have_count(1)
     expect(critical).to_contain_text("(ще 2)")
+    expect(critical).to_contain_text("#3")   # названа найновіша ціль (сервер шле тривоги новими вперед)
     dash.push(dash.state(alerts=[alert(4, 4, level="WARNING"), alert(3, 3), alert(2, 2), alert(1, 1)]))
     expect(dash.page.locator("#toast .toast")).to_have_count(2)   # нижчий рівень не ховає вищий
 
