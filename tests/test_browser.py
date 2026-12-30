@@ -509,6 +509,89 @@ def test_the_map_draws_a_track(dash):
         dash.page.wait_for_timeout(200)
 
 
+# ---------- спокійна карта: короткі підписи, покриття за кнопкою ----------
+def map_labels(page: Page, layer: str, prop: str) -> list[str]:
+    """Тексти, які шар карти справді намалював (сховані через накладання сюди не входять)."""
+    return page.evaluate("""async ([layer, prop]) => { const {S} = await import("/static/app/core.js");
+        return S.map && S.map.getLayer(layer) ? [...new Set(S.map.queryRenderedFeatures({layers: [layer]}).map(f => f.properties[prop]))].sort() : []; }""",
+                         [layer, prop])
+
+
+def wait_labels(page: Page, layer: str, prop: str, want: Any) -> list[str]:
+    deadline = time.time() + 20
+    while not want(got := map_labels(page, layer, prop)):
+        assert time.time() < deadline, got
+        page.wait_for_timeout(200)
+    return got
+
+
+def test_only_hostile_diving_and_selected_targets_carry_a_name(dash):
+    far = {"level": "CRITICAL", "z": 60.0}
+    dash.push(dash.state(tracks=[
+        track(1, side="enemy", x=-400.0, y=0.0, **far), track(2, side="friend", x=400.0, y=0.0, **far),
+        track(3, x=0.0, y=400.0, **far), track(4, x=0.0, y=-400.0, diving=True, **far)]))
+    names = lambda got: {x.split(" ")[0]: x for x in got}   # noqa: E731
+    got = names(wait_labels(dash.page, "tracks-hit", "label", lambda g: len(g) == 4))
+    assert got["#1"] == "#1 · DJI Mini 4 Pro · 60 м"
+    assert got["#2"] == "#2" and got["#3"] == "#3"
+    assert "DJI" in got["#4"] and got["#4"].endswith("↓")
+    dash.page.locator('#tbody tr[data-id="2"]').click()
+    got = names(wait_labels(dash.page, "tracks-hit", "label", lambda g: any(x.startswith("#2 ·") for x in g)))
+    assert got["#2"] == "#2 · DJI Mini 4 Pro · 60 м"
+
+
+def test_static_labels_give_way_to_targets_but_a_lost_sensor_never_hides(dash):
+    pos = dash.cfg["sensors"][0]["pos"]
+    sensor = dash.cfg["sensors"][0]["id"]
+    states = [{"id": s["id"], "label": s["kind"], "state": "OK", "age_s": 0.0} for s in dash.cfg["sensors"]]
+    dash.push(dash.state(sensors=states))
+    wait_labels(dash.page, "sensors-label", "sid", lambda g: sensor in g)
+    crowd = [track(i, "CRITICAL", "enemy", x=pos[0] + dx, y=pos[1] + dy) for i, (dx, dy) in enumerate(
+        [(0, 0), (0, -40), (0, 40), (40, 0), (-40, 0)], 1)]
+    dash.push(dash.state(tracks=crowd, sensors=states))
+    wait_labels(dash.page, "sensors-label", "sid", lambda g: sensor not in g)
+    states[0]["state"] = "LOST"
+    dash.push(dash.state(tracks=crowd, sensors=states))
+    wait_labels(dash.page, "sensors-lost-label", "sid", lambda g: g == [sensor])
+
+
+def test_coverage_is_off_until_asked_for_and_the_choice_is_remembered(dash):
+    asked: list[str] = []
+    dash.page.on("request", lambda q: asked.append(q.url) if "/api/coverage" in q.url else None)
+    button, stats = dash.page.locator("#cov-toggle"), dash.page.locator("#cov-stats i")
+    dash.push(dash.state())
+    dash.page.wait_for_timeout(800)
+    expect(button).to_have_attribute("aria-pressed", "false")
+    assert asked == []
+    button.click()
+    expect(button).to_have_attribute("aria-pressed", "true")
+    expect(stats.first).to_be_attached()
+    assert dash.page.evaluate("localStorage.getItem('dw-coverage')") == "on"
+    button.click()
+    expect(stats).to_have_count(0)
+    expect(button).to_have_attribute("aria-pressed", "false")
+    dash.page.evaluate("() => { const b = document.querySelector('#cov-toggle'); b.click(); b.click(); }")   # запит ще в черзі
+    dash.page.wait_for_timeout(2000)
+    expect(button).to_have_attribute("aria-pressed", "false")
+    expect(stats).to_have_count(0)
+    dash.page.locator("#legend-toggle").click()
+    dash.page.locator("#cov-floor").check()   # ці галочки малюють той самий шар, тож вмикають його
+    expect(button).to_have_attribute("aria-pressed", "true")
+
+
+def test_placing_sensors_shows_coverage_without_changing_the_choice(dash_as):
+    d = dash_as("admin")
+    d.push(d.state())
+    stats = d.page.locator("#cov-stats i")
+    tab(d.page, "sensors")
+    d.page.locator("#edit-sensors").click()
+    expect(stats.first).to_be_attached()   # розставляти датчики наосліп не можна
+    d.page.locator("#edit-sensors").click()
+    expect(stats).to_have_count(0)
+    expect(d.page.locator("#cov-toggle")).to_have_attribute("aria-pressed", "false")
+    assert not d.errors, "\n".join(d.errors)
+
+
 def test_side_and_legend_colours_are_painted(dash):
     """Кольори сторін і легенд задаються без style="..." (CSP): якщо щось не пофарбувалось, тут видно."""
     page = dash.page
@@ -533,6 +616,7 @@ def test_side_and_legend_colours_are_painted(dash):
     assert [s[0] for s in swatches[:3]] == ["rgb(255, 59, 99)", "rgb(51, 230, 194)", "rgb(185, 198, 207)"]
     assert [s[2] for s in swatches[3:5]] == ["2px", "2px"] and swatches[3][1] != swatches[4][1]   # кільця зон
     assert [s[0] for s in swatches[5:]] == ["rgb(79, 195, 255)", "rgb(180, 140, 255)", "rgb(255, 184, 107)"]
+    page.locator("#cov-toggle").click()
     expect(page.locator("#cov-stats i").first).to_be_attached()
     fills = page.eval_on_selector_all("#cov-stats i", "els => els.map(e => getComputedStyle(e).backgroundColor)")
     assert fills and "rgba(0, 0, 0, 0)" not in fills, fills
@@ -1435,6 +1519,7 @@ def test_the_real_demo_with_the_sensor_editor_open_has_no_ukrainian(server, brow
     assert sign_in(page, server["base"], "admin") == 200
     page.goto(server["base"] + "/")
     expect(page.locator("#tbody tr").first).to_be_visible(timeout=30_000)
+    page.locator("#cov-toggle").click()
     page.locator("#legend-toggle").click()
     expect(page.locator("#cov-stats div").first).to_be_visible(timeout=30_000)
     assert page.evaluate(ALL_TEXT) == []
