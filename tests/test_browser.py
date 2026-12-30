@@ -433,6 +433,24 @@ def test_phone_first_tap_does_not_move_the_screen(dash):
     assert page.locator("header").bounding_box()["height"] <= 125
 
 
+@pytest.mark.parametrize("locale", ["uk-UA", "fr-FR", "en-GB"])
+def test_phone_header_stays_small_with_a_healthy_mqtt_broker(server, browser, locale):
+    ctx, d = open_in(server, browser, locale)
+    page = d.page
+    page.set_viewport_size({"width": 390, "height": 844})
+    d.push(d.state(mqtt={"host": "mosquitto:8883", "tls": True, "connected": True, "idle_s": 0}))
+    chip = page.locator("#mqtt")
+    expect(chip).to_be_attached()
+    expect(chip).to_be_hidden()   # справний брокер не займає рядок; його видно за «Деталями»
+    assert page.locator("header").bounding_box()["height"] <= 125
+    page.locator("#header-details").click()
+    expect(chip).to_be_visible()
+    page.locator("#header-details").click()
+    d.push(d.state(mqtt={"host": "mosquitto:8883", "tls": True, "connected": False, "idle_s": 0}))
+    expect(chip).to_be_visible()   # біда видна завжди
+    ctx.close()
+
+
 def test_phone_controls_are_big_enough_for_a_finger(dash):
     page = dash.page
     page.set_viewport_size({"width": 390, "height": 844})

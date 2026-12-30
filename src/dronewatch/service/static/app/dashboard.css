@@ -257,6 +257,7 @@ td.NONE, dd.NONE { color: var(--ok); } td.WARNING, dd.WARNING { color: var(--war
   header .linkbtn { padding: 5px 8px; color: var(--text); }
   header #sound { flex: 1 1 96px; min-width: 0; }   /* ширина не залежить від напису: перший дотик не зсуває екран */
   header:has(#header-details[aria-expanded="false"]) :is(#lang, #logout) { display: none; }   /* мова й вихід потрібні рідко; звук видно завжди */
+  header:has(#header-details[aria-expanded="false"]) #mqtt.live { display: none; }   /* справний брокер за «Деталями»; біду видно завжди */
   .detach { display: none; }   /* на телефоні окремих вікон немає */
   .maplibregl-ctrl-group button { width: 44px; height: 44px; }
   header .spacer { display: none; }
