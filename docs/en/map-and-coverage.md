@@ -58,10 +58,17 @@ When the buildings file (`map.buildings`) is loaded, the simulated demo drones f
 they do not pass through buildings; a dive ends on the roof. The demo ground is flat, so roof height is measured from zero.
 Without the file the flights are unchanged.
 
+## Calm map
+
+Only hostile, diving and selected targets carry their model and altitude; the others show just their number (and `?` when
+the altitude is not believable). Zone, range and sensor labels give way to target labels, except a sensor that has lost
+contact: its label is never hidden.
+
 ## Coverage of the buffer zone
 
-The buffer zone is always highlighted by coverage, in demo and live modes (`GET /api/coverage` for the current sensors,
-`POST` for a layout still being dragged in the editor; computed by the server; a checkbox in the legend turns it off):
+Coverage is off until asked for: the **Coverage** button on the map turns it on, and the browser remembers the choice.
+While sensors are being placed it is always shown. It works in demo and live modes (`GET /api/coverage` for the current
+sensors, `POST` for a layout still being dragged in the editor; computed by the server):
 
 | Class | Meaning |
 |---|---|

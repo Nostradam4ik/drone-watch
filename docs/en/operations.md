@@ -10,7 +10,7 @@
 - [Event floods and thread safety](#event-floods-and-thread-safety)
 - [AI operator assistant](#ai-operator-assistant)
 
-On phones, tap **Details** to show the candidate count, event total, time and signed-in user. Friendly track levels use a muted, high-contrast color.
+On phones the alert list gets most of the screen under a shorter map, controls are sized for a finger, and **Details** shows the candidate count, event total, time, signed-in user, language choice and sign-out. Friendly track levels use a muted, high-contrast color.
 
 New alarms of the same level share one pop-up line with a count, and at most three pop-ups are on screen; the alert list and the
 sound are unchanged. The target card stands beside its target (above it on a narrow screen).

@@ -10,7 +10,7 @@
 - [Afflux d'événements et sûreté des threads](#afflux-dévénements-et-sûreté-des-threads)
 - [Assistant IA de l'opérateur](#assistant-ia-de-lopérateur)
 
-Sur téléphone, touchez **Détails** pour afficher le nombre de candidats, le total des événements, le temps et le compte connecté. Le niveau des pistes amies apparaît dans une couleur discrète et contrastée.
+Sur téléphone, la liste des alertes occupe la plus grande partie de l'écran sous une carte plus basse, les commandes sont dimensionnées pour le doigt, et **Détails** affiche le nombre de candidats, le total des événements, le temps, le compte connecté, le choix de la langue et la déconnexion. Le niveau des pistes amies apparaît dans une couleur discrète et contrastée.
 
 Les nouvelles alarmes d'un même niveau partagent une seule ligne avec un compteur, et trois messages au plus sont affichés à la
 fois ; la liste des alertes et le son ne changent pas. La fiche cible se place à côté de la cible (au-dessus sur un écran étroit).
