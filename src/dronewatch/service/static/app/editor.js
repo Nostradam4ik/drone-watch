@@ -82,6 +82,7 @@ const covSignature = () => JSON.stringify([floorOn(), accOn(), treesOn(), sizeOf
 function clearCoverage() {
   if (S.map && S.map.getSource("coverage")) S.map.getSource("coverage").setData(fc([]));
   document.getElementById("cov-stats").innerHTML = ""; covSig = "";
+  clearTimeout(covTimer); covTimer = null;   // і запит, що ще чекає в черзі: інакше він намалює вимкнене
   covSeq++; covPending = "";   // відповідь, що ще летить, належить старому режиму: не малюємо її
 }
 
@@ -107,7 +108,9 @@ async function runCoverage() {
     if (r.status === 401) { location.replace("/login"); return; }
     if (my !== covSeq) return;   // застаріла відповідь: з'явилась новіша розстановка
     if (!r.ok) { clearCoverage(); covSig = sig; document.getElementById("cov-stats").textContent = t("cov.unavailable"); return; }
-    if (drawCoverage(await r.json(), withTrees)) covSig = sig;
+    const data = await r.json();
+    if (my !== covSeq) return;   // поки читали відповідь, покриття вимкнули або змінили
+    if (drawCoverage(data, withTrees)) covSig = sig;
   } catch (err) { /* сервіс тимчасово недоступний: підсвітка просто лишається попередньою */ }
   finally { if (my === covSeq) covPending = ""; }
 }

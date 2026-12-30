@@ -501,6 +501,10 @@ def test_coverage_is_off_until_asked_for_and_the_choice_is_remembered(dash):
     button.click()
     expect(stats).to_have_count(0)
     expect(button).to_have_attribute("aria-pressed", "false")
+    dash.page.evaluate("() => { const b = document.querySelector('#cov-toggle'); b.click(); b.click(); }")   # запит ще в черзі
+    dash.page.wait_for_timeout(2000)
+    expect(button).to_have_attribute("aria-pressed", "false")
+    expect(stats).to_have_count(0)
     dash.page.locator("#legend-toggle").click()
     dash.page.locator("#cov-floor").check()   # ці галочки малюють той самий шар, тож вмикають його
     expect(button).to_have_attribute("aria-pressed", "true")
