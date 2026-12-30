@@ -368,13 +368,85 @@ def test_phone_header_keeps_the_map_in_view(dash):
     height = page.locator("header").bounding_box()["height"]
     print(f"phone header {height}px")
     assert height <= 125
-    for selector in ("#conn", "#sens", "#lang", "#sound", "#logout"):
+    for selector in ("#conn", "#sens", "#sound"):   # стан звуку має бути видно завжди
         expect(page.locator(selector)).to_be_visible()
-    expect(page.locator("#s-ev")).to_be_hidden()
+    for selector in ("#s-ev", "#lang", "#logout"):
+        expect(page.locator(selector)).to_be_hidden()
     page.locator("#header-details").click()
-    expect(page.locator("#s-ev")).to_be_visible()
+    for selector in ("#s-ev", "#lang", "#logout"):
+        expect(page.locator(selector)).to_be_visible()
     page.locator("#header-details").click()
     expect(page.locator("#s-ev")).to_be_hidden()
+
+
+def test_phone_shows_two_alerts_under_the_map(dash):
+    page = dash.page
+    page.set_viewport_size({"width": 390, "height": 844})
+    dash.push(dash.state(alerts=[alert(i, i) for i in (1, 2, 3)], tracks=[track(i) for i in range(1, 9)]))
+    second = page.locator("#alerts .alert").nth(1)
+    expect(second).to_be_visible()
+    box, lst = second.bounding_box(), page.locator("#alerts").bounding_box()
+    assert box["y"] + box["height"] <= lst["y"] + lst["height"], (box, lst)   # список прокручується: не лише "на екрані", а видно цілком
+    assert page.locator("#mapwrap").bounding_box()["height"] <= 844 * 0.36
+
+
+def test_phone_folded_legend_takes_little_of_the_map(dash):
+    dash.page.set_viewport_size({"width": 390, "height": 844})
+    dash.push(dash.state())
+    box = dash.page.locator("#legend").bounding_box()
+    assert box["height"] <= 50, box   # лише рядок кнопок під палець, без порожніх полів навколо
+
+
+def test_phone_open_legend_can_always_be_closed(dash):
+    page = dash.page
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.evaluate("localStorage.setItem('dw-coverage', 'on')")   # з покриттям легенда найвища
+    page.reload()
+    dash.push(dash.state())
+    button = page.locator("#legend-toggle")
+    expect(page.locator("#cov-toggle")).to_have_attribute("aria-pressed", "true")
+    button.click()
+    for _ in range(2):   # другий прохід: відкрита легенда памʼятається після перезавантаження
+        expect(button).to_have_attribute("aria-expanded", "true")
+        expect(button).to_be_in_viewport()
+        legend, area = page.locator("#legend").bounding_box(), page.locator("#mapwrap").bounding_box()
+        assert legend["y"] >= area["y"], (legend, area)
+        page.reload()
+        dash.push(dash.state())
+    expect(button).to_have_attribute("aria-expanded", "true")   # сторінка вже ожила
+    expect(page.locator("#cov-stats div").first).to_be_attached()   # цифри покриття довантажились: легенда більше не росте
+    button.click()
+    expect(button).to_have_attribute("aria-expanded", "false")
+
+
+def test_phone_first_tap_does_not_move_the_screen(dash):
+    page = dash.page
+    page.set_viewport_size({"width": 390, "height": 844})
+    dash.push(dash.state())
+    page.reload()   # свіжа сторінка: звук ще не дозволений, на кнопці довгий напис
+    dash.push(dash.state())
+    expect(page.locator("#sound")).to_contain_text("клікніть")
+    before = page.locator("#mapwrap").bounding_box()["y"]
+    page.mouse.click(200, 400)
+    expect(page.locator("#sound")).not_to_contain_text("клікніть")
+    assert page.locator("#mapwrap").bounding_box()["y"] == before
+    assert page.locator("header").bounding_box()["height"] <= 125
+
+
+def test_phone_controls_are_big_enough_for_a_finger(dash):
+    page = dash.page
+    page.set_viewport_size({"width": 390, "height": 844})
+    dash.push(dash.state(tracks=[track(1)], alerts=[alert(1, 1)]))
+    expect(page.locator("#alerts .alert").first).to_be_visible()
+    small = """() => [...document.querySelectorAll("button, select, summary")]
+        .filter(e => e.offsetParent && !e.classList.contains("maplibregl-ctrl-attrib-button"))
+        .filter(e => { const r = e.getBoundingClientRect(); return r.height && r.height < 43.5; })
+        .map(e => (e.id || e.className || e.textContent.trim()) + " " + Math.round(e.getBoundingClientRect().height))"""
+    assert page.evaluate(small) == []
+    page.locator("#header-details").click()
+    page.locator("#legend-toggle").click()
+    assert page.evaluate(small) == []
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
 
 def test_negative_altitude_is_flagged_on_map_and_table(dash):
