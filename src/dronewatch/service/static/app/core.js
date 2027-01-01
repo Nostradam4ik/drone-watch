@@ -58,10 +58,10 @@ let pressedAt = null, pressedUntil = 0, pressedKey = null;
 // Що саме під пальцем у живому списку: список, запис і кнопка. Таймер лише відкладає перемальовування, а клік миші чи
 // пальця доходить тільки тоді, коли він влучив у те саме, на чому почався. Інакше (стеля минула, верстка зсунулась) гине.
 function pressKey(el) {
-  const list = el.closest && el.closest("#alerts, #tbody, #lost-list, #sensors");
+  const list = el.closest && el.closest("#alerts, #tbody, #lost-list, #sensors, #undo");
   if (!list) return null;
-  const row = el.closest(".alert, tr, .lost-row, .sensor"), button = el.closest("button, input");
-  const id = row && [row.dataset.track, row.dataset.id, row.querySelector(".rv")?.dataset.id];
+  const row = el.closest(".alert, tr, .lost-row, .sensor, #undo"), button = el.closest("button, input");
+  const id = row && [row.dataset.track, row.dataset.id, row.querySelector(".rv")?.dataset.id, row.dataset.offer];
   return JSON.stringify([list.id, id, button && [{ ...button.dataset }, button.classList.contains("friends")]]);
 }
 addEventListener("pointerdown", e => { pressedAt = e.target; pressedKey = pressKey(e.target); pressedUntil = performance.now() + HOLD_MS; }, true);

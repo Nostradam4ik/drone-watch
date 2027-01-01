@@ -223,12 +223,14 @@ async function sendReview(id, status, note = noteDraft[id] || null) {   // true:
 
 // «Скасувати»: рішення вже на сервері, скасування записує поверх нього попереднє (обидва лишаються в історії й журналі дій).
 const UNDO_MS = 10000;
-let undo = null, undoTimer = 0;
+let undo = null, undoTimer = 0, offers = 0;
 function offerUndo(next) {
   clearTimeout(undoTimer);
   undo = next;
   const bar = document.getElementById("undo");
   bar.hidden = !undo;
+  bar.dataset.offer = ++offers;   // натиск належить тій пропозиції, на якій почався (pressKey у core.js)
+  bar.querySelector("button").blur();   // пробіл спрацьовує на відпусканні: без фокуса він не скасує вже іншу тривогу
   if (!undo) return;
   bar.querySelector("span").textContent = t("review.done", { id: undo.track, what: REVIEW_TEXT[undo.status] });
   undoTimer = setTimeout(() => offerUndo(null), UNDO_MS);

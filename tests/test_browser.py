@@ -1119,6 +1119,45 @@ def test_an_emptied_list_does_not_pull_the_button_from_under_the_finger(touch):
     assert sent[0]["id"] == 1
 
 
+@pytest.mark.parametrize("press", ["mouse", "space"])
+def test_undo_never_reverses_a_decision_that_arrived_under_the_press(dash, press):
+    """Відповідь на друге рішення може прийти, поки «Скасувати» натиснуте: кнопка та сама, а ціль уже інша."""
+    sent, held = [], []
+
+    def review(route: Any) -> None:
+        sent.append((int(route.request.url.split("/")[-2]), route.request.post_data_json["status"]))
+        if len(sent) == 2:
+            held.append(route)   # відповідь на друге рішення затримуємо
+        else:
+            route.fulfill(status=200, content_type="application/json", body="{}")
+    page = dash.page
+    page.route("**/api/incidents/*/review", review)
+    dash.push(dash.state(alerts=[alert(2, 2), alert(1, 1)]))
+    bar = page.locator("#undo span")
+    page.locator('.rv[data-id="1"] button[data-review="confirmed"]').click()
+    expect(bar).to_contain_text("#1")
+    page.locator('.rv[data-id="2"] button[data-review="confirmed"]').click()
+    wait_sent(page, held, 1)
+    button = page.locator("#undo button")
+    if press == "mouse":
+        page.mouse.move(*centre(button))
+        page.mouse.down()
+    else:
+        button.focus()
+        page.keyboard.down("Space")
+    held[0].fulfill(status=200, content_type="application/json", body="{}")
+    expect(bar).to_contain_text("#2")
+    if press == "mouse":
+        page.mouse.up()
+    else:
+        page.keyboard.up("Space")
+    page.wait_for_timeout(300)
+    assert sent == [(1, "confirmed"), (2, "confirmed")]
+    button.click()   # свіже натискання скасовує те, що написано на панелі
+    wait_sent(page, sent, 3)
+    assert sent[2] == (2, "new")
+
+
 def test_a_decision_from_the_keyboard_still_works(dash):
     sent = record_reviews(dash.page)
     dash.push(dash.state(alerts=[alert(1, 1)]))
