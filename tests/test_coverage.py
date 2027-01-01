@@ -1,10 +1,15 @@
 """Підсвітка покриття буферної зони: що система зможе зробити з ціллю в кожній точці (радар, тріангуляція, ідентифікація)."""
+import asyncio
+import threading
+
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from dronewatch.fusion.sim import make_sensor
 from dronewatch.geo import LocalFrame
 from dronewatch.service import config
+from dronewatch.service import coverage as coverage_module
 from dronewatch.service.app import app, build_runtime
 from dronewatch.service.coverage import BLIND, GOOD, MAX_CELLS, STRONG, WEAK, coverage
 from dronewatch.service.dashboard_web import DashboardAccess
@@ -92,6 +97,31 @@ def test_coverage_endpoint_computes_without_changing_the_live_layout(client):
     r = client.post("/api/coverage", json=body)
     assert r.status_code == 200 and r.json()["stats"]["ident"] == 100.0 and r.json()["cells"]
     assert client.get("/api/config").json()["sensors"] == before
+
+
+def test_coverage_preview_does_not_hold_up_other_requests(client, monkeypatch):
+    """Редактор кличе покриття під час перетягування; поки воно рахується, сервер має відповідати іншим."""
+    entered, release, released = threading.Event(), threading.Event(), []
+
+    def slow(*args, **kwargs):
+        entered.set()
+        released.append(release.wait(5))   # стеля, щоб тест не завис, якщо рахунок стоїть на циклі подій
+        return {"cells": []}
+    monkeypatch.setattr(coverage_module, "coverage", slow)
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://testserver",
+                                     cookies=dict(client.cookies)) as c:
+            body = {"sensors": [{"id": "r1", "type": "radar-short", "x": 0, "y": 0}]}
+            post = asyncio.create_task(c.post("/api/coverage", json=body))
+            assert await asyncio.to_thread(entered.wait, 5)
+            other = await c.get("/api/config")
+            still_counting = not post.done()
+            release.set()
+            return other, still_counting, await post
+    other, still_counting, preview = asyncio.run(run())
+    assert other.status_code == 200 and still_counting and released == [True]
+    assert preview.status_code == 200
 
 
 @pytest.mark.parametrize("body", [{"sensors": []}, {"sensors": [{"id": "bad id", "type": "rf", "x": 0, "y": 0}]},

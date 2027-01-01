@@ -91,11 +91,12 @@ def get_coverage(rt: RuntimeDep, floor: bool = False, trees: bool = False, accur
 
 
 @router.post("/api/coverage", dependencies=[Depends(json_post_guard)])
-async def post_coverage(_: AdminDep, body: layout.Layout, rt: RuntimeDep, floor: bool = False,
-                        trees: bool = False, accuracy: bool = False, target: DroneSize = "micro") -> dict[str, Any]:
+def post_coverage(_: AdminDep, body: layout.Layout, rt: RuntimeDep, floor: bool = False,
+                  trees: bool = False, accuracy: bool = False, target: DroneSize = "micro") -> dict[str, Any]:
     """Що покриває ця розстановка в буферній зоні (клітинки з класом). Нічого не змінює: лише рахує для підсвітки в редакторі.
     Лише для admin (інструмент редактора), але в журнал не пишеться: стану не змінює, а редактор кличе його щокілька сотень мс
-    під час перетягування, і журнал (та SQLite-коміти в циклі подій) потонули б у попередніх переглядах."""
+    під час перетягування, і журнал (та SQLite-коміти в циклі подій) потонули б у попередніх переглядах.
+    Звичайний `def`, не `async`: рахунок іде 100-200 мс, тож він у потоці й не тримає цикл подій (прийом подій, кадри)."""
     return coverage.coverage(layout.build(body), None, coverage_sight(rt, trees), rt.target_alt, floor, accuracy, target)
 
 
