@@ -108,7 +108,7 @@ export function render(msg) {
       if (!seenAlerts.has(k) && !firstMsg && !a.restored && !a.quiet) toast(a);
     });
     seenAlerts = current;   // памʼятаємо лише тривоги, що ще в списку: множина не росте безмежно
-  } else if (lastAlerts !== "") { lastAlerts = ""; seenAlerts = new Set(); box.innerHTML = `<div class="empty">${esc(t("alerts.empty"))}</div>`; }
+  } else if (lastAlerts !== "" && !pressed(box)) { lastAlerts = ""; seenAlerts = new Set(); box.innerHTML = `<div class="empty">${esc(t("alerts.empty"))}</div>`; }
   renderLost(msg);
   if (!PANEL) soundCheck(msg, firstMsg);   // звук лише в головному вікні, інакше сигнал лунав би двічі
   firstMsg = false;
@@ -122,10 +122,10 @@ export function render(msg) {
 let seenLost = new Set(), lostHtml = "";
 function renderLost(msg) {
   const list = msg.lost || [], box = document.getElementById("lost-box");
-  box.hidden = !list.length;
+  const rowsBox = document.getElementById("lost-list");
+  if (!pressed(rowsBox)) box.hidden = !list.length;
   const html = list.map(r => `<div class="lost-row" data-id="${r.id}" title="${esc(t("lost.row_tip"))}"><span><b>#${r.id}</b> ${esc(serverText(r.model_name) || t("lost.target"))} · ${esc(t("lost.ago", { n: Math.round(r.age) }))}</span>` +
     `<span class="why">${esc(LOST_TEXT[r.reason] || t("lost.generic"))}</span></div>`).join("");
-  const rowsBox = document.getElementById("lost-list");
   if (html !== lostHtml && !pressed(rowsBox)) { lostHtml = html; rowsBox.innerHTML = html; }
   const now = new Set(list.map(r => r.id));
   if (!firstMsg && !PANEL) list.forEach(r => { if (!seenLost.has(r.id) && r.side !== "friend") toast({ level: "WARNING", text: t("toast.lost", { id: r.id, why: LOST_TEXT[r.reason] || "" }) }); });
@@ -311,7 +311,7 @@ export function renderSensors(list) {
   const kindName = s => { const c = S.cfg && S.cfg.sensors.find(x => x.id === s.id), type = c && typeInfo(c.type); return type ? serverText(type.name) : (KIND_TEXT[s.label] || s.label); };
   const sensorBox = document.getElementById("sensors");
   if (!pressed(sensorBox)) sensorBox.innerHTML = list.map(s =>
-    `<div class="sensor ${s.state}"><i></i><span>${esc(s.id)} <span class="st">${esc(kindName(s))}${esc(specOf(s))}</span></span>` +
+    `<div class="sensor ${s.state}" data-id="${esc(s.id)}"><i></i><span>${esc(s.id)} <span class="st">${esc(kindName(s))}${esc(specOf(s))}</span></span>` +
     `<span class="st">${SENSOR_TEXT[s.state]}${s.state === "LOST" && s.age_s != null ? " · " + Math.round(s.age_s) + " " + t("unit.s") : ""}</span>` +
     (S.editing ? `<label class="sensor-h" title="${esc(t("sensor.height_tip"))}">↑<input type="number" min="0" max="300" step="1" data-h="${esc(s.id)}" value="${esc(String(((S.cfg && S.cfg.sensors.find(x => x.id === s.id)) || {}).height || 0))}" aria-label="${esc(t("sensor.height_aria", { id: s.id }))}"> ${t("unit.m")}</label>` : "") +
     (S.editing && beamOf(s.id) ? `<label class="sensor-h" title="${esc(t("sensor.tilt_tip", { v: beamOf(s.id).vfov_deg }))}">∠<input type="number" min="-45" max="90" step="1" data-tilt="${esc(s.id)}" value="${esc(String(beamOf(s.id).tilt_deg || 0))}" aria-label="${esc(t("sensor.tilt_aria", { id: s.id }))}">°</label>` : "") +

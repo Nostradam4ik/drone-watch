@@ -1008,11 +1008,11 @@ def test_a_double_click_decides_one_alert_only(dash):
 
 
 # ---------- кадр, що прийшов між натисканням і відпусканням, не краде клік ----------
-def push_while_pressed(d: Dashboard, frame: dict[str, Any]) -> None:
+def push_while_pressed(d: Dashboard, frame: dict[str, Any], mark: int = 4321) -> None:
     """Шле кадр і чекає, поки сторінка його намалює (лічильник подій у шапці від натискання не залежить)."""
-    frame["stats"]["events_in"] = 4321
+    frame["stats"]["events_in"] = mark
     d.push(frame)
-    expect(d.page.locator("#s-ev")).to_have_text("4321")
+    expect(d.page.locator("#s-ev")).to_have_text(str(mark))
 
 
 def centre(target: Any) -> tuple[float, float]:
@@ -1035,8 +1035,9 @@ def test_a_new_alarm_under_a_pressed_button_does_not_lose_the_decision(dash):
     expect(dash.page.locator("#alerts .alert")).to_have_count(2)   # відпустили: список наздоганяє
 
 
-def test_a_tap_never_lands_on_the_alarm_that_arrived_under_the_finger(server, browser):
-    """На дотику клік шукає ціль наприкінці натискання: перебудований список підставив би під палець іншу тривогу."""
+@pytest.fixture
+def touch(server, browser):
+    """Дашборд із сенсорним екраном: дотики йдуть через CDP, щоб між початком і кінцем міг прийти кадр."""
     ctx = browser.new_context(reduced_motion="reduce", viewport={"width": 1400, "height": 900}, locale=UK, has_touch=True)
     ctx.add_init_script(NO_STALE_WATCH)
     page = ctx.new_page()
@@ -1049,17 +1050,81 @@ def test_a_tap_never_lands_on_the_alarm_that_arrived_under_the_finger(server, br
     page.route_web_socket("**/ws", on_ws)
     page.goto(server["base"] + "/")
     wait_for_socket(d)
-    sent = record_reviews(page)
-    d.push(d.state(alerts=[alert(1, 1)]))
-    x, y = centre(page.locator('.rv[data-id="1"] button[data-review="confirmed"]'))
     cdp = ctx.new_cdp_session(page)
-    cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x, "y": y}]})
-    push_while_pressed(d, d.state(alerts=[alert(2, 2), alert(1, 1)]))
-    cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
-    wait_sent(page, sent, 1)
-    assert sent[0]["id"] == 1
+
+    def finger(kind: str, at: tuple[float, float] | None = None) -> None:
+        cdp.send("Input.dispatchTouchEvent", {"type": kind, "touchPoints": [{"x": at[0], "y": at[1]}] if at else []})
+    yield d, finger
     ctx.close()
     assert not errors, "\n".join(errors)
+
+
+def decision(page: Any, incident: int, status: str) -> Any:
+    return page.locator(f'.rv[data-id="{incident}"] button[data-review="{status}"]')
+
+
+def test_a_tap_never_lands_on_the_alarm_that_arrived_under_the_finger(touch):
+    """На дотику клік шукає ціль наприкінці натискання: перебудований список підставив би під палець іншу тривогу."""
+    d, finger = touch
+    sent = record_reviews(d.page)
+    d.push(d.state(alerts=[alert(1, 1)]))
+    finger("touchStart", centre(decision(d.page, 1, "confirmed")))
+    push_while_pressed(d, d.state(alerts=[alert(2, 2), alert(1, 1)]))
+    finger("touchEnd")
+    wait_sent(d.page, sent, 1)
+    assert sent[0]["id"] == 1
+
+
+def test_a_long_tap_that_outlives_the_hold_decides_nothing(touch):
+    """Стеля утримання минула, список перебудувався: краще загублене натискання, ніж рішення по чужій тривозі."""
+    d, finger = touch
+    sent = record_reviews(d.page)
+    d.push(d.state(alerts=[alert(1, 1)]))
+    finger("touchStart", centre(decision(d.page, 1, "confirmed")))
+    d.page.wait_for_timeout(1200)
+    push_while_pressed(d, d.state(alerts=[alert(2, 2), alert(1, 1)]))
+    finger("touchEnd")
+    d.page.wait_for_timeout(300)
+    decision(d.page, 1, "dismissed").click()   # наступне справжнє натискання: воно й має бути єдиним рішенням
+    wait_sent(d.page, sent, 1)
+    assert [(r["id"], r["status"]) for r in sent] == [(1, "dismissed")]
+
+
+def test_a_tap_that_began_beside_a_button_never_decides(touch):
+    d, finger = touch
+    sent = record_reviews(d.page)
+    d.push(d.state(alerts=[alert(2, 2), alert(1, 1)]))
+    below = centre(decision(d.page, 1, "confirmed"))   # тут кнопка опиниться, коли прийде друга тривога
+    d.push(d.state(alerts=[alert(1, 1)]))
+    expect(d.page.locator('.rv[data-id="2"]')).to_have_count(0)
+    finger("touchStart", below)
+    d.page.wait_for_timeout(1200)
+    push_while_pressed(d, d.state(alerts=[alert(2, 2), alert(1, 1)]))
+    finger("touchEnd")
+    d.page.wait_for_timeout(300)
+    decision(d.page, 1, "dismissed").click()
+    wait_sent(d.page, sent, 1)
+    assert [(r["id"], r["status"]) for r in sent] == [(1, "dismissed")]
+
+
+def test_an_emptied_list_does_not_pull_the_button_from_under_the_finger(touch):
+    d, finger = touch
+    sent = record_reviews(d.page)
+    d.push(d.state(alerts=[alert(1, 1)]))
+    finger("touchStart", centre(decision(d.page, 1, "confirmed")))
+    push_while_pressed(d, d.state(alerts=[]))
+    push_while_pressed(d, d.state(alerts=[alert(2, 2)]), 4322)
+    finger("touchEnd")
+    wait_sent(d.page, sent, 1)
+    assert sent[0]["id"] == 1
+
+
+def test_a_decision_from_the_keyboard_still_works(dash):
+    sent = record_reviews(dash.page)
+    dash.push(dash.state(alerts=[alert(1, 1)]))
+    decision(dash.page, 1, "confirmed").press("Enter")
+    wait_sent(dash.page, sent, 1)
+    assert sent[0]["id"] == 1
 
 
 def test_a_press_on_a_sensor_survives_the_next_frame(dash):
@@ -1109,6 +1174,13 @@ def test_a_pressed_lost_target_row_stays_until_released(dash):
     dash.page.mouse.up()
     dash.push(lost(6.0))
     expect(row).to_contain_text("6")
+    dash.page.mouse.move(*centre(row))
+    dash.page.mouse.down()
+    push_while_pressed(dash, dash.state(lost=[]), 4322)
+    expect(row).to_be_visible()   # порожній список не ховає блок, поки на ньому натиснуто
+    dash.page.mouse.up()
+    dash.push(dash.state(lost=[]))
+    expect(row).to_be_hidden()
 
 
 def test_a_held_button_does_not_freeze_the_list_for_good(dash):

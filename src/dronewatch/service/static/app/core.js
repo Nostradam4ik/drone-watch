@@ -54,11 +54,24 @@ export const trails = new Map();   // id цілі -> останні точки �
 // шукає ціль уже після відпускання і влучив би в сусідню картку (підтвердив би чужу тривогу).
 const HOLD_MS = 1000;   // стеля: затиснута кнопка не заморожує список
 const CLICK_MS = 300;   // на дотику click приходить пізніше за pointerup
-let pressedAt = null, pressedUntil = 0;
-addEventListener("pointerdown", e => { pressedAt = e.target; pressedUntil = performance.now() + HOLD_MS; }, true);
+let pressedAt = null, pressedUntil = 0, pressedKey = null;
+// Що саме під пальцем у живому списку: список, запис і кнопка. Таймер лише відкладає перемальовування, а клік миші чи
+// пальця доходить тільки тоді, коли він влучив у те саме, на чому почався. Інакше (стеля минула, верстка зсунулась) гине.
+function pressKey(el) {
+  const list = el.closest && el.closest("#alerts, #tbody, #lost-list, #sensors");
+  if (!list) return null;
+  const row = el.closest(".alert, tr, .lost-row, .sensor"), button = el.closest("button, input");
+  const id = row && [row.dataset.track, row.dataset.id, row.querySelector(".rv")?.dataset.id];
+  return JSON.stringify([list.id, id, button && [{ ...button.dataset }, button.classList.contains("friends")]]);
+}
+addEventListener("pointerdown", e => { pressedAt = e.target; pressedKey = pressKey(e.target); pressedUntil = performance.now() + HOLD_MS; }, true);
 addEventListener("pointerup", () => { pressedUntil = Math.min(pressedUntil, performance.now() + CLICK_MS); }, true);
 addEventListener("pointercancel", () => { pressedUntil = 0; }, true);   // почалась прокрутка: кліку не буде
-addEventListener("click", () => { pressedUntil = 0; }, true);   // до обробників: вони самі перемальовують після кліку
+addEventListener("click", e => {   // раніше за обробники: вони самі перемальовують після кліку
+  pressedUntil = 0;
+  const key = e.detail ? pressKey(e.target) : null;   // detail 0: клавіатура, там фокус уже на самій кнопці
+  if (key !== null && key !== pressedKey) { e.stopPropagation(); e.preventDefault(); }
+}, true);
 export const pressed = el => performance.now() < pressedUntil && el.contains(pressedAt);
 
 // CSP (style-src 'self') забороняє атрибут style у розмітці. Колір, відомий лише з даних, кладемо в data-bg чи data-fg і
