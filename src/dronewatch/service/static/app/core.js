@@ -54,7 +54,8 @@ export const trails = new Map();   // id цілі -> останні точки �
 // шукає ціль уже після відпускання і влучив би в сусідню картку (підтвердив би чужу тривогу).
 const HOLD_MS = 1000;   // стеля: затиснута кнопка не заморожує список
 const CLICK_MS = 300;   // на дотику click приходить пізніше за pointerup
-let pressedAt = null, pressedUntil = 0, pressedKey = null;
+let pressedAt = null, pressedUntil = 0, releasedKey;
+const downKeys = new Map();   // pointerId -> що було під цим вказівником, коли його головну кнопку натиснули
 // Що саме під пальцем у живому списку: список, запис і кнопка. Таймер лише відкладає перемальовування, а клік миші чи
 // пальця доходить тільки тоді, коли він влучив у те саме, на чому почався. Інакше (стеля минула, верстка зсунулась) гине.
 function pressKey(el) {
@@ -64,13 +65,20 @@ function pressKey(el) {
   const id = row && [row.dataset.track, row.dataset.id, row.querySelector(".rv")?.dataset.id, row.dataset.offer];
   return JSON.stringify([list.id, id, button && [{ ...button.dataset }, button.classList.contains("friends")]]);
 }
-addEventListener("pointerdown", e => { pressedAt = e.target; pressedKey = pressKey(e.target); pressedUntil = performance.now() + HOLD_MS; }, true);
-addEventListener("pointerup", () => { pressedUntil = Math.min(pressedUntil, performance.now() + CLICK_MS); }, true);
-addEventListener("pointercancel", () => { pressedUntil = 0; }, true);   // почалась прокрутка: кліку не буде
+addEventListener("pointerdown", e => {
+  pressedAt = e.target; pressedUntil = performance.now() + HOLD_MS;
+  if (e.button === 0) downKeys.set(e.pointerId, pressKey(e.target)); else downKeys.delete(e.pointerId);
+}, true);
+addEventListener("pointerup", e => {
+  pressedUntil = Math.min(pressedUntil, performance.now() + CLICK_MS);
+  if (e.button === 0) { releasedKey = downKeys.get(e.pointerId); downKeys.delete(e.pointerId); }   // click іде одразу за цим pointerup
+}, true);
+addEventListener("pointercancel", e => { pressedUntil = 0; downKeys.delete(e.pointerId); }, true);   // почалась прокрутка: кліку не буде
 addEventListener("click", e => {   // раніше за обробники: вони самі перемальовують після кліку
   pressedUntil = 0;
   const key = e.detail ? pressKey(e.target) : null;   // detail 0: клавіатура, там фокус уже на самій кнопці
-  if (key !== null && key !== pressedKey) { e.stopPropagation(); e.preventDefault(); }
+  if (key !== null && key !== releasedKey) { e.stopPropagation(); e.preventDefault(); }
+  if (e.detail) releasedKey = undefined;   // один натиск, один клік
 }, true);
 export const pressed = el => performance.now() < pressedUntil && el.contains(pressedAt);
 

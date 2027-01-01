@@ -1090,6 +1090,22 @@ def test_a_long_tap_that_outlives_the_hold_decides_nothing(touch):
     assert [(r["id"], r["status"]) for r in sent] == [(1, "dismissed")]
 
 
+@pytest.mark.parametrize("button", ["left", "right"])
+def test_a_second_pointer_cannot_lend_its_press_to_a_tap(touch, button):
+    """Палець і миша разом: натискання миші на чужій тривозі не робить її ціллю дотику, що почався раніше."""
+    d, finger = touch
+    sent = record_reviews(d.page)
+    d.push(d.state(alerts=[alert(1, 1)]))
+    finger("touchStart", centre(decision(d.page, 1, "confirmed")))
+    d.page.wait_for_timeout(1200)
+    push_while_pressed(d, d.state(alerts=[alert(2, 2), alert(1, 1)]))
+    d.page.mouse.move(*centre(decision(d.page, 2, "confirmed")))
+    d.page.mouse.down(button=button)
+    finger("touchEnd")
+    d.page.wait_for_timeout(500)
+    assert sent == []
+
+
 def test_a_tap_that_began_beside_a_button_never_decides(touch):
     d, finger = touch
     sent = record_reviews(d.page)
