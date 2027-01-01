@@ -2,7 +2,7 @@
 // Радар міряє лише положення й рух. Тип і приналежність дає RF-ідентифікація (протокол дрона), а без неї лишається
 // явно позначена оцінка за швидкістю й висотою, а не вигадана класифікація.
 import { serverText, t } from "./i18n.js";
-import { altText, altWarning, LEVEL_TEXT, S, SIDE, esc, evidenceText, mdLite, paint, radarHint } from "./core.js";
+import { altText, altWarning, LEVEL_TEXT, S, SIDE, esc, evidenceText, mdLite, paint, pressed, radarHint } from "./core.js";
 import { pushData, toLL } from "./map.js";
 import { ensureViewer, setDroneModel, startViewer, stopViewer } from "./viewer3d.js";
 
@@ -64,9 +64,11 @@ function fillDossier(p, track) {
   const parts = dossierParts(track);
   p._head.innerHTML = parts.head;
   paint(p._head);
-  p._body.innerHTML = parts.body;
-  const det = p._body.querySelector("details");
-  if (det) det.addEventListener("toggle", () => { detailsOpen = det.open; });
+  if (!pressed(p._body)) {
+    p._body.innerHTML = parts.body;
+    const det = p._body.querySelector("details");
+    if (det) det.addEventListener("toggle", () => { detailsOpen = det.open; });
+  }
   const side = SIDE[track.side] || SIDE.unknown, ghost = !track.shape;
   const v = ensureViewer(p._view);
   p._view.hidden = !v;

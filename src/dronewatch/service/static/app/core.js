@@ -50,6 +50,17 @@ export const S = { cfg: null, state: null, selected: null, map: null, popup: nul
   editing: false, tool: null, drag: null, suppressClick: false, reloading: false,
   replay: null, liveMsg: null };   // replay: відтворення інциденту (replay.js); liveMsg: останній живий кадр, поки воно йде
 export const trails = new Map();   // id цілі -> останні точки шлейфу
+// Поки на елементі натиснуто, його вміст не перемальовуємо: вузол під курсором зник би разом із кліком, а на дотику клік
+// шукає ціль уже після відпускання і влучив би в сусідню картку (підтвердив би чужу тривогу).
+const HOLD_MS = 1000;   // стеля: затиснута кнопка не заморожує список
+const CLICK_MS = 300;   // на дотику click приходить пізніше за pointerup
+let pressedAt = null, pressedUntil = 0;
+addEventListener("pointerdown", e => { pressedAt = e.target; pressedUntil = performance.now() + HOLD_MS; }, true);
+addEventListener("pointerup", () => { pressedUntil = Math.min(pressedUntil, performance.now() + CLICK_MS); }, true);
+addEventListener("pointercancel", () => { pressedUntil = 0; }, true);   // почалась прокрутка: кліку не буде
+addEventListener("click", () => { pressedUntil = 0; }, true);   // до обробників: вони самі перемальовують після кліку
+export const pressed = el => performance.now() < pressedUntil && el.contains(pressedAt);
+
 // CSP (style-src 'self') забороняє атрибут style у розмітці. Колір, відомий лише з даних, кладемо в data-bg чи data-fg і
 // фарбуємо через CSSOM одразу після вставки: paint(елемент, у який щойно поклали розмітку).
 export function paint(root) {

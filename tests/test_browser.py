@@ -1007,6 +1007,120 @@ def test_a_double_click_decides_one_alert_only(dash):
     assert [s["id"] for s in sent] == [1]
 
 
+# ---------- кадр, що прийшов між натисканням і відпусканням, не краде клік ----------
+def push_while_pressed(d: Dashboard, frame: dict[str, Any]) -> None:
+    """Шле кадр і чекає, поки сторінка його намалює (лічильник подій у шапці від натискання не залежить)."""
+    frame["stats"]["events_in"] = 4321
+    d.push(frame)
+    expect(d.page.locator("#s-ev")).to_have_text("4321")
+
+
+def centre(target: Any) -> tuple[float, float]:
+    target.scroll_into_view_if_needed()
+    box = target.bounding_box()
+    return box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+
+
+def test_a_new_alarm_under_a_pressed_button_does_not_lose_the_decision(dash):
+    sent = record_reviews(dash.page)
+    dash.push(dash.state(alerts=[alert(1, 1)]))
+    dash.page.mouse.move(*centre(dash.page.locator('.rv[data-id="1"] button[data-review="confirmed"]')))
+    dash.page.mouse.down()
+    both = [alert(2, 2), alert(1, 1)]
+    push_while_pressed(dash, dash.state(alerts=both))
+    dash.page.mouse.up()
+    wait_sent(dash.page, sent, 1)
+    assert sent[0]["id"] == 1
+    dash.push(dash.state(alerts=both))
+    expect(dash.page.locator("#alerts .alert")).to_have_count(2)   # відпустили: список наздоганяє
+
+
+def test_a_tap_never_lands_on_the_alarm_that_arrived_under_the_finger(server, browser):
+    """На дотику клік шукає ціль наприкінці натискання: перебудований список підставив би під палець іншу тривогу."""
+    ctx = browser.new_context(reduced_motion="reduce", viewport={"width": 1400, "height": 900}, locale=UK, has_touch=True)
+    ctx.add_init_script(NO_STALE_WATCH)
+    page = ctx.new_page()
+    errors = watch_errors(page)
+    assert sign_in(page, server["base"], "operator") == 200
+    d = Dashboard(page, server["cfg"])
+
+    def on_ws(ws: WebSocketRoute) -> None:
+        d.ws = ws
+    page.route_web_socket("**/ws", on_ws)
+    page.goto(server["base"] + "/")
+    wait_for_socket(d)
+    sent = record_reviews(page)
+    d.push(d.state(alerts=[alert(1, 1)]))
+    x, y = centre(page.locator('.rv[data-id="1"] button[data-review="confirmed"]'))
+    cdp = ctx.new_cdp_session(page)
+    cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x, "y": y}]})
+    push_while_pressed(d, d.state(alerts=[alert(2, 2), alert(1, 1)]))
+    cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+    wait_sent(page, sent, 1)
+    assert sent[0]["id"] == 1
+    ctx.close()
+    assert not errors, "\n".join(errors)
+
+
+def test_a_press_on_a_sensor_survives_the_next_frame(dash):
+    """Список датчиків малювався заново на кожному кадрі, тобто двічі на секунду."""
+    dash.push(dash.state())
+    tab(dash.page, "sensors")
+    dash.page.mouse.move(*centre(dash.page.locator("#sensors .sensor > span").first))
+    dash.page.mouse.down()
+    push_while_pressed(dash, dash.state())
+    dash.page.mouse.up()
+    expect(dash.page.locator("#sensors .sensor-spec")).to_have_count(1)
+
+
+def test_a_press_on_a_track_row_survives_a_changed_altitude(dash):
+    dash.push(dash.state(tracks=[track(1)]))
+    dash.page.mouse.move(*centre(dash.page.locator("#tbody tr").first))
+    dash.page.mouse.down()
+    push_while_pressed(dash, dash.state(tracks=[track(1, z=75.0)]))
+    dash.page.mouse.up()
+    expect(dash.page.locator("#tbody tr.sel")).to_have_count(1)
+
+
+def test_a_press_on_more_in_the_target_card_survives_the_next_frame(dash):
+    card = open_card(dash)
+    summary = card.locator("summary")
+    expect(summary).to_be_visible()
+    dash.page.wait_for_timeout(700)   # карта доїжджає до цілі
+    dash.page.mouse.move(*centre(summary))
+    dash.page.mouse.down()
+    push_while_pressed(dash, dash.state(tracks=[track(1, z=75.0)]))
+    dash.page.mouse.up()
+    expect(card.locator("details")).to_have_attribute("open", "")
+
+
+def test_a_pressed_lost_target_row_stays_until_released(dash):
+    def lost(age: float) -> dict[str, Any]:
+        return dash.state(lost=[{"id": 3, "age": age, "reason": "dive", "x": 0, "y": 0, "z": 10, "vx": 1, "vy": 1, "model_name": None,
+                                 "side": "enemy", "level": "WARNING", "err": 5, "search": {"fx": 10, "fy": 10, "r": 20}}])
+
+    dash.push(lost(4.0))
+    row = dash.page.locator("#lost-list .lost-row")
+    dash.page.mouse.move(*centre(row))
+    pressed = row.element_handle()
+    dash.page.mouse.down()
+    push_while_pressed(dash, lost(5.0))
+    assert pressed.evaluate("el => el.isConnected"), "рядок під курсором замінено"
+    dash.page.mouse.up()
+    dash.push(lost(6.0))
+    expect(row).to_contain_text("6")
+
+
+def test_a_held_button_does_not_freeze_the_list_for_good(dash):
+    dash.push(dash.state(alerts=[alert(1, 1)]))
+    dash.page.mouse.move(*centre(dash.page.locator("#alerts .alert .top")))
+    dash.page.mouse.down()
+    dash.page.wait_for_timeout(1300)   # довше за стелю утримання
+    push_while_pressed(dash, dash.state(alerts=[alert(2, 2), alert(1, 1)]))
+    expect(dash.page.locator("#alerts .alert")).to_have_count(2)
+    dash.page.mouse.up()
+
+
 FRIEND = {"side": "friend", "model": "leleka-100", "model_name": "Лелека-100"}
 
 
