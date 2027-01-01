@@ -1,6 +1,6 @@
 // ---------- кадр стану з сервера: шапка, таблиця треків, тривоги, список датчиків ----------
 import { LOCALE, serverText, t } from "./i18n.js";
-import { KIND_TEXT, LEVEL_TEXT, LOST_TEXT, PANEL, S, SENSOR_TEXT, SIDE, altText, altWarning, can, esc, evidenceText, paint, radarHint, trails } from "./core.js";
+import { KIND_TEXT, LEVEL_TEXT, LOST_TEXT, PANEL, S, SENSOR_TEXT, SIDE, altText, altWarning, can, esc, evidenceText, paint, pressed, radarHint, trails } from "./core.js";
 import { select, toast, updateDossier } from "./dossier.js";
 import { realInfoHtml, reloadConfig, sensorSpec, typeInfo } from "./editor.js";
 import { isSector, pushData, shortName, toLL } from "./map.js";
@@ -83,7 +83,8 @@ export function render(msg) {
     `<tr data-id="${tr.id}" class="${tr.id === S.selected ? "sel" : ""}"><td>#${tr.id}</td>` +
     `<td class="l"><i class="sd" data-bg="${(SIDE[tr.side] || SIDE.unknown).color}"></i>${esc(tr.model_name ? shortName(tr) : "—")}${tr.diving ? ' <b class="t-crit">⬇</b>' : ""}</td>` +
     `<td class="${tr.level}${tr.side === "friend" ? " dim" : ""}"${tr.side === "friend" ? ` title="${esc(t("track.friend_tip"))}"` : ""}>${LEVEL_TEXT[tr.level]}</td><td>${tr.speed}</td><td${tr.alt_known === false ? ` title="${esc(t("track.alt_tip"))}"` : altWarning(tr) ? ` title="${esc(altWarning(tr))}"` : ""}>${altText(tr)}</td></tr>`).join("");
-  if (!S.replay && tbodyHtml !== lastTbody) { lastTbody = tbodyHtml; const body = document.getElementById("tbody"); body.innerHTML = tbodyHtml; paint(body); }   // не чіпаємо DOM, коли нічого не змінилось
+  const body = document.getElementById("tbody");
+  if (!S.replay && tbodyHtml !== lastTbody && !pressed(body)) { lastTbody = tbodyHtml; body.innerHTML = tbodyHtml; paint(body); }   // не чіпаємо DOM, коли нічого не змінилось
 
   const box = document.getElementById("alerts");
   const counter = document.getElementById("alerts-new");
@@ -100,14 +101,14 @@ export function render(msg) {
     const alertsHtml = others.map(a => cardHtml(msg, a, live)).join("") + (ours.length
       ? `<button type="button" class="friends" title="${esc(t("alerts.friends_tip"))}">${esc(t("alerts.friends", { n: ours.length }))}${undecided ? ` <b>${esc(t("alerts.unreviewed", { n: undecided }))}</b>` : ""}</button>` +
         `<div class="friends-list">${ours.map(a => cardHtml(msg, a, live)).join("")}</div>` : "");
-    if (alertsHtml !== lastAlerts) { lastAlerts = alertsHtml; rebuildAlerts(box, alertsHtml); }   // чернетка коментаря не входить у HTML: набір тексту не перебудовує список
+    if (alertsHtml !== lastAlerts && !pressed(box)) { lastAlerts = alertsHtml; rebuildAlerts(box, alertsHtml); }   // чернетка коментаря не входить у HTML: набір тексту не перебудовує список
     const current = new Set();
     [...msg.alerts].reverse().forEach(a => {   // від старих до нових: у згрупованому вікні лишається найновіша
       const k = a.ts + ":" + a.track_id + ":" + a.level; current.add(k);
       if (!seenAlerts.has(k) && !firstMsg && !a.restored && !a.quiet) toast(a);
     });
     seenAlerts = current;   // памʼятаємо лише тривоги, що ще в списку: множина не росте безмежно
-  } else if (lastAlerts !== "") { lastAlerts = ""; seenAlerts = new Set(); box.innerHTML = `<div class="empty">${esc(t("alerts.empty"))}</div>`; }
+  } else if (lastAlerts !== "" && !pressed(box)) { lastAlerts = ""; seenAlerts = new Set(); box.innerHTML = `<div class="empty">${esc(t("alerts.empty"))}</div>`; }
   renderLost(msg);
   if (!PANEL) soundCheck(msg, firstMsg);   // звук лише в головному вікні, інакше сигнал лунав би двічі
   firstMsg = false;
@@ -121,10 +122,11 @@ export function render(msg) {
 let seenLost = new Set(), lostHtml = "";
 function renderLost(msg) {
   const list = msg.lost || [], box = document.getElementById("lost-box");
-  box.hidden = !list.length;
+  const rowsBox = document.getElementById("lost-list");
+  if (!pressed(rowsBox)) box.hidden = !list.length;
   const html = list.map(r => `<div class="lost-row" data-id="${r.id}" title="${esc(t("lost.row_tip"))}"><span><b>#${r.id}</b> ${esc(serverText(r.model_name) || t("lost.target"))} · ${esc(t("lost.ago", { n: Math.round(r.age) }))}</span>` +
     `<span class="why">${esc(LOST_TEXT[r.reason] || t("lost.generic"))}</span></div>`).join("");
-  if (html !== lostHtml) { lostHtml = html; document.getElementById("lost-list").innerHTML = html; }
+  if (html !== lostHtml && !pressed(rowsBox)) { lostHtml = html; rowsBox.innerHTML = html; }
   const now = new Set(list.map(r => r.id));
   if (!firstMsg && !PANEL) list.forEach(r => { if (!seenLost.has(r.id) && r.side !== "friend") toast({ level: "WARNING", text: t("toast.lost", { id: r.id, why: LOST_TEXT[r.reason] || "" }) }); });
   seenLost = now;
@@ -221,12 +223,14 @@ async function sendReview(id, status, note = noteDraft[id] || null) {   // true:
 
 // «Скасувати»: рішення вже на сервері, скасування записує поверх нього попереднє (обидва лишаються в історії й журналі дій).
 const UNDO_MS = 10000;
-let undo = null, undoTimer = 0;
+let undo = null, undoTimer = 0, offers = 0;
 function offerUndo(next) {
   clearTimeout(undoTimer);
   undo = next;
   const bar = document.getElementById("undo");
   bar.hidden = !undo;
+  bar.dataset.offer = ++offers;   // натиск належить тій пропозиції, на якій почався (pressKey у core.js)
+  bar.querySelector("button").blur();   // пробіл спрацьовує на відпусканні: без фокуса він не скасує вже іншу тривогу
   if (!undo) return;
   bar.querySelector("span").textContent = t("review.done", { id: undo.track, what: REVIEW_TEXT[undo.status] });
   undoTimer = setTimeout(() => offerUndo(null), UNDO_MS);
@@ -307,8 +311,9 @@ export function renderCatalog() {
 export function renderSensors(list) {
   if (document.activeElement && document.activeElement.matches && document.activeElement.matches("input[data-h], input[data-tilt]")) return;   // не перемальовуємо, поки вводять висоту
   const kindName = s => { const c = S.cfg && S.cfg.sensors.find(x => x.id === s.id), type = c && typeInfo(c.type); return type ? serverText(type.name) : (KIND_TEXT[s.label] || s.label); };
-  document.getElementById("sensors").innerHTML = list.map(s =>
-    `<div class="sensor ${s.state}"><i></i><span>${esc(s.id)} <span class="st">${esc(kindName(s))}${esc(specOf(s))}</span></span>` +
+  const sensorBox = document.getElementById("sensors");
+  if (!pressed(sensorBox)) sensorBox.innerHTML = list.map(s =>
+    `<div class="sensor ${s.state}" data-id="${esc(s.id)}"><i></i><span>${esc(s.id)} <span class="st">${esc(kindName(s))}${esc(specOf(s))}</span></span>` +
     `<span class="st">${SENSOR_TEXT[s.state]}${s.state === "LOST" && s.age_s != null ? " · " + Math.round(s.age_s) + " " + t("unit.s") : ""}</span>` +
     (S.editing ? `<label class="sensor-h" title="${esc(t("sensor.height_tip"))}">↑<input type="number" min="0" max="300" step="1" data-h="${esc(s.id)}" value="${esc(String(((S.cfg && S.cfg.sensors.find(x => x.id === s.id)) || {}).height || 0))}" aria-label="${esc(t("sensor.height_aria", { id: s.id }))}"> ${t("unit.m")}</label>` : "") +
     (S.editing && beamOf(s.id) ? `<label class="sensor-h" title="${esc(t("sensor.tilt_tip", { v: beamOf(s.id).vfov_deg }))}">∠<input type="number" min="-45" max="90" step="1" data-tilt="${esc(s.id)}" value="${esc(String(beamOf(s.id).tilt_deg || 0))}" aria-label="${esc(t("sensor.tilt_aria", { id: s.id }))}">°</label>` : "") +
